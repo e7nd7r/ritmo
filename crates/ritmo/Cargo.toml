@@ -10,6 +10,9 @@ description = "Generic DAG executor for Pergamini"
 serde.workspace = true
 serde_json.workspace = true
 
+# Proc macros
+pergamini-orchestrator-macros = { path = "../orchestrator-macros" }
+
 # Utilities
 thiserror.workspace = true
 

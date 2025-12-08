@@ -1,0 +1,18 @@
+[package]
+name = "pergamini-orchestrator-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Proc macros for pergamini-orchestrator DAG definitions"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+# Proc macro utilities
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "parsing", "extra-traits"] }
+
+# For nice error messages
+proc-macro-error2 = "2"
