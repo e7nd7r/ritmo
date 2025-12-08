@@ -8,6 +8,7 @@
 //! orchestration. It's a generic persistence layer with collections and keys.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -17,6 +18,12 @@ use super::error::StorageError;
 use super::filter::Filter;
 use super::lock::LockGuard;
 use super::transaction::Transaction;
+
+/// A boxed future with an explicit lifetime, used for transaction closures.
+///
+/// This type alias ensures the future's lifetime is tied to the transaction's
+/// borrowed data, preventing lifetime-related issues with async closures.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Abstract storage backend for persistence.
 ///
@@ -42,11 +49,11 @@ use super::transaction::Transaction;
 /// let task: Option<serde_json::Value> = backend.get("tasks", "task-1").await?;
 ///
 /// // Use transactions for atomic operations
-/// backend.transaction(|mut tx| async move {
+/// backend.transaction(|mut tx| Box::pin(async move {
 ///     tx.set("tasks", "task-1", &json!({"status": "running"})).await?;
 ///     tx.set("tasks", "task-2", &json!({"status": "pending"})).await?;
 ///     Ok(())
-/// }).await?;
+/// })).await?;
 /// ```
 #[async_trait]
 pub trait StorageBackend: Send + Sync + 'static {
@@ -60,16 +67,18 @@ pub trait StorageBackend: Send + Sync + 'static {
     /// # Example
     ///
     /// ```ignore
-    /// backend.transaction(|mut tx| async move {
+    /// backend.transaction(|mut tx| Box::pin(async move {
     ///     tx.set("accounts", "acc-1", &json!({"balance": 100})).await?;
     ///     tx.set("accounts", "acc-2", &json!({"balance": 200})).await?;
     ///     Ok(())
-    /// }).await?;
+    /// })).await?;
     /// ```
-    async fn transaction<F, Fut, T>(&self, f: F) -> Result<T, StorageError>
+    ///
+    /// Note: The closure must return `Box::pin(async move { ... })` to properly
+    /// tie the future's lifetime to the transaction.
+    async fn transaction<F, T>(&self, f: F) -> Result<T, StorageError>
     where
-        F: FnOnce(Transaction<'_>) -> Fut + Send,
-        Fut: Future<Output = Result<T, StorageError>> + Send,
+        F: for<'a> FnOnce(Transaction<'a>) -> BoxFuture<'a, Result<T, StorageError>> + Send,
         T: Send;
 
     /// Acquire a distributed lock.

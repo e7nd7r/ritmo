@@ -55,12 +55,14 @@
 //! ```
 
 mod backend;
+pub mod backends;
 mod error;
 mod filter;
 mod lock;
 mod transaction;
 
-pub use backend::StorageBackend;
+pub use backend::{BoxFuture, StorageBackend};
+pub use backends::InMemoryBackend;
 pub use error::StorageError;
 pub use filter::{Filter, FilterBuilder};
 pub use lock::LockGuard;
