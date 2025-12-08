@@ -8,6 +8,7 @@ use proc_macro_error2::proc_macro_error;
 use syn::{parse_macro_input, DeriveInput, ItemFn};
 
 mod dag;
+mod payload;
 mod task;
 
 /// Define a DAG struct with metadata and auto-generated `into_dag()` method.
@@ -67,6 +68,24 @@ pub fn dag(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `retry` - Optional. Override the retry count for this task.
 /// - `retry_strategy` - Optional. Retry strategy: "none", "quick", "patient", "default".
 ///
+/// # Payload Attribute
+///
+/// Use the `#[payload]` helper attribute to define the initial JSON payload:
+///
+/// ```ignore
+/// #[task(dag = ProvisionDag)]
+/// #[payload(tenant_id = ctx.tenant_id, resource_type = "neon_database")]
+/// pub async fn create_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+///     // ... task implementation
+/// }
+/// ```
+///
+/// Supported payload values:
+/// - Context field access: `ctx.field_name`, `ctx.nested.field`
+/// - String literals: `"value"`
+/// - Number literals: `42`, `3.14`
+/// - Boolean literals: `true`, `false`
+///
 /// # Example
 ///
 /// ```ignore
@@ -98,7 +117,7 @@ pub fn dag(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///         rollback_for: None,
 ///         retry_config: RetryConfig::default(),
 ///         factory: |ctx, events| { ... },
-///         payload_factory: |ctx| { json!({}) },
+///         payload_factory: |ctx| { json!({...}) },
 ///     }
 /// }
 /// ```

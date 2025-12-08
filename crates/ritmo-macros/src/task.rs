@@ -6,6 +6,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Ident, ItemFn, LitInt, LitStr, Path, Token};
 
+use crate::payload::{extract_payload_attrs, PayloadFields};
+
 /// Parsed arguments for the `#[task]` macro.
 #[derive(Debug)]
 pub struct TaskArgs {
@@ -216,6 +218,13 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
         )
     })?;
 
+    // Extract #[payload] attributes and get remaining attributes
+    let (payload_fields, remaining_attrs) = extract_payload_attrs(&input.attrs)?;
+
+    // Create a modified function with payload attributes removed
+    let mut clean_fn = input.clone();
+    clean_fn.attrs = remaining_attrs;
+
     // Get the function name
     let fn_name = &input.sig.ident;
     let fn_name_str = fn_name.to_string();
@@ -266,6 +275,86 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
         (None, None) => quote! { pergamini_orchestrator::RetryConfig::default() },
     };
 
+    // Generate payload factory
+    let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);
+
+    // Generate the registration
+    let expanded = quote! {
+        #clean_fn
+
+        ::inventory::submit! {
+            pergamini_orchestrator::TaskRegistration {
+                dag_type_id: std::any::TypeId::of::<#dag_type>(),
+                task_name: #task_name,
+                depends_on: #depends_on_tokens,
+                rollback_for: #rollback_for_tokens,
+                retry_config: #retry_config_tokens,
+                factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+                          events: pergamini_orchestrator::EventSender|
+                         -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult> {
+                    Box::pin(async move {
+                        let ctx = ctx
+                            .downcast_ref::<#dag_type>()
+                            .expect(concat!("Invalid DAG context type for task ", #task_name));
+                        #fn_name(ctx, events).await
+                    })
+                },
+                payload_factory: #payload_factory_tokens,
+            }
+        }
+    };
+
+    Ok(expanded)
+}
+
+/// Expand the `#[task]` macro with explicit payload fields (for testing).
+#[allow(dead_code)]
+pub fn expand_task_with_payload(
+    args: TaskArgs,
+    input: ItemFn,
+    payload_fields: PayloadFields,
+) -> syn::Result<TokenStream> {
+    // Validate required arguments
+    let dag_type = args.dag.ok_or_else(|| {
+        syn::Error::new_spanned(
+            &input.sig.ident,
+            "missing required `dag` argument in #[task]",
+        )
+    })?;
+
+    // Get the function name
+    let fn_name = &input.sig.ident;
+    let fn_name_str = fn_name.to_string();
+
+    // Determine the task name (custom or default to fn name)
+    let task_name = args
+        .name
+        .map(|s| s.value())
+        .unwrap_or_else(|| fn_name_str.clone());
+
+    // Build depends_on as a static slice
+    let depends_on_strings: Vec<String> = args.depends_on.iter().map(|i| i.to_string()).collect();
+    let depends_on_tokens = if depends_on_strings.is_empty() {
+        quote! { &[] }
+    } else {
+        quote! { &[#(#depends_on_strings),*] }
+    };
+
+    // Build rollback_for
+    let rollback_for_tokens = match &args.rollback_for {
+        Some(ident) => {
+            let name = ident.to_string();
+            quote! { Some(#name) }
+        }
+        None => quote! { None },
+    };
+
+    // Build retry config
+    let retry_config_tokens = quote! { pergamini_orchestrator::RetryConfig::default() };
+
+    // Generate payload factory
+    let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);
+
     // Generate the registration
     let expanded = quote! {
         #input
@@ -287,9 +376,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
                         #fn_name(ctx, events).await
                     })
                 },
-                payload_factory: |_ctx: &dyn std::any::Any| -> serde_json::Value {
-                    serde_json::json!({})
-                },
+                payload_factory: #payload_factory_tokens,
             }
         }
     };
