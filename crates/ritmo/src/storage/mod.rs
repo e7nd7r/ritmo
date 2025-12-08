@@ -63,6 +63,8 @@ mod transaction;
 
 pub use backend::{BoxFuture, StorageBackend};
 pub use backends::InMemoryBackend;
+#[cfg(feature = "postgres")]
+pub use backends::PostgresBackend;
 pub use error::StorageError;
 pub use filter::{Filter, FilterBuilder};
 pub use lock::LockGuard;

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Generic DAG executor for Pergamini"
 
+[features]
+default = []
+postgres = ["sqlx", "tracing"]
+
 [dependencies]
 # Serialization
 serde.workspace = true
@@ -30,6 +34,12 @@ tokio = { workspace = true, features = ["time", "sync"] }
 
 # Date/time
 chrono.workspace = true
+
+# Database (optional)
+sqlx = { workspace = true, optional = true }
+
+# Logging (optional, for postgres backend)
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio-test.workspace = true
