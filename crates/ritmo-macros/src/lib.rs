@@ -1,12 +1,14 @@
 //! Proc macros for pergamini-orchestrator DAG definitions.
 //!
-//! This crate provides the `#[dag]` attribute macro for defining DAG structs.
+//! This crate provides the `#[dag]` and `#[task]` attribute macros for defining
+//! DAGs and their tasks.
 
 use proc_macro::TokenStream;
 use proc_macro_error2::proc_macro_error;
-use syn::{parse_macro_input, DeriveInput};
+use syn::{parse_macro_input, DeriveInput, ItemFn};
 
 mod dag;
+mod task;
 
 /// Define a DAG struct with metadata and auto-generated `into_dag()` method.
 ///
@@ -50,6 +52,63 @@ pub fn dag(attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
 
     dag::expand_dag(args, input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Define a task function that is registered with a DAG.
+///
+/// # Attributes
+///
+/// - `dag` - Required. The DAG struct type this task belongs to.
+/// - `name` - Optional. Custom task name (defaults to function name).
+/// - `depends_on` - Optional. List of task names this task depends on.
+/// - `rollback_for` - Optional. If this is a rollback task, the forward task name.
+/// - `retry` - Optional. Override the retry count for this task.
+/// - `retry_strategy` - Optional. Retry strategy: "none", "quick", "patient", "default".
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::{task, EventSender, TaskResult};
+///
+/// #[task(dag = ProvisionDag, depends_on = [create_database])]
+/// pub async fn run_migrations(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+///     // ... task implementation
+///     Ok(serde_json::json!({"status": "done"}))
+/// }
+///
+/// #[task(dag = ProvisionDag, rollback_for = create_database)]
+/// pub async fn delete_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+///     // ... rollback implementation
+///     Ok(serde_json::json!({}))
+/// }
+/// ```
+///
+/// # Generated Code
+///
+/// The macro generates an `inventory::submit!` call that registers the task:
+///
+/// ```ignore
+/// inventory::submit! {
+///     TaskRegistration {
+///         dag_type_id: std::any::TypeId::of::<ProvisionDag>(),
+///         task_name: "run_migrations",
+///         depends_on: &["create_database"],
+///         rollback_for: None,
+///         retry_config: RetryConfig::default(),
+///         factory: |ctx, events| { ... },
+///         payload_factory: |ctx| { json!({}) },
+///     }
+/// }
+/// ```
+#[proc_macro_attribute]
+#[proc_macro_error]
+pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attr as task::TaskArgs);
+    let input = parse_macro_input!(item as ItemFn);
+
+    task::expand_task(args, input)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

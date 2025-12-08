@@ -10,11 +10,21 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::dag;
+//! use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
 //!
 //! #[dag(name = "provision", version = "1.0")]
 //! pub struct ProvisionDag {
 //!     pub tenant_id: Uuid,
+//! }
+//!
+//! #[task(dag = ProvisionDag)]
+//! async fn create_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+//!     Ok(serde_json::json!({"database": "created"}))
+//! }
+//!
+//! #[task(dag = ProvisionDag, depends_on = [create_database])]
+//! async fn run_migrations(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+//!     Ok(serde_json::json!({"migrations": "complete"}))
 //! }
 //! ```
 
@@ -30,5 +40,6 @@ pub use events::*;
 pub use registry::*;
 pub use types::*;
 
-// Re-export the proc macro
+// Re-export the proc macros
 pub use pergamini_orchestrator_macros::dag;
+pub use pergamini_orchestrator_macros::task;
