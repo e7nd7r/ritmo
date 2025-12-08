@@ -1,0 +1,438 @@
+//! Event types for orchestrator communication.
+//!
+//! The orchestrator emits events with opaque JSON payloads. It doesn't know
+//! or care what's in the payload - that's the control plane's responsibility
+//! to interpret.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
+
+use crate::{DagId, TaskId};
+
+/// Default timeout for waiting for acknowledgment.
+const DEFAULT_ACK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Error returned when acknowledgment fails.
+#[derive(Debug, Error)]
+pub enum AckError {
+    /// The channel was closed before the event could be sent.
+    #[error("channel closed")]
+    ChannelClosed,
+
+    /// The handler dropped without sending acknowledgment.
+    #[error("handler dropped")]
+    HandlerDropped,
+
+    /// The handler returned an error.
+    #[error("handler failed: {0}")]
+    HandlerFailed(String),
+
+    /// Timeout waiting for acknowledgment.
+    #[error("timeout waiting for acknowledgment")]
+    Timeout,
+}
+
+/// Events emitted by the orchestrator.
+///
+/// Every variant includes a payload so the control plane knows
+/// what the event relates to (tenant, operation, resource, etc.)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// DAG execution started.
+    DagStarted {
+        dag_id: DagId,
+        dag_name: String,
+        task_count: usize,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+
+    /// DAG completed successfully.
+    DagCompleted {
+        dag_id: DagId,
+        dag_name: String,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+
+    /// DAG failed (one or more tasks exhausted retries).
+    DagFailed {
+        dag_id: DagId,
+        dag_name: String,
+        failed_tasks: Vec<TaskId>,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+
+    /// Task started execution.
+    TaskStarted {
+        dag_id: DagId,
+        task_id: TaskId,
+        task_name: String,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+
+    /// Task completed successfully.
+    TaskCompleted {
+        dag_id: DagId,
+        task_id: TaskId,
+        task_name: String,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+
+    /// Task failed.
+    TaskFailed {
+        dag_id: DagId,
+        task_id: TaskId,
+        task_name: String,
+        error: String,
+        attempt: u32,
+        max_attempts: u32,
+        will_retry: bool,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+
+    /// Task retrying after failure.
+    TaskRetrying {
+        dag_id: DagId,
+        task_id: TaskId,
+        task_name: String,
+        attempt: u32,
+        delay_ms: u64,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+
+    /// Task emitted a message (control plane decides how to handle).
+    TaskMessage {
+        dag_id: DagId,
+        task_id: TaskId,
+        task_name: String,
+        message_type: String,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+}
+
+impl Event {
+    /// Get the DAG ID for this event.
+    pub fn dag_id(&self) -> DagId {
+        match self {
+            Event::DagStarted { dag_id, .. }
+            | Event::DagCompleted { dag_id, .. }
+            | Event::DagFailed { dag_id, .. }
+            | Event::TaskStarted { dag_id, .. }
+            | Event::TaskCompleted { dag_id, .. }
+            | Event::TaskFailed { dag_id, .. }
+            | Event::TaskRetrying { dag_id, .. }
+            | Event::TaskMessage { dag_id, .. } => *dag_id,
+        }
+    }
+
+    /// Get the timestamp for this event.
+    pub fn timestamp(&self) -> DateTime<Utc> {
+        match self {
+            Event::DagStarted { timestamp, .. }
+            | Event::DagCompleted { timestamp, .. }
+            | Event::DagFailed { timestamp, .. }
+            | Event::TaskStarted { timestamp, .. }
+            | Event::TaskCompleted { timestamp, .. }
+            | Event::TaskFailed { timestamp, .. }
+            | Event::TaskRetrying { timestamp, .. }
+            | Event::TaskMessage { timestamp, .. } => *timestamp,
+        }
+    }
+}
+
+/// Event with acknowledgment channel.
+///
+/// The orchestrator sends events through this wrapper and waits for
+/// the control plane to acknowledge receipt before proceeding.
+pub struct AcknowledgedEvent {
+    /// The event being sent.
+    pub event: Event,
+    /// Channel to send acknowledgment back.
+    pub ack_tx: oneshot::Sender<Result<(), AckError>>,
+}
+
+/// Sender for task messages.
+///
+/// Tasks receive an `EventSender` to emit messages during execution.
+/// Each message blocks until acknowledged by the control plane.
+#[derive(Clone)]
+pub struct EventSender {
+    dag_id: DagId,
+    task_id: TaskId,
+    task_name: String,
+    task_payload: serde_json::Value,
+    tx: mpsc::Sender<AcknowledgedEvent>,
+}
+
+impl EventSender {
+    /// Create a new EventSender.
+    ///
+    /// This is typically called by the executor when spawning a task.
+    pub fn new(
+        dag_id: DagId,
+        task_id: TaskId,
+        task_name: impl Into<String>,
+        task_payload: serde_json::Value,
+        tx: mpsc::Sender<AcknowledgedEvent>,
+    ) -> Self {
+        Self {
+            dag_id,
+            task_id,
+            task_name: task_name.into(),
+            task_payload,
+            tx,
+        }
+    }
+
+    /// Send a message and wait for acknowledgment.
+    ///
+    /// # Arguments
+    ///
+    /// * `message_type` - A string identifying the type of message (e.g., "progress", "checkpoint")
+    /// * `payload` - Additional JSON data for this specific message
+    ///
+    /// # Returns
+    ///
+    /// Returns `Ok(())` if the message was acknowledged, or an `AckError` if:
+    /// - The channel was closed
+    /// - The handler dropped without acknowledging
+    /// - The handler returned an error
+    /// - The acknowledgment timed out (30 seconds)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// async fn my_task(ctx: &MyDag, events: EventSender) -> TaskResult {
+    ///     events.message("progress", json!({ "percent": 50 })).await?;
+    ///     // ... do work ...
+    ///     events.message("progress", json!({ "percent": 100 })).await?;
+    ///     Ok(json!({}))
+    /// }
+    /// ```
+    pub async fn message(
+        &self,
+        message_type: impl Into<String>,
+        payload: serde_json::Value,
+    ) -> Result<(), AckError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+
+        let event = Event::TaskMessage {
+            dag_id: self.dag_id,
+            task_id: self.task_id,
+            task_name: self.task_name.clone(),
+            message_type: message_type.into(),
+            payload,
+            timestamp: Utc::now(),
+        };
+
+        self.tx
+            .send(AcknowledgedEvent { event, ack_tx })
+            .await
+            .map_err(|_| AckError::ChannelClosed)?;
+
+        // Block until control plane acknowledges
+        match timeout(DEFAULT_ACK_TIMEOUT, ack_rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(AckError::HandlerDropped),
+            Err(_) => Err(AckError::Timeout),
+        }
+    }
+
+    /// Get the DAG ID this sender is associated with.
+    pub fn dag_id(&self) -> DagId {
+        self.dag_id
+    }
+
+    /// Get the task ID this sender is associated with.
+    pub fn task_id(&self) -> TaskId {
+        self.task_id
+    }
+
+    /// Get the task name this sender is associated with.
+    pub fn task_name(&self) -> &str {
+        &self.task_name
+    }
+
+    /// Get the task payload this sender was initialized with.
+    pub fn task_payload(&self) -> &serde_json::Value {
+        &self.task_payload
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_event_sender_message_success() {
+        let (tx, mut rx) = mpsc::channel::<AcknowledgedEvent>(10);
+
+        let sender = EventSender::new(
+            DagId(1),
+            TaskId(1),
+            "test_task",
+            json!({"tenant_id": "123"}),
+            tx,
+        );
+
+        // Spawn handler that acknowledges
+        let handle = tokio::spawn(async move {
+            if let Some(ack_event) = rx.recv().await {
+                let _ = ack_event.ack_tx.send(Ok(()));
+            }
+        });
+
+        let result = sender.message("progress", json!({"percent": 50})).await;
+        assert!(result.is_ok());
+
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_event_sender_message_handler_error() {
+        let (tx, mut rx) = mpsc::channel::<AcknowledgedEvent>(10);
+
+        let sender = EventSender::new(
+            DagId(1),
+            TaskId(1),
+            "test_task",
+            json!({"tenant_id": "123"}),
+            tx,
+        );
+
+        // Spawn handler that returns an error
+        let handle = tokio::spawn(async move {
+            if let Some(ack_event) = rx.recv().await {
+                let _ = ack_event
+                    .ack_tx
+                    .send(Err(AckError::HandlerFailed("db error".to_string())));
+            }
+        });
+
+        let result = sender.message("progress", json!({"percent": 50})).await;
+        assert!(matches!(result, Err(AckError::HandlerFailed(_))));
+
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_event_sender_message_channel_closed() {
+        let (tx, rx) = mpsc::channel::<AcknowledgedEvent>(10);
+
+        let sender = EventSender::new(
+            DagId(1),
+            TaskId(1),
+            "test_task",
+            json!({"tenant_id": "123"}),
+            tx,
+        );
+
+        // Drop receiver to close channel
+        drop(rx);
+
+        let result = sender.message("progress", json!({"percent": 50})).await;
+        assert!(matches!(result, Err(AckError::ChannelClosed)));
+    }
+
+    #[tokio::test]
+    async fn test_event_sender_message_handler_dropped() {
+        let (tx, mut rx) = mpsc::channel::<AcknowledgedEvent>(10);
+
+        let sender = EventSender::new(
+            DagId(1),
+            TaskId(1),
+            "test_task",
+            json!({"tenant_id": "123"}),
+            tx,
+        );
+
+        // Spawn handler that drops without acknowledging
+        let handle = tokio::spawn(async move {
+            if let Some(ack_event) = rx.recv().await {
+                // Drop ack_tx without sending
+                drop(ack_event.ack_tx);
+            }
+        });
+
+        let result = sender.message("progress", json!({"percent": 50})).await;
+        assert!(matches!(result, Err(AckError::HandlerDropped)));
+
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_event_sender_accessors() {
+        let (tx, _rx) = mpsc::channel::<AcknowledgedEvent>(10);
+
+        let sender = EventSender::new(
+            DagId(42),
+            TaskId(99),
+            "my_task",
+            json!({"key": "value"}),
+            tx,
+        );
+
+        assert_eq!(sender.dag_id(), DagId(42));
+        assert_eq!(sender.task_id(), TaskId(99));
+        assert_eq!(sender.task_name(), "my_task");
+        assert_eq!(sender.task_payload(), &json!({"key": "value"}));
+    }
+
+    #[test]
+    fn test_event_dag_id() {
+        let event = Event::TaskMessage {
+            dag_id: DagId(123),
+            task_id: TaskId(456),
+            task_name: "test".to_string(),
+            message_type: "progress".to_string(),
+            payload: json!({}),
+            timestamp: Utc::now(),
+        };
+
+        assert_eq!(event.dag_id(), DagId(123));
+    }
+
+    #[test]
+    fn test_event_serialization() {
+        let event = Event::TaskMessage {
+            dag_id: DagId(1),
+            task_id: TaskId(2),
+            task_name: "test_task".to_string(),
+            message_type: "progress".to_string(),
+            payload: json!({"percent": 50}),
+            timestamp: Utc::now(),
+        };
+
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"type\":\"task_message\""));
+        assert!(json.contains("\"message_type\":\"progress\""));
+    }
+
+    #[test]
+    fn test_ack_error_display() {
+        assert_eq!(format!("{}", AckError::ChannelClosed), "channel closed");
+        assert_eq!(format!("{}", AckError::HandlerDropped), "handler dropped");
+        assert_eq!(
+            format!("{}", AckError::HandlerFailed("db error".to_string())),
+            "handler failed: db error"
+        );
+        assert_eq!(
+            format!("{}", AckError::Timeout),
+            "timeout waiting for acknowledgment"
+        );
+    }
+}

@@ -8,7 +8,9 @@
 //! events with opaque JSON payloads.
 
 pub mod error;
+pub mod events;
 pub mod types;
 
 pub use error::*;
+pub use events::*;
 pub use types::*;
