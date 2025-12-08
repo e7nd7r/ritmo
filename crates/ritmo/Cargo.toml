@@ -1,0 +1,20 @@
+[package]
+name = "pergamini-orchestrator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generic DAG executor for Pergamini"
+
+[dependencies]
+# Serialization
+serde.workspace = true
+serde_json.workspace = true
+
+# Utilities
+thiserror.workspace = true
+
+# Async runtime
+tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+tokio-test.workspace = true
