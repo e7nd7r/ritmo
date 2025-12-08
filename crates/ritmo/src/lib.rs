@@ -9,8 +9,10 @@
 
 pub mod error;
 pub mod events;
+pub mod registry;
 pub mod types;
 
 pub use error::*;
 pub use events::*;
+pub use registry::*;
 pub use types::*;

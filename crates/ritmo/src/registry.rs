@@ -1,0 +1,336 @@
+//! Task registration for auto-discovery of DAG tasks.
+//!
+//! This module provides the infrastructure for tasks to self-register at link time
+//! using the `inventory` crate. The `#[task]` proc macro uses this to automatically
+//! register tasks with their DAG.
+
+use std::any::{Any, TypeId};
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+
+use crate::{EventSender, RetryConfig, TaskResult};
+
+/// Type alias for task factory functions.
+///
+/// A factory takes the DAG context and an EventSender, and returns a
+/// boxed future that produces a TaskResult.
+pub type TaskFactory =
+    fn(Arc<dyn Any + Send + Sync>, EventSender) -> BoxFuture<'static, TaskResult>;
+
+/// Type alias for payload factory functions.
+///
+/// A payload factory takes the DAG context and returns a JSON value
+/// to use as the initial task payload.
+pub type PayloadFactory = fn(&dyn Any) -> serde_json::Value;
+
+/// Registration entry for a task.
+///
+/// Each `#[task]` macro invocation creates a `TaskRegistration` that is
+/// collected at link time via `inventory`. The `#[dag]` macro's `into_dag()`
+/// method queries these registrations to build the DAG.
+pub struct TaskRegistration {
+    /// TypeId of the DAG struct this task belongs to.
+    pub dag_type_id: TypeId,
+
+    /// Name of the task (defaults to function name).
+    pub task_name: &'static str,
+
+    /// Names of tasks this task depends on.
+    pub depends_on: &'static [&'static str],
+
+    /// If this is a rollback task, the name of the forward task it rolls back.
+    pub rollback_for: Option<&'static str>,
+
+    /// Retry configuration for this task.
+    pub retry_config: RetryConfig,
+
+    /// Factory function that creates the task's future.
+    ///
+    /// The factory receives:
+    /// - The DAG context (as `Arc<dyn Any + Send + Sync>`)
+    /// - An `EventSender` for emitting messages
+    ///
+    /// Returns a boxed future that produces a `TaskResult`.
+    pub factory: TaskFactory,
+
+    /// Factory function that creates the initial payload for this task.
+    ///
+    /// The payload is sent with `TaskStarted` and merged with the task's
+    /// return value on `TaskCompleted`.
+    pub payload_factory: PayloadFactory,
+}
+
+// SAFETY: TaskRegistration contains only 'static references and function pointers,
+// which are inherently Send + Sync.
+unsafe impl Send for TaskRegistration {}
+unsafe impl Sync for TaskRegistration {}
+
+// Collect all TaskRegistrations at link time
+inventory::collect!(TaskRegistration);
+
+/// Get all registered tasks for a specific DAG type.
+///
+/// # Example
+///
+/// ```ignore
+/// let registrations = get_registrations_for::<MyDag>();
+/// for reg in registrations {
+///     println!("Task: {}", reg.task_name);
+/// }
+/// ```
+pub fn get_registrations_for<T: 'static>() -> impl Iterator<Item = &'static TaskRegistration> {
+    let type_id = TypeId::of::<T>();
+    inventory::iter::<TaskRegistration>
+        .into_iter()
+        .filter(move |reg| reg.dag_type_id == type_id)
+}
+
+/// Get all registered tasks (for debugging/introspection).
+pub fn get_all_registrations() -> impl Iterator<Item = &'static TaskRegistration> {
+    inventory::iter::<TaskRegistration>.into_iter()
+}
+
+/// Get a specific task registration by DAG type and task name.
+pub fn get_registration_by_name<T: 'static>(task_name: &str) -> Option<&'static TaskRegistration> {
+    get_registrations_for::<T>().find(|reg| reg.task_name == task_name)
+}
+
+/// Get rollback task for a given forward task.
+pub fn get_rollback_for<T: 'static>(forward_task_name: &str) -> Option<&'static TaskRegistration> {
+    get_registrations_for::<T>().find(|reg| reg.rollback_for == Some(forward_task_name))
+}
+
+/// Count registered tasks for a DAG type.
+pub fn count_registrations_for<T: 'static>() -> usize {
+    get_registrations_for::<T>().count()
+}
+
+/// Builder for creating TaskRegistration instances.
+///
+/// This is used by the proc macro to construct registrations with
+/// a fluent API.
+pub struct TaskRegistrationBuilder {
+    dag_type_id: TypeId,
+    task_name: &'static str,
+    depends_on: &'static [&'static str],
+    rollback_for: Option<&'static str>,
+    retry_config: RetryConfig,
+    factory: Option<TaskFactory>,
+    payload_factory: Option<PayloadFactory>,
+}
+
+impl TaskRegistrationBuilder {
+    /// Create a new builder for a task in the specified DAG type.
+    pub fn new<T: 'static>(task_name: &'static str) -> Self {
+        Self {
+            dag_type_id: TypeId::of::<T>(),
+            task_name,
+            depends_on: &[],
+            rollback_for: None,
+            retry_config: RetryConfig::default(),
+            factory: None,
+            payload_factory: None,
+        }
+    }
+
+    /// Set the task dependencies.
+    pub fn depends_on(mut self, deps: &'static [&'static str]) -> Self {
+        self.depends_on = deps;
+        self
+    }
+
+    /// Set this as a rollback task for another task.
+    pub fn rollback_for(mut self, forward_task: &'static str) -> Self {
+        self.rollback_for = Some(forward_task);
+        self
+    }
+
+    /// Set the retry configuration.
+    pub fn retry_config(mut self, config: RetryConfig) -> Self {
+        self.retry_config = config;
+        self
+    }
+
+    /// Set the task factory function.
+    pub fn factory(mut self, f: TaskFactory) -> Self {
+        self.factory = Some(f);
+        self
+    }
+
+    /// Set the payload factory function.
+    pub fn payload_factory(mut self, f: PayloadFactory) -> Self {
+        self.payload_factory = Some(f);
+        self
+    }
+
+    /// Build the TaskRegistration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `factory` or `payload_factory` were not set.
+    pub fn build(self) -> TaskRegistration {
+        TaskRegistration {
+            dag_type_id: self.dag_type_id,
+            task_name: self.task_name,
+            depends_on: self.depends_on,
+            rollback_for: self.rollback_for,
+            retry_config: self.retry_config,
+            factory: self.factory.expect("factory must be set"),
+            payload_factory: self.payload_factory.expect("payload_factory must be set"),
+        }
+    }
+}
+
+/// Helper macro for creating a task factory function.
+///
+/// This wraps an async function to match the `factory` signature.
+#[macro_export]
+macro_rules! task_factory {
+    ($dag_type:ty, $task_fn:path) => {
+        |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+         events: $crate::EventSender|
+         -> futures::future::BoxFuture<'static, $crate::TaskResult> {
+            Box::pin(async move {
+                let ctx = ctx
+                    .downcast_ref::<$dag_type>()
+                    .expect("Invalid DAG context type");
+                $task_fn(ctx, events).await
+            })
+        }
+    };
+}
+
+/// Helper macro for creating a payload factory function.
+///
+/// This wraps a closure that takes the DAG context and returns JSON.
+#[macro_export]
+macro_rules! payload_factory {
+    ($dag_type:ty, $expr:expr) => {
+        |ctx: &dyn std::any::Any| -> serde_json::Value {
+            let ctx = ctx
+                .downcast_ref::<$dag_type>()
+                .expect("Invalid DAG context type");
+            $expr(ctx)
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // Test DAG struct
+    struct TestDag {
+        tenant_id: String,
+    }
+
+    // Test task function
+    async fn test_task(_ctx: &TestDag, _events: EventSender) -> TaskResult {
+        Ok(json!({"status": "done"}))
+    }
+
+    fn make_test_factory(
+    ) -> fn(Arc<dyn Any + Send + Sync>, EventSender) -> BoxFuture<'static, TaskResult> {
+        |ctx, events| {
+            Box::pin(async move {
+                let ctx = ctx.downcast_ref::<TestDag>().expect("Invalid context");
+                test_task(ctx, events).await
+            })
+        }
+    }
+
+    fn make_test_payload_factory() -> fn(&dyn Any) -> serde_json::Value {
+        |ctx| {
+            let ctx = ctx.downcast_ref::<TestDag>().expect("Invalid context");
+            json!({"tenant_id": ctx.tenant_id})
+        }
+    }
+
+    #[test]
+    fn test_task_registration_builder() {
+        let reg = TaskRegistrationBuilder::new::<TestDag>("my_task")
+            .depends_on(&["task_a", "task_b"])
+            .rollback_for("forward_task")
+            .retry_config(RetryConfig::with_max_attempts(5))
+            .factory(make_test_factory())
+            .payload_factory(make_test_payload_factory())
+            .build();
+
+        assert_eq!(reg.task_name, "my_task");
+        assert_eq!(reg.depends_on, &["task_a", "task_b"]);
+        assert_eq!(reg.rollback_for, Some("forward_task"));
+        assert_eq!(reg.retry_config.max_attempts, 5);
+        assert_eq!(reg.dag_type_id, TypeId::of::<TestDag>());
+    }
+
+    #[test]
+    fn test_task_registration_builder_defaults() {
+        let reg = TaskRegistrationBuilder::new::<TestDag>("simple_task")
+            .factory(make_test_factory())
+            .payload_factory(make_test_payload_factory())
+            .build();
+
+        assert_eq!(reg.task_name, "simple_task");
+        assert!(reg.depends_on.is_empty());
+        assert!(reg.rollback_for.is_none());
+        assert_eq!(reg.retry_config.max_attempts, 3); // default
+    }
+
+    #[test]
+    #[should_panic(expected = "factory must be set")]
+    fn test_task_registration_builder_missing_factory() {
+        let _ = TaskRegistrationBuilder::new::<TestDag>("my_task")
+            .payload_factory(make_test_payload_factory())
+            .build();
+    }
+
+    #[test]
+    #[should_panic(expected = "payload_factory must be set")]
+    fn test_task_registration_builder_missing_payload_factory() {
+        let _ = TaskRegistrationBuilder::new::<TestDag>("my_task")
+            .factory(make_test_factory())
+            .build();
+    }
+
+    #[tokio::test]
+    async fn test_task_registration_factory_execution() {
+        let reg = TaskRegistrationBuilder::new::<TestDag>("my_task")
+            .factory(make_test_factory())
+            .payload_factory(make_test_payload_factory())
+            .build();
+
+        let ctx = Arc::new(TestDag {
+            tenant_id: "test-123".to_string(),
+        }) as Arc<dyn Any + Send + Sync>;
+
+        // Create a dummy EventSender
+        let (tx, _rx) = tokio::sync::mpsc::channel(10);
+        let events = EventSender::new(crate::DagId(1), crate::TaskId(1), "my_task", json!({}), tx);
+
+        let result = (reg.factory)(ctx, events).await;
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), json!({"status": "done"}));
+    }
+
+    #[test]
+    fn test_task_registration_payload_factory_execution() {
+        let reg = TaskRegistrationBuilder::new::<TestDag>("my_task")
+            .factory(make_test_factory())
+            .payload_factory(make_test_payload_factory())
+            .build();
+
+        let ctx = TestDag {
+            tenant_id: "test-456".to_string(),
+        };
+
+        let payload = (reg.payload_factory)(&ctx);
+        assert_eq!(payload, json!({"tenant_id": "test-456"}));
+    }
+
+    // Note: Testing inventory::collect! requires actual link-time registration,
+    // which is typically done via proc macros. The helper functions like
+    // get_registrations_for() will work correctly when tasks are registered
+    // via the #[task] macro.
+}
