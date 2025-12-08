@@ -266,7 +266,7 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                     let task = pergamini_orchestrator::Task::new(
                         reg.task_name,
                         payload,
-                        reg.retry_config.clone(),
+                        (reg.retry_config)(),
                         reg.rollback_for,
                         move |events| factory(task_ctx.clone(), events),
                     );

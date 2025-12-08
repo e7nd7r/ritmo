@@ -280,18 +280,22 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
         None => quote! { None },
     };
 
-    // Build retry config
+    // Build retry config factory (function pointer to allow static context)
     let retry_config_tokens = match (&args.retry, &args.retry_strategy) {
         (Some(retry_count), _) => {
-            quote! { pergamini_orchestrator::RetryConfig::with_max_attempts(#retry_count) }
+            quote! { || pergamini_orchestrator::RetryConfig::with_max_attempts(#retry_count) }
         }
         (None, Some(strategy)) => {
             let strategy_str = strategy.value();
             match strategy_str.as_str() {
-                "none" => quote! { pergamini_orchestrator::RetryStrategy::None.to_config() },
-                "quick" => quote! { pergamini_orchestrator::RetryStrategy::Quick.to_config() },
-                "patient" => quote! { pergamini_orchestrator::RetryStrategy::Patient.to_config() },
-                "default" => quote! { pergamini_orchestrator::RetryStrategy::Default.to_config() },
+                "none" => quote! { || pergamini_orchestrator::RetryStrategy::None.to_config() },
+                "quick" => quote! { || pergamini_orchestrator::RetryStrategy::Quick.to_config() },
+                "patient" => {
+                    quote! { || pergamini_orchestrator::RetryStrategy::Patient.to_config() }
+                }
+                "default" => {
+                    quote! { || pergamini_orchestrator::RetryStrategy::Default.to_config() }
+                }
                 _ => {
                     return Err(syn::Error::new_spanned(
                         strategy,
@@ -300,7 +304,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
                 }
             }
         }
-        (None, None) => quote! { pergamini_orchestrator::RetryConfig::default() },
+        (None, None) => quote! { pergamini_orchestrator::RetryConfig::default },
     };
 
     // Generate payload factory
@@ -377,8 +381,8 @@ pub fn expand_task_with_payload(
         None => quote! { None },
     };
 
-    // Build retry config
-    let retry_config_tokens = quote! { pergamini_orchestrator::RetryConfig::default() };
+    // Build retry config factory (function pointer to allow static context)
+    let retry_config_tokens = quote! { pergamini_orchestrator::RetryConfig::default };
 
     // Generate payload factory
     let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);

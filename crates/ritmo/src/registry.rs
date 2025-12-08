@@ -24,6 +24,12 @@ pub type TaskFactory =
 /// to use as the initial task payload.
 pub type PayloadFactory = fn(&dyn Any) -> serde_json::Value;
 
+/// Type alias for retry config factory functions.
+///
+/// This is a function pointer to allow RetryConfig creation in static contexts,
+/// since Duration::from_secs() is not const in stable Rust.
+pub type RetryConfigFactory = fn() -> RetryConfig;
+
 /// Registration entry for a task.
 ///
 /// Each `#[task]` macro invocation creates a `TaskRegistration` that is
@@ -42,8 +48,11 @@ pub struct TaskRegistration {
     /// If this is a rollback task, the name of the forward task it rolls back.
     pub rollback_for: Option<&'static str>,
 
-    /// Retry configuration for this task.
-    pub retry_config: RetryConfig,
+    /// Factory function that creates the retry configuration for this task.
+    ///
+    /// This is a function pointer rather than a value because `RetryConfig`
+    /// contains `Duration` which cannot be constructed in const/static contexts.
+    pub retry_config: RetryConfigFactory,
 
     /// Factory function that creates the task's future.
     ///
@@ -115,7 +124,7 @@ pub struct TaskRegistrationBuilder {
     task_name: &'static str,
     depends_on: &'static [&'static str],
     rollback_for: Option<&'static str>,
-    retry_config: RetryConfig,
+    retry_config: RetryConfigFactory,
     factory: Option<TaskFactory>,
     payload_factory: Option<PayloadFactory>,
 }
@@ -128,7 +137,7 @@ impl TaskRegistrationBuilder {
             task_name,
             depends_on: &[],
             rollback_for: None,
-            retry_config: RetryConfig::default(),
+            retry_config: RetryConfig::default,
             factory: None,
             payload_factory: None,
         }
@@ -146,8 +155,8 @@ impl TaskRegistrationBuilder {
         self
     }
 
-    /// Set the retry configuration.
-    pub fn retry_config(mut self, config: RetryConfig) -> Self {
+    /// Set the retry configuration factory.
+    pub fn retry_config(mut self, config: RetryConfigFactory) -> Self {
         self.retry_config = config;
         self
     }
@@ -248,12 +257,16 @@ mod tests {
         }
     }
 
+    fn retry_config_5_attempts() -> RetryConfig {
+        RetryConfig::with_max_attempts(5)
+    }
+
     #[test]
     fn test_task_registration_builder() {
         let reg = TaskRegistrationBuilder::new::<TestDag>("my_task")
             .depends_on(&["task_a", "task_b"])
             .rollback_for("forward_task")
-            .retry_config(RetryConfig::with_max_attempts(5))
+            .retry_config(retry_config_5_attempts)
             .factory(make_test_factory())
             .payload_factory(make_test_payload_factory())
             .build();
@@ -261,7 +274,7 @@ mod tests {
         assert_eq!(reg.task_name, "my_task");
         assert_eq!(reg.depends_on, &["task_a", "task_b"]);
         assert_eq!(reg.rollback_for, Some("forward_task"));
-        assert_eq!(reg.retry_config.max_attempts, 5);
+        assert_eq!((reg.retry_config)().max_attempts, 5);
         assert_eq!(reg.dag_type_id, TypeId::of::<TestDag>());
     }
 
@@ -275,7 +288,7 @@ mod tests {
         assert_eq!(reg.task_name, "simple_task");
         assert!(reg.depends_on.is_empty());
         assert!(reg.rollback_for.is_none());
-        assert_eq!(reg.retry_config.max_attempts, 3); // default
+        assert_eq!((reg.retry_config)().max_attempts, 3); // default
     }
 
     #[test]
