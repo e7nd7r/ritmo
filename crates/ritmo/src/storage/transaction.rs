@@ -98,6 +98,22 @@ impl<'a> Transaction<'a> {
     pub async fn exists(&mut self, collection: &str, key: &str) -> Result<bool, StorageError> {
         self.inner.exists(collection, key).await
     }
+
+    /// List keys matching a filter within the transaction.
+    ///
+    /// Returns the keys of documents that match the filter.
+    pub async fn keys(
+        &mut self,
+        collection: &str,
+        filter: &Filter,
+    ) -> Result<Vec<String>, StorageError> {
+        self.inner.keys(collection, filter).await
+    }
+
+    /// Count documents matching a filter within the transaction.
+    pub async fn count(&mut self, collection: &str, filter: &Filter) -> Result<u64, StorageError> {
+        self.inner.count(collection, filter).await
+    }
 }
 
 /// Internal trait for transaction implementations.
@@ -135,6 +151,16 @@ pub trait TransactionOps: Send {
     async fn exists(&mut self, collection: &str, key: &str) -> Result<bool, StorageError> {
         Ok(self.get_raw(collection, key).await?.is_some())
     }
+
+    /// List keys matching a filter.
+    async fn keys(
+        &mut self,
+        collection: &str,
+        filter: &Filter,
+    ) -> Result<Vec<String>, StorageError>;
+
+    /// Count documents matching a filter.
+    async fn count(&mut self, collection: &str, filter: &Filter) -> Result<u64, StorageError>;
 }
 
 #[cfg(test)]
@@ -188,6 +214,23 @@ mod tests {
                 .filter(|((c, _), _)| c == collection)
                 .map(|(_, v)| v.clone())
                 .collect())
+        }
+
+        async fn keys(
+            &mut self,
+            collection: &str,
+            _filter: &Filter,
+        ) -> Result<Vec<String>, StorageError> {
+            Ok(self
+                .data
+                .keys()
+                .filter(|(c, _)| c == collection)
+                .map(|(_, k)| k.clone())
+                .collect())
+        }
+
+        async fn count(&mut self, collection: &str, _filter: &Filter) -> Result<u64, StorageError> {
+            Ok(self.data.keys().filter(|(c, _)| c == collection).count() as u64)
         }
     }
 
@@ -254,5 +297,79 @@ mod tests {
             .unwrap();
 
         assert!(tx.exists("test", "key1").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_transaction_keys() {
+        let ops = MockTransactionOps {
+            data: std::collections::HashMap::new(),
+        };
+        let mut tx = Transaction::new(Box::new(ops));
+
+        // Initially empty
+        let keys = tx.keys("test", &Filter::All).await.unwrap();
+        assert!(keys.is_empty());
+
+        // Add some documents
+        tx.set("test", "key1", &serde_json::json!({"value": 1}))
+            .await
+            .unwrap();
+        tx.set("test", "key2", &serde_json::json!({"value": 2}))
+            .await
+            .unwrap();
+        tx.set("other", "key3", &serde_json::json!({"value": 3}))
+            .await
+            .unwrap();
+
+        // Should only return keys from "test" collection
+        let mut keys = tx.keys("test", &Filter::All).await.unwrap();
+        keys.sort();
+        assert_eq!(keys, vec!["key1", "key2"]);
+    }
+
+    #[tokio::test]
+    async fn test_transaction_count() {
+        let ops = MockTransactionOps {
+            data: std::collections::HashMap::new(),
+        };
+        let mut tx = Transaction::new(Box::new(ops));
+
+        // Initially zero
+        assert_eq!(tx.count("test", &Filter::All).await.unwrap(), 0);
+
+        // Add documents
+        tx.set("test", "key1", &serde_json::json!({"value": 1}))
+            .await
+            .unwrap();
+        tx.set("test", "key2", &serde_json::json!({"value": 2}))
+            .await
+            .unwrap();
+        tx.set("other", "key3", &serde_json::json!({"value": 3}))
+            .await
+            .unwrap();
+
+        // Count should only include "test" collection
+        assert_eq!(tx.count("test", &Filter::All).await.unwrap(), 2);
+        assert_eq!(tx.count("other", &Filter::All).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_transaction_query() {
+        let ops = MockTransactionOps {
+            data: std::collections::HashMap::new(),
+        };
+        let mut tx = Transaction::new(Box::new(ops));
+
+        // Add documents
+        tx.set("test", "key1", &serde_json::json!({"status": "pending"}))
+            .await
+            .unwrap();
+        tx.set("test", "key2", &serde_json::json!({"status": "completed"}))
+            .await
+            .unwrap();
+
+        // Query all (our mock doesn't filter, just returns all in collection)
+        let results: Vec<serde_json::Value> = tx.query("test", &Filter::All).await.unwrap();
+        assert_eq!(results.len(), 2);
     }
 }
