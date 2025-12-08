@@ -136,6 +136,49 @@ impl DagArg {
     }
 }
 
+/// Validate that a version string matches the MAJOR.MINOR pattern.
+fn validate_version(version: &LitStr) -> syn::Result<()> {
+    let version_str = version.value();
+    let parts: Vec<&str> = version_str.split('.').collect();
+
+    // Must have exactly 2 parts (MAJOR.MINOR)
+    if parts.len() != 2 {
+        return Err(syn::Error::new_spanned(
+            version,
+            format!(
+                "invalid version format '{}': expected MAJOR.MINOR (e.g., \"1.0\")",
+                version_str
+            ),
+        ));
+    }
+
+    // Both parts must be valid non-negative integers
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            return Err(syn::Error::new_spanned(
+                version,
+                format!(
+                    "invalid version format '{}': {} component is empty",
+                    version_str,
+                    if i == 0 { "MAJOR" } else { "MINOR" }
+                ),
+            ));
+        }
+        if part.parse::<u32>().is_err() {
+            return Err(syn::Error::new_spanned(
+                version,
+                format!(
+                    "invalid version format '{}': {} must be a non-negative integer",
+                    version_str,
+                    if i == 0 { "MAJOR" } else { "MINOR" }
+                ),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 /// Expand the `#[dag]` macro.
 pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream> {
     // Validate required arguments
@@ -149,6 +192,9 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
             "missing required `version` argument in #[dag]",
         )
     })?;
+
+    // Validate version format (MAJOR.MINOR)
+    validate_version(&version)?;
 
     // Get optional arguments with defaults
     let retry: u32 = args
@@ -301,5 +347,65 @@ mod tests {
         let result: syn::Result<DagArgs> = syn::parse2(tokens);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn test_validate_version_valid() {
+        let version: LitStr = syn::parse_quote!("1.0");
+        assert!(validate_version(&version).is_ok());
+
+        let version: LitStr = syn::parse_quote!("2.5");
+        assert!(validate_version(&version).is_ok());
+
+        let version: LitStr = syn::parse_quote!("10.20");
+        assert!(validate_version(&version).is_ok());
+
+        let version: LitStr = syn::parse_quote!("0.0");
+        assert!(validate_version(&version).is_ok());
+    }
+
+    #[test]
+    fn test_validate_version_invalid_format() {
+        // Missing minor version
+        let version: LitStr = syn::parse_quote!("1");
+        let result = validate_version(&version);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("MAJOR.MINOR"));
+
+        // Too many parts
+        let version: LitStr = syn::parse_quote!("1.0.0");
+        let result = validate_version(&version);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("MAJOR.MINOR"));
+
+        // Empty string
+        let version: LitStr = syn::parse_quote!("");
+        let result = validate_version(&version);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_validate_version_invalid_components() {
+        // Non-numeric major
+        let version: LitStr = syn::parse_quote!("a.0");
+        let result = validate_version(&version);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("MAJOR"));
+
+        // Non-numeric minor
+        let version: LitStr = syn::parse_quote!("1.b");
+        let result = validate_version(&version);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("MINOR"));
+
+        // Empty major
+        let version: LitStr = syn::parse_quote!(".0");
+        let result = validate_version(&version);
+        assert!(result.is_err());
+
+        // Empty minor
+        let version: LitStr = syn::parse_quote!("1.");
+        let result = validate_version(&version);
+        assert!(result.is_err());
     }
 }

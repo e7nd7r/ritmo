@@ -208,8 +208,36 @@ impl TaskArg {
     }
 }
 
+/// Validate that a task function is async.
+fn validate_async(input: &ItemFn) -> syn::Result<()> {
+    if input.sig.asyncness.is_none() {
+        return Err(syn::Error::new_spanned(
+            input.sig.fn_token,
+            "task functions must be async",
+        ));
+    }
+    Ok(())
+}
+
+/// Validate that rollback_for and depends_on are not both specified.
+fn validate_no_rollback_depends_conflict(args: &TaskArgs, input: &ItemFn) -> syn::Result<()> {
+    if args.rollback_for.is_some() && !args.depends_on.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.sig.ident,
+            "task cannot have both `rollback_for` and `depends_on`: rollback tasks should not have dependencies",
+        ));
+    }
+    Ok(())
+}
+
 /// Expand the `#[task]` macro.
 pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
+    // Validate task function is async (before moving any args)
+    validate_async(&input)?;
+
+    // Validate rollback_for/depends_on conflict (before moving any args)
+    validate_no_rollback_depends_conflict(&args, &input)?;
+
     // Validate required arguments
     let dag_type = args.dag.ok_or_else(|| {
         syn::Error::new_spanned(
@@ -471,5 +499,67 @@ mod tests {
         let args: TaskArgs = syn::parse2(tokens).unwrap();
         let dag_path = args.dag.unwrap();
         assert_eq!(dag_path.segments.len(), 3);
+    }
+
+    #[test]
+    fn test_validate_async_passes() {
+        let input: ItemFn = syn::parse_quote! {
+            async fn my_task() {}
+        };
+        assert!(validate_async(&input).is_ok());
+    }
+
+    #[test]
+    fn test_validate_async_fails_for_sync() {
+        let input: ItemFn = syn::parse_quote! {
+            fn my_task() {}
+        };
+        let result = validate_async(&input);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("must be async"));
+    }
+
+    #[test]
+    fn test_validate_rollback_depends_conflict() {
+        // rollback_for without depends_on is OK
+        let args = TaskArgs {
+            dag: Some(syn::parse_quote!(MyDag)),
+            name: None,
+            depends_on: vec![],
+            rollback_for: Some(syn::parse_quote!(forward_task)),
+            retry: None,
+            retry_strategy: None,
+        };
+        let input: ItemFn = syn::parse_quote! {
+            async fn rollback_task() {}
+        };
+        assert!(validate_no_rollback_depends_conflict(&args, &input).is_ok());
+
+        // depends_on without rollback_for is OK
+        let args = TaskArgs {
+            dag: Some(syn::parse_quote!(MyDag)),
+            name: None,
+            depends_on: vec![syn::parse_quote!(other_task)],
+            rollback_for: None,
+            retry: None,
+            retry_strategy: None,
+        };
+        assert!(validate_no_rollback_depends_conflict(&args, &input).is_ok());
+
+        // Both is an error
+        let args = TaskArgs {
+            dag: Some(syn::parse_quote!(MyDag)),
+            name: None,
+            depends_on: vec![syn::parse_quote!(other_task)],
+            rollback_for: Some(syn::parse_quote!(forward_task)),
+            retry: None,
+            retry_strategy: None,
+        };
+        let result = validate_no_rollback_depends_conflict(&args, &input);
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("rollback_for` and `depends_on"));
     }
 }
