@@ -16,6 +16,9 @@ pergamini-orchestrator-macros = { path = "../orchestrator-macros" }
 # Utilities
 thiserror.workspace = true
 
+# Async traits
+async-trait = "0.1"
+
 # Runtime plugin registration
 inventory = "0.3"
 

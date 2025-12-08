@@ -32,6 +32,7 @@ pub mod dag;
 pub mod error;
 pub mod events;
 pub mod registry;
+pub mod storage;
 pub mod types;
 
 pub use dag::*;
