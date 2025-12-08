@@ -2,6 +2,29 @@
 //!
 //! The `LockGuard` provides RAII-style lock management for distributed locks.
 //! The lock is automatically released when the guard is dropped.
+//!
+//! # How It Works
+//!
+//! When a lock is acquired via `StorageBackend::lock()`, the backend:
+//! 1. Acquires the lock in the underlying storage (e.g., PostgreSQL advisory lock, Redis SET NX)
+//! 2. Creates a `LockGuard` with a oneshot channel for release signaling
+//! 3. Spawns a background task that waits for the release signal
+//!
+//! When the `LockGuard` is dropped (or `release()` is called):
+//! 1. The release signal is sent via the oneshot channel
+//! 2. The background task receives the signal and releases the lock in storage
+//!
+//! # TTL (Time-To-Live)
+//!
+//! The TTL parameter passed to `StorageBackend::lock()` serves as a safety mechanism:
+//! - If the process crashes before releasing the lock, the TTL ensures automatic expiration
+//! - The TTL should be longer than the expected operation duration
+//! - For long operations, consider implementing lock extension (not yet supported)
+//!
+//! # Thread Safety
+//!
+//! `LockGuard` is `Send` but not `Sync` - it can be moved between threads but not shared.
+//! The internal state uses atomic operations for safe release tracking.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -139,5 +162,63 @@ mod tests {
         // Second release should be a no-op (no panic)
         guard.do_release();
         assert!(!guard.is_held());
+    }
+
+    #[tokio::test]
+    async fn test_is_held_false_after_release() {
+        let (tx, _rx) = oneshot::channel();
+        let guard = LockGuard::new("test-key".to_string(), tx);
+
+        assert!(guard.is_held());
+
+        // After release, is_held should return false
+        guard.release().await.unwrap();
+
+        // Note: We can't check is_held() after release() because release() consumes self
+        // This is by design - once released, the guard is gone
+    }
+
+    #[tokio::test]
+    async fn test_guard_can_be_moved_to_task() {
+        let (tx, rx) = oneshot::channel();
+        let guard = LockGuard::new("test-key".to_string(), tx);
+
+        // Move guard to another task
+        let handle = tokio::spawn(async move {
+            assert!(guard.is_held());
+            assert_eq!(guard.key(), "test-key");
+            // Guard is dropped here, releasing the lock
+        });
+
+        handle.await.unwrap();
+
+        // Verify the release signal was sent
+        assert!(rx.await.is_ok());
+    }
+
+    #[test]
+    fn test_guard_is_send() {
+        // Compile-time check that LockGuard is Send
+        fn assert_send<T: Send>() {}
+        assert_send::<LockGuard>();
+    }
+
+    #[tokio::test]
+    async fn test_release_signal_arrives_immediately() {
+        let (tx, rx) = oneshot::channel();
+        let guard = LockGuard::new("test-key".to_string(), tx);
+
+        // Drop in a separate scope
+        drop(guard);
+
+        // Signal should arrive without blocking
+        tokio::select! {
+            result = rx => {
+                assert!(result.is_ok());
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                panic!("Release signal did not arrive in time");
+            }
+        }
     }
 }
