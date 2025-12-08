@@ -62,6 +62,6 @@ mod transaction;
 
 pub use backend::StorageBackend;
 pub use error::StorageError;
-pub use filter::Filter;
+pub use filter::{Filter, FilterBuilder};
 pub use lock::LockGuard;
 pub use transaction::{Transaction, TransactionOps};
