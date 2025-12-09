@@ -57,10 +57,16 @@
 
 mod config;
 mod error;
+pub mod execution;
 pub mod state;
 
 pub use config::{DagRetryConfig, SchedulerConfig};
 pub use error::{DagResult, SchedulerError};
+pub use execution::{
+    check_execution_status, find_ready_tasks, initialize_execution, load_task_states,
+    mark_task_completed, mark_task_failed, mark_task_running, update_execution_progress,
+    update_execution_status, update_task_state, DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
+};
 pub use state::{DagExecution, DagStatus, ParseStatusError, TaskState, TaskStatus};
 
 use std::marker::PhantomData;

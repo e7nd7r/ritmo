@@ -34,6 +34,8 @@ pub mod events;
 pub mod registry;
 pub mod scheduler;
 pub mod storage;
+#[cfg(test)]
+pub mod test_utils;
 pub mod types;
 
 pub use dag::*;
