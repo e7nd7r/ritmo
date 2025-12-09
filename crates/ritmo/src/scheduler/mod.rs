@@ -5,7 +5,7 @@
 //! - Managing DAG and task state transitions
 //! - Coordinating with the StorageBackend for persistence
 //! - Handling DAG-level retries and rollbacks
-//! - Emitting DAG lifecycle events
+//! - Forwarding task messages to consumers
 //!
 //! # Architecture
 //!
@@ -28,15 +28,15 @@
 //! └─────────────────────────────────────────────────────────────┘
 //! ```
 //!
-//! # Scheduler vs Executor
+//! # Event Model
 //!
-//! | Aspect | Scheduler | Executor |
-//! |--------|-----------|----------|
-//! | Focus | What to run | How to run it |
-//! | Dependencies | Resolves task graph | Unaware of graph |
-//! | State | DAG-level transitions | Task-level lifecycle |
-//! | Events | DagStarted, DagCompleted | TaskStarted, TaskCompleted |
-//! | Retries | DAG-level (with rollback) | Task-level (with backoff) |
+//! The Scheduler separates two concerns:
+//! - **Status**: Polled via `get_execution()` and `get_task_states()`
+//! - **Messages**: Pushed via channel (only `TaskMessage` from task executors)
+//!
+//! Lifecycle events (DagStarted, TaskCompleted, etc.) are internal to the
+//! Scheduler for state management. Only `TaskMessage` events are forwarded
+//! to consumers through the optional message channel.
 //!
 //! # Example
 //!
@@ -45,14 +45,23 @@
 //!     scheduler::{Scheduler, SchedulerConfig},
 //!     storage::InMemoryBackend,
 //! };
+//! use tokio::sync::mpsc;
 //!
-//! let backend = InMemoryBackend::new();
-//! let config = SchedulerConfig::default();
-//! let scheduler = Scheduler::new(backend, config);
+//! // Create with message channel for task notifications
+//! let (message_tx, mut message_rx) = mpsc::channel(100);
+//! let scheduler = Scheduler::with_backend(InMemoryBackend::new())
+//!     .with_message_sender(message_tx);
+//!
+//! // Consumer handles task messages
+//! tokio::spawn(async move {
+//!     while let Some(msg) = message_rx.recv().await {
+//!         println!("[{}] {}", msg.task_name, msg.message_type);
+//!     }
+//! });
 //!
 //! // Run a DAG
 //! let dag = MyDag::new().into_dag();
-//! let result = scheduler.run(dag).await?;
+//! let result = scheduler.run(&dag).await?;
 //! ```
 
 mod config;
@@ -61,7 +70,7 @@ pub mod orchestration;
 pub mod state;
 
 pub use config::{DagRetryConfig, SchedulerConfig};
-pub use error::{DagResult, SchedulerError};
+pub use error::{DagOutcome, DagResult, SchedulerError};
 pub use orchestration::{
     check_execution_status, find_next_rollback_task, find_ready_tasks, find_rollback_tasks,
     handle_dag_failure, initialize_execution, is_rollback_complete, load_task_states,
@@ -73,7 +82,17 @@ pub use state::{DagExecution, DagStatus, ParseStatusError, TaskState, TaskStatus
 
 use std::marker::PhantomData;
 
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::events::Event;
 use crate::storage::StorageBackend;
+
+/// Unique identifier for a DAG execution.
+///
+/// This is a type alias for `Uuid`. New IDs are generated using `Uuid::now_v7()`
+/// which provides time-ordered, unique identifiers suitable for database keys.
+pub type ExecutionId = Uuid;
 
 /// Orchestrates DAG execution with dependency resolution and state management.
 ///
@@ -89,6 +108,15 @@ use crate::storage::StorageBackend;
 /// The Scheduler is `Send + Sync` and can be safely shared across threads.
 /// Internal state is managed through the storage backend.
 ///
+/// # Event Model
+///
+/// The Scheduler separates two concerns:
+/// - **Status**: Polled via `get_execution()` and `get_task_states()`
+/// - **Messages**: Pushed via channel (only `TaskMessage` from task executors)
+///
+/// Lifecycle events (DagStarted, TaskCompleted, etc.) are internal.
+/// Only `TaskMessage` events are forwarded to consumers.
+///
 /// # Example
 ///
 /// ```ignore
@@ -96,15 +124,17 @@ use crate::storage::StorageBackend;
 ///     scheduler::{Scheduler, SchedulerConfig},
 ///     storage::InMemoryBackend,
 /// };
+/// use tokio::sync::mpsc;
 ///
-/// // Create with in-memory backend for testing
-/// let backend = InMemoryBackend::new();
-/// let scheduler = Scheduler::new(backend, SchedulerConfig::default());
+/// // Create with message channel for task notifications
+/// let (message_tx, mut message_rx) = mpsc::channel(100);
+/// let scheduler = Scheduler::with_backend(InMemoryBackend::new())
+///     .with_message_sender(message_tx);
 ///
 /// // Or with custom config
-/// let config = SchedulerConfig::default()
-///     .with_max_parallelism(8);
-/// let scheduler = Scheduler::new(InMemoryBackend::new(), config);
+/// let config = SchedulerConfig::default().with_max_parallelism(8);
+/// let scheduler = Scheduler::with_backend(InMemoryBackend::new())
+///     .with_config(config);
 /// ```
 #[derive(Debug)]
 pub struct Scheduler<B: StorageBackend> {
@@ -113,6 +143,12 @@ pub struct Scheduler<B: StorageBackend> {
 
     /// Scheduler configuration.
     config: SchedulerConfig,
+
+    /// Message sender for task notifications (TaskMessage events only).
+    ///
+    /// Caller creates channel, keeps receiver, passes sender here.
+    /// This allows flexible consumption: CLI output, gRPC streaming, etc.
+    message_tx: Option<mpsc::Sender<Event>>,
 
     /// Phantom data for future extensions (e.g., executor type).
     _phantom: PhantomData<()>,
@@ -137,16 +173,83 @@ impl<B: StorageBackend> Scheduler<B> {
         Self {
             backend,
             config,
+            message_tx: None,
             _phantom: PhantomData,
         }
     }
 
     /// Create a new Scheduler with default configuration.
     ///
-    /// Equivalent to `Scheduler::new(backend, SchedulerConfig::default())`.
+    /// This is the recommended starting point for the lite builder pattern.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let scheduler = Scheduler::with_backend(InMemoryBackend::new())
+    ///     .with_config(SchedulerConfig::default().with_max_parallelism(8))
+    ///     .with_message_sender(message_tx);
+    /// ```
     pub fn with_backend(backend: B) -> Self {
         Self::new(backend, SchedulerConfig::default())
     }
+
+    // ========================================================================
+    // Lite Builder Methods
+    // ========================================================================
+
+    /// Set the scheduler configuration (builder pattern).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let scheduler = Scheduler::with_backend(backend)
+    ///     .with_config(SchedulerConfig::default()
+    ///         .with_max_parallelism(8)
+    ///         .with_dag_retry(DagRetryConfig::default().with_max_attempts(3)));
+    /// ```
+    pub fn with_config(mut self, config: SchedulerConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Set the message sender for task notifications (builder pattern).
+    ///
+    /// Only `TaskMessage` events (progress, checkpoints, notifications)
+    /// are forwarded through this channel. Lifecycle events (DagStarted,
+    /// TaskCompleted, etc.) are internal to the Scheduler.
+    ///
+    /// The caller creates the channel and keeps the receiver.
+    /// This allows flexible consumption:
+    /// - Console output (CLI)
+    /// - gRPC streaming (service)
+    /// - Message broker publishing (distributed)
+    ///
+    /// For overall status, use polling via `get_execution()`.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let (message_tx, mut message_rx) = mpsc::channel(100);
+    /// let scheduler = Scheduler::with_backend(backend)
+    ///     .with_message_sender(message_tx);
+    ///
+    /// // Consumer handles task messages
+    /// tokio::spawn(async move {
+    ///     while let Some(event) = message_rx.recv().await {
+    ///         if let Event::TaskMessage { task_name, message_type, payload, .. } = event {
+    ///             println!("[{}] {}: {:?}", task_name, message_type, payload);
+    ///         }
+    ///     }
+    /// });
+    /// ```
+    pub fn with_message_sender(mut self, tx: mpsc::Sender<Event>) -> Self {
+        self.message_tx = Some(tx);
+        self
+    }
+
+    // ========================================================================
+    // Accessors
+    // ========================================================================
 
     /// Get a reference to the storage backend.
     pub fn backend(&self) -> &B {
@@ -162,12 +265,213 @@ impl<B: StorageBackend> Scheduler<B> {
     pub fn max_parallelism(&self) -> usize {
         self.config.max_parallelism
     }
+
+    /// Check if a message sender is configured.
+    pub fn has_message_sender(&self) -> bool {
+        self.message_tx.is_some()
+    }
+
+    // ========================================================================
+    // Execution Methods
+    // ========================================================================
+
+    /// Schedule a new DAG for execution.
+    ///
+    /// Creates `DagExecution` and `TaskState` records in storage.
+    /// Returns the execution ID for tracking.
+    ///
+    /// This does NOT start execution - call `tick()` or `run_to_completion()`
+    /// to actually run the DAG.
+    ///
+    /// # Arguments
+    ///
+    /// * `dag` - The DAG to schedule
+    ///
+    /// # Returns
+    ///
+    /// The execution ID (`Uuid::now_v7()`) for tracking this execution.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let execution_id = scheduler.schedule(&dag).await?;
+    /// println!("Scheduled execution: {}", execution_id);
+    ///
+    /// // Now run it
+    /// while scheduler.tick(&execution_id).await? {
+    ///     let exec = scheduler.get_execution(&execution_id).await?.unwrap();
+    ///     println!("Progress: {}/{}", exec.tasks_completed, exec.task_count);
+    /// }
+    /// ```
+    pub async fn schedule(&self, dag: &crate::dag::Dag) -> DagResult<ExecutionId> {
+        let execution = initialize_execution(&self.backend, dag, &self.config).await?;
+        Ok(execution.id)
+    }
+
+    /// Run a single scheduling cycle.
+    ///
+    /// Finds ready tasks, executes them, and updates state.
+    /// Returns after one batch of tasks completes.
+    ///
+    /// This allows the caller to:
+    /// - Report progress between cycles
+    /// - Check for cancellation
+    /// - Update UI/logs
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(true)` - Work was done (tasks executed or state changed)
+    /// * `Ok(false)` - DAG is complete or blocked (no progress possible)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// loop {
+    ///     let work_done = scheduler.tick(&execution_id).await?;
+    ///     if !work_done {
+    ///         let exec = scheduler.get_execution(&execution_id).await?.unwrap();
+    ///         if exec.status.is_terminal() {
+    ///             break;
+    ///         }
+    ///     }
+    ///     // Update progress UI here
+    /// }
+    /// ```
+    pub async fn tick(&self, _execution_id: &ExecutionId) -> DagResult<bool> {
+        // TODO: Full implementation requires Executor integration
+        // 1. Load execution from storage
+        // 2. Check if terminal state
+        // 3. Find ready tasks (uses find_ready_tasks from orchestration)
+        // 4. Execute ready tasks (up to max_parallelism)
+        // 5. Update task states
+        // 6. Update execution progress
+        // 7. Return true if work was done
+        Ok(false)
+    }
+
+    /// Run execution to completion.
+    ///
+    /// Calls `tick()` in a loop until the DAG completes or fails.
+    /// Handles DAG-level retries and rollback coordination.
+    ///
+    /// # Returns
+    ///
+    /// The final `DagExecution` state (Completed, Failed, or RolledBack).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let execution_id = scheduler.schedule(&dag).await?;
+    /// let result = scheduler.run_to_completion(&execution_id).await?;
+    /// match result.status {
+    ///     DagStatus::Completed => println!("Success!"),
+    ///     DagStatus::Failed => println!("Failed after {} attempts", result.attempt),
+    ///     _ => {}
+    /// }
+    /// ```
+    pub async fn run_to_completion(&self, execution_id: &ExecutionId) -> DagResult<DagExecution> {
+        loop {
+            let work_done = self.tick(execution_id).await?;
+
+            // Check execution status
+            if let Some(execution) = self.get_execution(execution_id).await? {
+                if execution.status.is_terminal() {
+                    return Ok(execution);
+                }
+            } else {
+                return Err(SchedulerError::ExecutionNotFound(*execution_id));
+            }
+
+            // If no work was done but not terminal, we're blocked
+            // This shouldn't happen with a valid DAG, but prevent infinite loop
+            if !work_done {
+                if let Some(execution) = self.get_execution(execution_id).await? {
+                    if !execution.status.is_terminal() {
+                        // DAG is stuck - this indicates a bug
+                        return Err(SchedulerError::ExecutionStuck(*execution_id));
+                    }
+                    return Ok(execution);
+                }
+            }
+        }
+    }
+
+    /// Run a DAG to completion (convenience method).
+    ///
+    /// Equivalent to `schedule()` followed by `run_to_completion()`.
+    /// Use this for simple one-shot DAG execution.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let result = scheduler.run(&dag).await?;
+    /// println!("DAG {} completed with status: {}", result.dag_name, result.status);
+    /// ```
+    pub async fn run(&self, dag: &crate::dag::Dag) -> DagResult<DagExecution> {
+        let execution_id = self.schedule(dag).await?;
+        self.run_to_completion(&execution_id).await
+    }
+
+    // ========================================================================
+    // Query Methods
+    // ========================================================================
+
+    /// Get current state of a DAG execution.
+    ///
+    /// Returns `None` if the execution ID is not found.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// if let Some(exec) = scheduler.get_execution(&execution_id).await? {
+    ///     println!("Status: {}, Progress: {}/{}",
+    ///         exec.status, exec.tasks_completed, exec.task_count);
+    /// }
+    /// ```
+    pub async fn get_execution(
+        &self,
+        execution_id: &ExecutionId,
+    ) -> DagResult<Option<DagExecution>> {
+        let key = execution_id.to_string();
+        let execution: Option<DagExecution> = self
+            .backend
+            .get(DAG_EXECUTIONS_COLLECTION, &key)
+            .await
+            .map_err(SchedulerError::Storage)?;
+        Ok(execution)
+    }
+
+    /// Get all task states for an execution.
+    ///
+    /// Returns task states sorted by task name for consistent ordering.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let tasks = scheduler.get_task_states(&execution_id).await?;
+    /// for task in &tasks {
+    ///     println!("  {} - {}", task.task_name, task.status);
+    /// }
+    /// ```
+    pub async fn get_task_states(&self, execution_id: &ExecutionId) -> DagResult<Vec<TaskState>> {
+        use crate::storage::Filter;
+
+        let filter = Filter::eq("dag_execution_id", execution_id.to_string());
+        let mut states: Vec<TaskState> = self
+            .backend
+            .query(TASK_STATES_COLLECTION, &filter)
+            .await
+            .map_err(SchedulerError::Storage)?;
+        states.sort_by(|a, b| a.task_name.cmp(&b.task_name));
+        Ok(states)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::InMemoryBackend;
+    use crate::test_utils::create_simple_dag;
 
     #[test]
     fn test_scheduler_creation() {
@@ -201,8 +505,103 @@ mod tests {
     }
 
     #[test]
+    fn test_scheduler_with_config_builder() {
+        let backend = InMemoryBackend::new();
+        let config = SchedulerConfig::default().with_max_parallelism(8);
+
+        let scheduler = Scheduler::with_backend(backend).with_config(config);
+
+        assert_eq!(scheduler.max_parallelism(), 8);
+    }
+
+    #[test]
+    fn test_scheduler_with_message_sender() {
+        let backend = InMemoryBackend::new();
+        let (tx, _rx) = mpsc::channel(10);
+
+        let scheduler = Scheduler::with_backend(backend).with_message_sender(tx);
+
+        assert!(scheduler.has_message_sender());
+    }
+
+    #[test]
+    fn test_scheduler_without_message_sender() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+
+        assert!(!scheduler.has_message_sender());
+    }
+
+    #[test]
     fn test_scheduler_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<Scheduler<InMemoryBackend>>();
+    }
+
+    // ========================================================================
+    // Async Tests - Execution Methods
+    // ========================================================================
+
+    #[tokio::test]
+    async fn test_schedule_creates_execution() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Verify execution was created
+        let execution = scheduler.get_execution(&execution_id).await.unwrap();
+        assert!(execution.is_some());
+
+        let exec = execution.unwrap();
+        assert_eq!(exec.dag_name, "simple");
+        assert_eq!(exec.task_count, 3); // simple DAG has 3 tasks
+        assert_eq!(exec.status, DagStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn test_schedule_creates_task_states() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Verify task states were created
+        let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+        assert_eq!(tasks.len(), 3); // simple DAG has A, B, C
+
+        // All tasks should be pending
+        for task in &tasks {
+            assert_eq!(task.status, TaskStatus::Pending);
+            assert_eq!(task.dag_execution_id, execution_id);
+        }
+
+        // Tasks should be sorted by name
+        let names: Vec<_> = tasks.iter().map(|t| t.task_name.as_str()).collect();
+        assert_eq!(names, vec!["A", "B", "C"]);
+    }
+
+    #[tokio::test]
+    async fn test_get_execution_not_found() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+
+        let fake_id = Uuid::now_v7();
+        let result = scheduler.get_execution(&fake_id).await.unwrap();
+
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_get_task_states_empty_for_unknown_execution() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+
+        let fake_id = Uuid::now_v7();
+        let tasks = scheduler.get_task_states(&fake_id).await.unwrap();
+
+        assert!(tasks.is_empty());
     }
 }

@@ -4,8 +4,12 @@
 //! and execution orchestration.
 
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::storage::StorageError;
+
+/// Result type alias for scheduler operations.
+pub type DagResult<T> = Result<T, SchedulerError>;
 
 /// Error type for scheduler operations.
 ///
@@ -78,6 +82,16 @@ pub enum SchedulerError {
     /// Event handler reported an error.
     #[error("event handler failed: {0}")]
     HandlerFailed(String),
+
+    /// Execution not found by ID.
+    #[error("execution not found: {0}")]
+    ExecutionNotFound(Uuid),
+
+    /// Execution is stuck - no progress possible but not terminal.
+    ///
+    /// This indicates a bug in the scheduler or a malformed DAG.
+    #[error("execution stuck: {0}")]
+    ExecutionStuck(Uuid),
 }
 
 impl SchedulerError {
@@ -158,22 +172,25 @@ impl SchedulerError {
     }
 }
 
-/// Result of a DAG execution.
+/// Outcome of a DAG execution (success or failure).
+///
+/// This enum represents the final outcome, distinct from the `DagResult<T>`
+/// type alias which is used for fallible operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DagResult {
+pub enum DagOutcome {
     /// DAG completed successfully - all tasks finished.
     Completed,
     /// DAG failed - one or more tasks failed after exhausting retries.
     Failed,
 }
 
-impl DagResult {
-    /// Check if the result is successful.
+impl DagOutcome {
+    /// Check if the outcome is successful.
     pub fn is_completed(&self) -> bool {
         matches!(self, Self::Completed)
     }
 
-    /// Check if the result is a failure.
+    /// Check if the outcome is a failure.
     pub fn is_failed(&self) -> bool {
         matches!(self, Self::Failed)
     }
@@ -219,10 +236,10 @@ mod tests {
     }
 
     #[test]
-    fn test_dag_result() {
-        assert!(DagResult::Completed.is_completed());
-        assert!(!DagResult::Completed.is_failed());
-        assert!(DagResult::Failed.is_failed());
-        assert!(!DagResult::Failed.is_completed());
+    fn test_dag_outcome() {
+        assert!(DagOutcome::Completed.is_completed());
+        assert!(!DagOutcome::Completed.is_failed());
+        assert!(DagOutcome::Failed.is_failed());
+        assert!(!DagOutcome::Failed.is_completed());
     }
 }
