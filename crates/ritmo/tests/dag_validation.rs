@@ -133,7 +133,7 @@ mod unknown_dependency {
     #[test]
     fn test_dag_validates_ok_with_valid_dependencies() {
         // Create a valid DAG using macros
-        #[dag(name = "valid_deps", version = "1.0")]
+        #[dag(name = "valid_deps", version = "1.0", auto_register = false)]
         pub struct ValidDepsDag {
             #[allow(dead_code)]
             pub value: String,

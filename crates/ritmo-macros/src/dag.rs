@@ -13,6 +13,9 @@ pub struct DagArgs {
     pub version: Option<LitStr>,
     pub retry: Option<LitInt>,
     pub idempotent: Option<LitBool>,
+    /// If true, auto-register with global DagRegistry.
+    /// Requires the struct to implement `serde::Deserialize`.
+    pub auto_register: Option<LitBool>,
 }
 
 impl Parse for DagArgs {
@@ -21,6 +24,7 @@ impl Parse for DagArgs {
         let mut version = None;
         let mut retry = None;
         let mut idempotent = None;
+        let mut auto_register = None;
 
         let args = Punctuated::<DagArg, Token![,]>::parse_terminated(input)?;
 
@@ -62,6 +66,15 @@ impl Parse for DagArgs {
                     }
                     idempotent = Some(arg.value_bool()?);
                 }
+                "auto_register" => {
+                    if auto_register.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            arg.key,
+                            "duplicate `auto_register` argument",
+                        ));
+                    }
+                    auto_register = Some(arg.value_bool()?);
+                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         arg.key,
@@ -76,6 +89,7 @@ impl Parse for DagArgs {
             version,
             retry,
             idempotent,
+            auto_register,
         })
     }
 }
@@ -204,12 +218,67 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
         .unwrap_or(1);
 
     let idempotent: bool = args.idempotent.map(|lit| lit.value()).unwrap_or(false);
+    // Auto-register is enabled by default, can be disabled with `auto_register = false`
+    let auto_register: bool = args.auto_register.map(|lit| lit.value()).unwrap_or(true);
 
     let struct_name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     let name_str = name.value();
     let version_str = version.value();
+
+    // Parse version components for DagRegistration
+    let version_parts: Vec<&str> = version_str.split('.').collect();
+    let major: u32 = version_parts[0].parse().unwrap();
+    let minor: u32 = version_parts[1].parse().unwrap();
+
+    // Generate builder struct name
+    let builder_name = Ident::new(&format!("{}Builder", struct_name), struct_name.span());
+
+    // Generate auto-registration code (enabled by default)
+    let auto_register_code = if auto_register {
+        quote! {
+            /// Auto-generated builder for [`#struct_name`] that implements [`DagBuilder`].
+            ///
+            /// This builder is registered with the global [`DagRegistry`] at link time
+            /// via the `inventory` crate, enabling automatic DAG discovery and version
+            /// resolution.
+            #[doc(hidden)]
+            pub struct #builder_name;
+
+            impl pergamini_orchestrator::DagBuilder for #builder_name {
+                fn build(
+                    &self,
+                    payload: &serde_json::Value,
+                ) -> Result<pergamini_orchestrator::Dag, pergamini_orchestrator::DagBuildError> {
+                    let ctx: #struct_name = serde_json::from_value(payload.clone())
+                        .map_err(|e| pergamini_orchestrator::DagBuildError::BuildFailed(e.to_string()))?;
+                    Ok(#struct_name::build_dag_from_context(ctx))
+                }
+
+                fn build_empty(&self) -> pergamini_orchestrator::Dag {
+                    // Build a minimal DAG for structure inspection (task graph hash computation).
+                    pergamini_orchestrator::Dag::new(#name_str)
+                        .with_version(#version_str)
+                }
+            }
+
+            // Auto-register this DAG with the global registry at link time
+            pergamini_orchestrator::inventory::submit! {
+                pergamini_orchestrator::DagRegistration {
+                    definition_fn: || {
+                        pergamini_orchestrator::DagDefinition::new(
+                            #name_str,
+                            pergamini_orchestrator::Version::new(#major, #minor),
+                            std::sync::Arc::new(#builder_name),
+                        )
+                    },
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
 
     let expanded = quote! {
         #input
@@ -235,11 +304,19 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
             where
                 Self: 'static,
             {
+                Self::build_dag_from_context(self)
+            }
+
+            /// Internal method to build a DAG from an already-constructed context.
+            fn build_dag_from_context(ctx_value: Self) -> pergamini_orchestrator::Dag
+            where
+                Self: 'static,
+            {
                 use std::any::Any;
                 use std::collections::HashMap;
                 use std::sync::Arc;
 
-                let ctx: Arc<dyn Any + Send + Sync> = Arc::new(self);
+                let ctx: Arc<dyn Any + Send + Sync> = Arc::new(ctx_value);
                 let mut dag = pergamini_orchestrator::Dag::new(Self::DAG_NAME)
                     .with_version(Self::DAG_VERSION);
 
@@ -292,6 +369,8 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                 dag
             }
         }
+
+        #auto_register_code
     };
 
     Ok(expanded)

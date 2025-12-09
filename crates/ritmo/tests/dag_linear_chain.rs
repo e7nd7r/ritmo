@@ -6,7 +6,7 @@ use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
 use serde_json::json;
 use std::collections::HashSet;
 
-#[dag(name = "linear_chain", version = "1.0")]
+#[dag(name = "linear_chain", version = "1.0", auto_register = false)]
 pub struct ChainDag {
     pub value: String,
 }

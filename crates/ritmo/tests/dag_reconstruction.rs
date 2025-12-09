@@ -172,7 +172,7 @@ impl DagModel {
 mod dag_to_model {
     use super::*;
 
-    #[dag(name = "serialization_test", version = "1.0")]
+    #[dag(name = "serialization_test", version = "1.0", auto_register = false)]
     pub struct SerializationDag {
         pub tenant_id: String,
     }
@@ -409,7 +409,7 @@ mod model_to_dag {
     #[test]
     fn test_roundtrip_serialization() {
         // Create DAG
-        #[dag(name = "roundtrip_test", version = "3.0")]
+        #[dag(name = "roundtrip_test", version = "3.0", auto_register = false)]
         pub struct RoundtripDag {
             #[allow(dead_code)]
             pub value: String,
@@ -500,7 +500,7 @@ mod state_recovery {
         }
     }
 
-    #[dag(name = "recovery_test", version = "1.0")]
+    #[dag(name = "recovery_test", version = "1.0", auto_register = false)]
     pub struct RecoveryDag {
         #[allow(dead_code)]
         pub value: String,
@@ -725,7 +725,7 @@ mod version_compatibility {
 
     #[test]
     fn test_version_preserved_through_serialization() {
-        #[dag(name = "versioned", version = "2.5")]
+        #[dag(name = "versioned", version = "2.5", auto_register = false)]
         pub struct VersionedDag {
             #[allow(dead_code)]
             pub value: String,
@@ -757,7 +757,7 @@ mod version_compatibility {
 
     #[test]
     fn test_dag_version_from_macro() {
-        #[dag(name = "version_test", version = "3.2")]
+        #[dag(name = "version_test", version = "3.2", auto_register = false)]
         pub struct VersionTestDag {
             #[allow(dead_code)]
             pub value: String,

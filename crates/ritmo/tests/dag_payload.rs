@@ -12,7 +12,7 @@ use serde_json::json;
 mod context_field {
     use super::*;
 
-    #[dag(name = "ctx_field_dag", version = "1.0")]
+    #[dag(name = "ctx_field_dag", version = "1.0", auto_register = false)]
     pub struct CtxFieldDag {
         pub tenant_id: String,
     }
@@ -55,7 +55,7 @@ mod nested_field {
         pub database_name: String,
     }
 
-    #[dag(name = "nested_field_dag", version = "1.0")]
+    #[dag(name = "nested_field_dag", version = "1.0", auto_register = false)]
     pub struct NestedFieldDag {
         pub config: Config,
     }
@@ -96,7 +96,7 @@ mod nested_field {
 mod mixed_payload {
     use super::*;
 
-    #[dag(name = "mixed_payload_dag", version = "1.0")]
+    #[dag(name = "mixed_payload_dag", version = "1.0", auto_register = false)]
     pub struct MixedPayloadDag {
         pub tenant_id: String,
     }
@@ -134,7 +134,7 @@ mod mixed_payload {
 mod empty_payload {
     use super::*;
 
-    #[dag(name = "empty_payload_dag", version = "1.0")]
+    #[dag(name = "empty_payload_dag", version = "1.0", auto_register = false)]
     pub struct EmptyPayloadDag {
         #[allow(dead_code)]
         pub value: String,

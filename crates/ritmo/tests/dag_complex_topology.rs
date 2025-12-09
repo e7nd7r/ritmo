@@ -19,7 +19,7 @@ use std::collections::HashSet;
 mod nested_diamonds {
     use super::*;
 
-    #[dag(name = "nested_diamonds", version = "1.0")]
+    #[dag(name = "nested_diamonds", version = "1.0", auto_register = false)]
     pub struct NestedDiamondsDag {
         #[allow(dead_code)]
         pub value: String,
@@ -137,7 +137,7 @@ mod nested_diamonds {
 mod independent_chains {
     use super::*;
 
-    #[dag(name = "independent_chains", version = "1.0")]
+    #[dag(name = "independent_chains", version = "1.0", auto_register = false)]
     pub struct IndependentChainsDag {
         #[allow(dead_code)]
         pub value: String,
@@ -283,7 +283,7 @@ mod independent_chains {
 mod provision_dag {
     use super::*;
 
-    #[dag(name = "provision", version = "1.0")]
+    #[dag(name = "provision", version = "1.0", auto_register = false)]
     pub struct ProvisionDag {
         #[allow(dead_code)]
         pub tenant_id: String,

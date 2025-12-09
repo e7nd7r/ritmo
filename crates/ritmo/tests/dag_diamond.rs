@@ -12,7 +12,7 @@ use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
 use serde_json::json;
 use std::collections::HashSet;
 
-#[dag(name = "diamond_dag", version = "1.0")]
+#[dag(name = "diamond_dag", version = "1.0", auto_register = false)]
 pub struct DiamondDag {
     pub value: String,
 }

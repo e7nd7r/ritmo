@@ -25,7 +25,7 @@ use std::collections::HashSet;
 mod fan_out {
     use super::*;
 
-    #[dag(name = "fan_out_dag", version = "1.0")]
+    #[dag(name = "fan_out_dag", version = "1.0", auto_register = false)]
     pub struct FanOutDag {
         #[allow(dead_code)]
         pub value: String,
@@ -133,7 +133,7 @@ mod fan_out {
 mod fan_in {
     use super::*;
 
-    #[dag(name = "fan_in_dag", version = "1.0")]
+    #[dag(name = "fan_in_dag", version = "1.0", auto_register = false)]
     pub struct FanInDag {
         #[allow(dead_code)]
         pub value: String,

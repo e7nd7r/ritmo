@@ -21,7 +21,7 @@ use serde_json::json;
 mod rollback_chain {
     use super::*;
 
-    #[dag(name = "rollback_chain", version = "1.0")]
+    #[dag(name = "rollback_chain", version = "1.0", auto_register = false)]
     pub struct RollbackChainDag {
         #[allow(dead_code)]
         pub value: String,
@@ -141,7 +141,7 @@ mod partial_rollback {
     use super::*;
     use std::collections::HashSet;
 
-    #[dag(name = "partial_rollback", version = "1.0")]
+    #[dag(name = "partial_rollback", version = "1.0", auto_register = false)]
     pub struct PartialRollbackDag {
         #[allow(dead_code)]
         pub value: String,

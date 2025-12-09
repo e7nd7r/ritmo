@@ -5,7 +5,7 @@
 use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
 use serde_json::json;
 
-#[dag(name = "rollback_dag", version = "1.0")]
+#[dag(name = "rollback_dag", version = "1.0", auto_register = false)]
 pub struct RollbackDag {
     pub value: String,
 }

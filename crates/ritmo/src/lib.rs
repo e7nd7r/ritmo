@@ -34,6 +34,7 @@ pub mod events;
 pub mod registry;
 pub mod scheduler;
 pub mod storage;
+pub mod task_registry;
 #[cfg(test)]
 pub mod test_utils;
 pub mod types;
@@ -41,8 +42,17 @@ pub mod types;
 pub use dag::*;
 pub use error::*;
 pub use events::*;
-pub use registry::*;
+pub use task_registry::*;
 pub use types::*;
+
+// Re-export registry types at crate root for convenience
+pub use registry::{
+    get_global_registry, DagBuildError, DagBuilder, DagDefinition, DagRegistration, DagRegistry,
+    Version, VersionParseError,
+};
+
+// Re-export inventory for use by proc macros
+pub use inventory;
 
 // Re-export the proc macros
 pub use pergamini_orchestrator_macros::dag;

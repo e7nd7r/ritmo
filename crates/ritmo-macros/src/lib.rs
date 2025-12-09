@@ -11,25 +11,44 @@ mod dag;
 mod payload;
 mod task;
 
-/// Define a DAG struct with metadata and auto-generated `into_dag()` method.
+/// Define a DAG struct with metadata, auto-generated `into_dag()` method, and registry integration.
 ///
 /// # Attributes
 ///
 /// - `name` - Required. The name of the DAG (e.g., "provision").
-/// - `version` - Required. Semantic version for recovery compatibility (e.g., "1.0").
+/// - `version` - Required. Semantic version in MAJOR.MINOR format (e.g., "1.0", "2.5").
 /// - `retry` - Optional. Maximum retry attempts for the DAG (default: 1).
 /// - `idempotent` - Optional. Whether the DAG is idempotent (default: false).
+/// - `auto_register` - Optional. Whether to auto-register with `DagRegistry` (default: true).
+///   When enabled, the struct must implement `serde::Deserialize`.
 ///
 /// # Example
 ///
 /// ```ignore
 /// use pergamini_orchestrator::dag;
+/// use serde::Deserialize;
 ///
+/// #[derive(Deserialize)]
 /// #[dag(name = "provision", version = "1.0", retry = 2)]
 /// pub struct ProvisionDag {
-///     pub tenant_id: Uuid,
-///     pub neon: NeonClient,
+///     pub tenant_id: String,
+///     pub region: String,
 /// }
+/// ```
+///
+/// # Auto-Registration
+///
+/// By default, the macro generates a `DagBuilder` implementation and registers it with
+/// the global `DagRegistry` at link time. This enables:
+/// - Version resolution for new runs, retries, and resumes
+/// - Automatic DAG discovery via `get_global_registry()`
+/// - Building DAGs from JSON payloads
+///
+/// To disable auto-registration (e.g., for test DAGs):
+///
+/// ```ignore
+/// #[dag(name = "test_dag", version = "1.0", auto_register = false)]
+/// pub struct TestDag { ... }
 /// ```
 ///
 /// # Generated Code
@@ -45,6 +64,11 @@ mod task;
 ///
 ///     pub fn into_dag(self) -> pergamini_orchestrator::Dag { ... }
 /// }
+///
+/// // When auto_register = true (default):
+/// pub struct ProvisionDagBuilder;
+/// impl DagBuilder for ProvisionDagBuilder { ... }
+/// inventory::submit!(DagRegistration { ... });
 /// ```
 #[proc_macro_attribute]
 #[proc_macro_error]
