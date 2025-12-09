@@ -320,7 +320,14 @@ mod tests {
 
         // Create a dummy EventSender
         let (tx, _rx) = tokio::sync::mpsc::channel(10);
-        let events = EventSender::new(crate::DagId(1), crate::TaskId(1), "my_task", json!({}), tx);
+        let events = EventSender::new(
+            uuid::Uuid::now_v7(),
+            "test_dag",
+            uuid::Uuid::now_v7(),
+            "my_task",
+            json!({}),
+            tx,
+        );
 
         let result = (reg.factory)(ctx, events).await;
         assert!(result.is_ok());

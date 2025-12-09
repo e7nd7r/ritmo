@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
-
-use crate::{DagId, TaskId};
+use uuid::Uuid;
 
 /// Default timeout for waiting for acknowledgment.
 const DEFAULT_ACK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -39,15 +38,19 @@ pub enum AckError {
 
 /// Events emitted by the orchestrator.
 ///
-/// Every variant includes a payload so the control plane knows
-/// what the event relates to (tenant, operation, resource, etc.)
+/// Every variant includes:
+/// - `execution_id` - Unique identifier for this DAG execution instance (UUIDv7)
+/// - `dag_name` - Name of the DAG being executed
+/// - `payload` - Opaque JSON data for the control plane
+/// - `timestamp` - When the event was emitted
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     /// DAG execution started.
     DagStarted {
-        dag_id: DagId,
+        execution_id: Uuid,
         dag_name: String,
+        dag_version: String,
         task_count: usize,
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
@@ -55,43 +58,54 @@ pub enum Event {
 
     /// DAG completed successfully.
     DagCompleted {
-        dag_id: DagId,
+        execution_id: Uuid,
         dag_name: String,
+        dag_version: String,
+        tasks_completed: usize,
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
     },
 
     /// DAG failed (one or more tasks exhausted retries).
     DagFailed {
-        dag_id: DagId,
+        execution_id: Uuid,
         dag_name: String,
-        failed_tasks: Vec<TaskId>,
+        dag_version: String,
+        tasks_completed: usize,
+        failed_tasks: Vec<String>,
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
     },
 
     /// Task started execution.
     TaskStarted {
-        dag_id: DagId,
-        task_id: TaskId,
+        execution_id: Uuid,
+        dag_name: String,
+        task_id: Uuid,
         task_name: String,
+        attempt: u32,
+        max_attempts: u32,
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
     },
 
     /// Task completed successfully.
     TaskCompleted {
-        dag_id: DagId,
-        task_id: TaskId,
+        execution_id: Uuid,
+        dag_name: String,
+        task_id: Uuid,
         task_name: String,
+        attempt: u32,
+        result: serde_json::Value,
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
     },
 
-    /// Task failed.
+    /// Task failed (may or may not retry).
     TaskFailed {
-        dag_id: DagId,
-        task_id: TaskId,
+        execution_id: Uuid,
+        dag_name: String,
+        task_id: Uuid,
         task_name: String,
         error: String,
         attempt: u32,
@@ -103,10 +117,12 @@ pub enum Event {
 
     /// Task retrying after failure.
     TaskRetrying {
-        dag_id: DagId,
-        task_id: TaskId,
+        execution_id: Uuid,
+        dag_name: String,
+        task_id: Uuid,
         task_name: String,
         attempt: u32,
+        max_attempts: u32,
         delay_ms: u64,
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
@@ -114,8 +130,9 @@ pub enum Event {
 
     /// Task emitted a message (control plane decides how to handle).
     TaskMessage {
-        dag_id: DagId,
-        task_id: TaskId,
+        execution_id: Uuid,
+        dag_name: String,
+        task_id: Uuid,
         task_name: String,
         message_type: String,
         payload: serde_json::Value,
@@ -124,17 +141,31 @@ pub enum Event {
 }
 
 impl Event {
-    /// Get the DAG ID for this event.
-    pub fn dag_id(&self) -> DagId {
+    /// Get the execution ID for this event.
+    pub fn execution_id(&self) -> Uuid {
         match self {
-            Event::DagStarted { dag_id, .. }
-            | Event::DagCompleted { dag_id, .. }
-            | Event::DagFailed { dag_id, .. }
-            | Event::TaskStarted { dag_id, .. }
-            | Event::TaskCompleted { dag_id, .. }
-            | Event::TaskFailed { dag_id, .. }
-            | Event::TaskRetrying { dag_id, .. }
-            | Event::TaskMessage { dag_id, .. } => *dag_id,
+            Event::DagStarted { execution_id, .. }
+            | Event::DagCompleted { execution_id, .. }
+            | Event::DagFailed { execution_id, .. }
+            | Event::TaskStarted { execution_id, .. }
+            | Event::TaskCompleted { execution_id, .. }
+            | Event::TaskFailed { execution_id, .. }
+            | Event::TaskRetrying { execution_id, .. }
+            | Event::TaskMessage { execution_id, .. } => *execution_id,
+        }
+    }
+
+    /// Get the DAG name for this event.
+    pub fn dag_name(&self) -> &str {
+        match self {
+            Event::DagStarted { dag_name, .. }
+            | Event::DagCompleted { dag_name, .. }
+            | Event::DagFailed { dag_name, .. }
+            | Event::TaskStarted { dag_name, .. }
+            | Event::TaskCompleted { dag_name, .. }
+            | Event::TaskFailed { dag_name, .. }
+            | Event::TaskRetrying { dag_name, .. }
+            | Event::TaskMessage { dag_name, .. } => dag_name,
         }
     }
 
@@ -170,8 +201,9 @@ pub struct AcknowledgedEvent {
 /// Each message blocks until acknowledged by the control plane.
 #[derive(Clone)]
 pub struct EventSender {
-    dag_id: DagId,
-    task_id: TaskId,
+    execution_id: Uuid,
+    dag_name: String,
+    task_id: Uuid,
     task_name: String,
     task_payload: serde_json::Value,
     tx: mpsc::Sender<AcknowledgedEvent>,
@@ -182,14 +214,16 @@ impl EventSender {
     ///
     /// This is typically called by the executor when spawning a task.
     pub fn new(
-        dag_id: DagId,
-        task_id: TaskId,
+        execution_id: Uuid,
+        dag_name: impl Into<String>,
+        task_id: Uuid,
         task_name: impl Into<String>,
         task_payload: serde_json::Value,
         tx: mpsc::Sender<AcknowledgedEvent>,
     ) -> Self {
         Self {
-            dag_id,
+            execution_id,
+            dag_name: dag_name.into(),
             task_id,
             task_name: task_name.into(),
             task_payload,
@@ -230,7 +264,8 @@ impl EventSender {
         let (ack_tx, ack_rx) = oneshot::channel();
 
         let event = Event::TaskMessage {
-            dag_id: self.dag_id,
+            execution_id: self.execution_id,
+            dag_name: self.dag_name.clone(),
             task_id: self.task_id,
             task_name: self.task_name.clone(),
             message_type: message_type.into(),
@@ -251,13 +286,18 @@ impl EventSender {
         }
     }
 
-    /// Get the DAG ID this sender is associated with.
-    pub fn dag_id(&self) -> DagId {
-        self.dag_id
+    /// Get the execution ID this sender is associated with.
+    pub fn execution_id(&self) -> Uuid {
+        self.execution_id
+    }
+
+    /// Get the DAG name this sender is associated with.
+    pub fn dag_name(&self) -> &str {
+        &self.dag_name
     }
 
     /// Get the task ID this sender is associated with.
-    pub fn task_id(&self) -> TaskId {
+    pub fn task_id(&self) -> Uuid {
         self.task_id
     }
 
@@ -282,8 +322,9 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<AcknowledgedEvent>(10);
 
         let sender = EventSender::new(
-            DagId(1),
-            TaskId(1),
+            Uuid::now_v7(),
+            "test_dag",
+            Uuid::now_v7(),
             "test_task",
             json!({"tenant_id": "123"}),
             tx,
@@ -307,8 +348,9 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<AcknowledgedEvent>(10);
 
         let sender = EventSender::new(
-            DagId(1),
-            TaskId(1),
+            Uuid::now_v7(),
+            "test_dag",
+            Uuid::now_v7(),
             "test_task",
             json!({"tenant_id": "123"}),
             tx,
@@ -334,8 +376,9 @@ mod tests {
         let (tx, rx) = mpsc::channel::<AcknowledgedEvent>(10);
 
         let sender = EventSender::new(
-            DagId(1),
-            TaskId(1),
+            Uuid::now_v7(),
+            "test_dag",
+            Uuid::now_v7(),
             "test_task",
             json!({"tenant_id": "123"}),
             tx,
@@ -353,8 +396,9 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<AcknowledgedEvent>(10);
 
         let sender = EventSender::new(
-            DagId(1),
-            TaskId(1),
+            Uuid::now_v7(),
+            "test_dag",
+            Uuid::now_v7(),
             "test_task",
             json!({"tenant_id": "123"}),
             tx,
@@ -377,40 +421,49 @@ mod tests {
     #[tokio::test]
     async fn test_event_sender_accessors() {
         let (tx, _rx) = mpsc::channel::<AcknowledgedEvent>(10);
+        let execution_id = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
 
         let sender = EventSender::new(
-            DagId(42),
-            TaskId(99),
+            execution_id,
+            "my_dag",
+            task_id,
             "my_task",
             json!({"key": "value"}),
             tx,
         );
 
-        assert_eq!(sender.dag_id(), DagId(42));
-        assert_eq!(sender.task_id(), TaskId(99));
+        assert_eq!(sender.execution_id(), execution_id);
+        assert_eq!(sender.dag_name(), "my_dag");
+        assert_eq!(sender.task_id(), task_id);
         assert_eq!(sender.task_name(), "my_task");
         assert_eq!(sender.task_payload(), &json!({"key": "value"}));
     }
 
     #[test]
-    fn test_event_dag_id() {
+    fn test_event_execution_id() {
+        let execution_id = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
         let event = Event::TaskMessage {
-            dag_id: DagId(123),
-            task_id: TaskId(456),
+            execution_id,
+            dag_name: "test_dag".to_string(),
+            task_id,
             task_name: "test".to_string(),
             message_type: "progress".to_string(),
             payload: json!({}),
             timestamp: Utc::now(),
         };
 
-        assert_eq!(event.dag_id(), DagId(123));
+        assert_eq!(event.execution_id(), execution_id);
+        assert_eq!(event.dag_name(), "test_dag");
     }
 
     #[test]
     fn test_event_serialization() {
         let event = Event::TaskMessage {
-            dag_id: DagId(1),
-            task_id: TaskId(2),
+            execution_id: Uuid::now_v7(),
+            dag_name: "test_dag".to_string(),
+            task_id: Uuid::now_v7(),
             task_name: "test_task".to_string(),
             message_type: "progress".to_string(),
             payload: json!({"percent": 50}),
@@ -420,6 +473,7 @@ mod tests {
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"type\":\"task_message\""));
         assert!(json.contains("\"message_type\":\"progress\""));
+        assert!(json.contains("\"dag_name\":\"test_dag\""));
     }
 
     #[test]

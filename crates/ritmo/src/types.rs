@@ -12,19 +12,6 @@ use crate::error::TaskError;
 /// initial payload on completion.
 pub type TaskResult = Result<serde_json::Value, TaskError>;
 
-/// Unique identifier for a DAG execution.
-///
-/// Each DAG execution gets a unique ID that is used to track state
-/// and correlate events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct DagId(pub u64);
-
-impl std::fmt::Display for DagId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "dag-{}", self.0)
-    }
-}
-
 /// Unique identifier for a task within a DAG.
 ///
 /// Task IDs are unique within a single DAG execution.
@@ -160,12 +147,6 @@ impl RetryConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_dag_id_display() {
-        let id = DagId(42);
-        assert_eq!(format!("{}", id), "dag-42");
-    }
 
     #[test]
     fn test_task_id_display() {
