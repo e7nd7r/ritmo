@@ -9,6 +9,7 @@ use syn::{parse_macro_input, DeriveInput, ItemFn};
 
 mod dag;
 mod payload;
+mod schema;
 mod task;
 
 /// Define a DAG struct with metadata, auto-generated `into_dag()` method, and registry integration.
@@ -91,6 +92,38 @@ pub fn dag(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `rollback_for` - Optional. If this is a rollback task, the forward task name.
 /// - `retry` - Optional. Override the retry count for this task.
 /// - `retry_strategy` - Optional. Retry strategy: "none", "quick", "patient", "default".
+/// - `deprecated_in` - Optional. Version in which this task was deprecated.
+/// - `output_schema` - Optional. Schema for validating task output on resume.
+///
+/// # Output Schema
+///
+/// Use `output_schema` to define the expected structure of the task's return value.
+/// This schema is used during resume to validate that completed task results are
+/// compatible with the current DAG version.
+///
+/// ```ignore
+/// #[task(
+///     dag = ProvisionDag,
+///     output_schema = {
+///         db_url: string,
+///         port: number,
+///         enabled: boolean,
+///         tags: [string],
+///         metadata: {
+///             created_by: string,
+///             version: number,
+///         },
+///         config?: object,  // optional field
+///     }
+/// )]
+/// ```
+///
+/// Supported types:
+/// - `string`, `number`, `boolean`, `null` - primitive types
+/// - `[T]` - typed array (e.g., `[string]`, `[{id: string}]`)
+/// - `{ field: type, ... }` - nested object
+/// - `object`, `array` - any object/array (untyped)
+/// - `field?` - optional field (can be missing or null)
 ///
 /// # Payload Attribute
 ///

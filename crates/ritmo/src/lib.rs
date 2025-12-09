@@ -33,6 +33,7 @@ pub mod error;
 pub mod events;
 pub mod registry;
 pub mod scheduler;
+pub mod schema;
 pub mod storage;
 pub mod task_registry;
 #[cfg(test)]
@@ -42,6 +43,7 @@ pub mod types;
 pub use dag::*;
 pub use error::*;
 pub use events::*;
+pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType};
 pub use task_registry::*;
 pub use types::*;
 

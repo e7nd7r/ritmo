@@ -12,7 +12,6 @@ pub struct DagArgs {
     pub name: Option<LitStr>,
     pub version: Option<LitStr>,
     pub retry: Option<LitInt>,
-    pub idempotent: Option<LitBool>,
     /// If true, auto-register with global DagRegistry.
     /// Requires the struct to implement `serde::Deserialize`.
     pub auto_register: Option<LitBool>,
@@ -23,7 +22,6 @@ impl Parse for DagArgs {
         let mut name = None;
         let mut version = None;
         let mut retry = None;
-        let mut idempotent = None;
         let mut auto_register = None;
 
         let args = Punctuated::<DagArg, Token![,]>::parse_terminated(input)?;
@@ -57,15 +55,6 @@ impl Parse for DagArgs {
                     }
                     retry = Some(arg.value_int()?);
                 }
-                "idempotent" => {
-                    if idempotent.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            arg.key,
-                            "duplicate `idempotent` argument",
-                        ));
-                    }
-                    idempotent = Some(arg.value_bool()?);
-                }
                 "auto_register" => {
                     if auto_register.is_some() {
                         return Err(syn::Error::new_spanned(
@@ -88,7 +77,6 @@ impl Parse for DagArgs {
             name,
             version,
             retry,
-            idempotent,
             auto_register,
         })
     }
@@ -217,7 +205,6 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
         .transpose()?
         .unwrap_or(1);
 
-    let idempotent: bool = args.idempotent.map(|lit| lit.value()).unwrap_or(false);
     // Auto-register is enabled by default, can be disabled with `auto_register = false`
     let auto_register: bool = args.auto_register.map(|lit| lit.value()).unwrap_or(true);
 
@@ -293,9 +280,6 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
             /// Maximum retry attempts for the entire DAG.
             pub const MAX_RETRY: u32 = #retry;
 
-            /// Whether this DAG is idempotent (safe to re-run).
-            pub const IS_IDEMPOTENT: bool = #idempotent;
-
             /// Build a DAG by collecting all registered tasks for this DAG type.
             ///
             /// This method queries the `inventory` registry for all tasks that
@@ -320,10 +304,6 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                 let mut dag = pergamini_orchestrator::Dag::new(Self::DAG_NAME)
                     .with_version(Self::DAG_VERSION);
 
-                if Self::IS_IDEMPOTENT {
-                    dag = dag.idempotent();
-                }
-
                 if Self::MAX_RETRY > 1 {
                     dag = dag.with_max_attempts(Self::MAX_RETRY);
                 }
@@ -339,6 +319,7 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                     let payload = (reg.payload_factory)(ctx.as_ref());
                     let task_ctx = ctx.clone();
                     let factory = reg.factory;
+                    let output_schema = (reg.output_schema)();
 
                     let task = pergamini_orchestrator::Task::new(
                         reg.task_name,
@@ -346,7 +327,8 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                         (reg.retry_config)(),
                         reg.rollback_for,
                         move |events| factory(task_ctx.clone(), events),
-                    );
+                    )
+                    .with_output_schema(output_schema);
 
                     let id = dag.add_task(task);
                     task_ids.insert(reg.task_name, id);
@@ -383,14 +365,13 @@ mod tests {
     #[test]
     fn test_parse_dag_args_all() {
         let tokens: TokenStream = quote! {
-            name = "provision", version = "1.0", retry = 3, idempotent = true
+            name = "provision", version = "1.0", retry = 3
         };
 
         let args: DagArgs = syn::parse2(tokens).unwrap();
         assert_eq!(args.name.unwrap().value(), "provision");
         assert_eq!(args.version.unwrap().value(), "1.0");
         assert_eq!(args.retry.unwrap().base10_parse::<u32>().unwrap(), 3);
-        assert!(args.idempotent.unwrap().value());
     }
 
     #[test]
@@ -403,7 +384,6 @@ mod tests {
         assert_eq!(args.name.unwrap().value(), "deprovision");
         assert_eq!(args.version.unwrap().value(), "2.0");
         assert!(args.retry.is_none());
-        assert!(args.idempotent.is_none());
     }
 
     #[test]

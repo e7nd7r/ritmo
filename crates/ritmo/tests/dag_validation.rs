@@ -161,11 +161,13 @@ mod unknown_dependency {
 }
 
 // =============================================================================
-// Test 6.3: Retry Without Safety
+// Test 6.3: DAG with Rollback Tasks
 // =============================================================================
+// Note: DAG-level idempotency has been removed in favor of task-level idempotency
+// (see DES003-16). Retry safety validation will be implemented at the task level.
 
-mod retry_safety {
-    use pergamini_orchestrator::{Dag, DagValidationError, RetryConfig, Task};
+mod rollback_tasks {
+    use pergamini_orchestrator::{Dag, RetryConfig, Task};
     use serde_json::json;
 
     fn dummy_executor(
@@ -175,48 +177,8 @@ mod retry_safety {
     }
 
     #[test]
-    fn test_retry_without_safety_fails() {
-        let mut dag = Dag::new("unsafe_retry")
-            .with_version("1.0")
-            .with_max_attempts(3); // retry > 1
-
-        // Add task without rollback, and DAG is not idempotent
-        let task = Task::new(
-            "task_a",
-            json!({}),
-            RetryConfig::default(),
-            None,
-            dummy_executor,
-        );
-        dag.add_task(task);
-
-        let result = dag.validate();
-        assert_eq!(result, Err(DagValidationError::RetryWithoutSafety));
-    }
-
-    #[test]
-    fn test_retry_with_idempotent_ok() {
-        let mut dag = Dag::new("idempotent_retry")
-            .with_version("1.0")
-            .with_max_attempts(3)
-            .idempotent(); // Mark as idempotent
-
-        let task = Task::new(
-            "task_a",
-            json!({}),
-            RetryConfig::default(),
-            None,
-            dummy_executor,
-        );
-        dag.add_task(task);
-
-        let result = dag.validate();
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_retry_with_rollback_ok() {
-        let mut dag = Dag::new("rollback_retry")
+    fn test_dag_with_rollback_validates_ok() {
+        let mut dag = Dag::new("rollback_dag")
             .with_version("1.0")
             .with_max_attempts(3);
 
@@ -237,6 +199,27 @@ mod retry_safety {
         dag.add_task(forward);
         dag.add_task(rollback);
 
+        let result = dag.validate();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_dag_with_max_attempts_validates_ok() {
+        let mut dag = Dag::new("retry_dag")
+            .with_version("1.0")
+            .with_max_attempts(3);
+
+        let task = Task::new(
+            "task_a",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        dag.add_task(task);
+
+        // DAG validates OK - task-level idempotency validation
+        // will be added in DES003-16
         let result = dag.validate();
         assert!(result.is_ok());
     }

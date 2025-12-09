@@ -140,6 +140,67 @@ pub fn validate_compatibility(
     Ok(result)
 }
 
+/// Validate that completed task results conform to the current schema definitions.
+///
+/// This function checks that all completed task results match the output schema
+/// defined in the current DAG version. This ensures that previous execution results
+/// are compatible with the current code when resuming a DAG.
+///
+/// # Arguments
+///
+/// * `task_states` - Task states from the previous execution
+/// * `dag` - The current DAG version with schema definitions
+///
+/// # Returns
+///
+/// `Ok(())` if all schemas validate, or `Err(SchedulerError::IncompatibleResultSchema)`
+/// if any completed task's result doesn't match its declared schema.
+///
+/// # Example
+///
+/// ```ignore
+/// let task_states = scheduler.get_task_states(&execution_id).await?;
+/// let dag = registry.get_latest_minor("provision", 1)?;
+/// let dag_instance = dag.builder.build(&execution.payload)?;
+///
+/// // First check task name compatibility
+/// validate_compatibility(&task_states, &dag_instance, "1.3", "1.5")?;
+///
+/// // Then check result schema compatibility
+/// validate_result_schemas(&task_states, &dag_instance)?;
+/// ```
+pub fn validate_result_schemas(task_states: &[TaskState], dag: &Dag) -> Result<(), SchedulerError> {
+    // Validate output schemas for completed tasks
+    for completed_task in task_states
+        .iter()
+        .filter(|t| t.status == TaskStatus::Completed && !t.is_rollback)
+    {
+        // Find the corresponding task in the current DAG
+        let Some(dag_task) = dag
+            .tasks
+            .values()
+            .find(|t| t.name == completed_task.task_name)
+        else {
+            // Task not found in DAG - this should have been caught by validate_compatibility
+            continue;
+        };
+
+        // If the task has a schema defined, validate the result against it
+        if let Some(ref schema) = dag_task.output_schema {
+            if let Some(ref result) = completed_task.result {
+                schema.validate(result).map_err(|e| {
+                    SchedulerError::incompatible_schema(&completed_task.task_name, e.to_string())
+                })?;
+            }
+            // Note: If there's no result but there is a schema, we don't fail here.
+            // The task marked as Completed without a result is unusual but could
+            // be valid for tasks that return null/unit values.
+        }
+    }
+
+    Ok(())
+}
+
 /// Collection name for DAG executions in storage.
 pub const DAG_EXECUTIONS_COLLECTION: &str = "dag_executions";
 
@@ -2252,5 +2313,290 @@ mod tests {
             new_tasks: vec![],
         };
         assert!(!incompatible.is_compatible());
+    }
+
+    // ========================================================================
+    // Result schema validation tests
+    // ========================================================================
+
+    use super::validate_result_schemas;
+    use crate::schema::{OutputSchema, SchemaField, SchemaType};
+
+    /// Helper to create a task with an output schema
+    fn create_task_with_schema(name: &'static str, schema: Option<OutputSchema>) -> Task {
+        Task::new(
+            name,
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_output_schema(schema)
+    }
+
+    #[test]
+    fn test_validate_result_schemas_no_schema() {
+        // Task without schema should always pass validation
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_schema("A", None);
+        dag.add_task(task);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as completed with some result
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        task_states[0].result = Some(json!({"anything": "goes"}));
+
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_result_schemas_valid_result() {
+        // Task with schema, result matches schema
+        let schema = OutputSchema::object([
+            ("name", SchemaField::required(SchemaType::String)),
+            ("count", SchemaField::required(SchemaType::Number)),
+        ]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as completed with matching result
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        task_states[0].result = Some(json!({"name": "test", "count": 42}));
+
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_result_schemas_invalid_result_missing_field() {
+        // Task with schema, result is missing a required field
+        let schema = OutputSchema::object([
+            ("name", SchemaField::required(SchemaType::String)),
+            ("count", SchemaField::required(SchemaType::Number)),
+        ]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as completed with missing field
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        task_states[0].result = Some(json!({"name": "test"})); // missing count
+
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_err());
+
+        match result.unwrap_err() {
+            SchedulerError::IncompatibleResultSchema { task, error } => {
+                assert_eq!(task, "A");
+                assert!(error.contains("count") || error.contains("Missing"));
+            }
+            e => panic!("Expected IncompatibleResultSchema, got {:?}", e),
+        }
+    }
+
+    #[test]
+    fn test_validate_result_schemas_invalid_result_wrong_type() {
+        // Task with schema, result has wrong type
+        let schema = OutputSchema::object([("port", SchemaField::required(SchemaType::Number))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as completed with wrong type
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        task_states[0].result = Some(json!({"port": "5432"})); // string instead of number
+
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_err());
+
+        match result.unwrap_err() {
+            SchedulerError::IncompatibleResultSchema { task, error } => {
+                assert_eq!(task, "A");
+                assert!(error.contains("type") || error.contains("mismatch"));
+            }
+            e => panic!("Expected IncompatibleResultSchema, got {:?}", e),
+        }
+    }
+
+    #[test]
+    fn test_validate_result_schemas_pending_tasks_skipped() {
+        // Pending tasks should not be validated
+        let schema =
+            OutputSchema::object([("required", SchemaField::required(SchemaType::String))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution_id = Uuid::now_v7();
+        let task_states = create_test_task_states(&dag, execution_id);
+        // Task stays Pending (no result)
+
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_result_schemas_failed_tasks_skipped() {
+        // Failed tasks should not be validated
+        let schema =
+            OutputSchema::object([("required", SchemaField::required(SchemaType::String))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as failed (would fail schema validation if checked)
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Failed);
+        task_states[0].result = Some(json!({"wrong": "schema"}));
+
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_result_schemas_rollback_tasks_skipped() {
+        // Rollback tasks should not be validated
+        let schema =
+            OutputSchema::object([("required", SchemaField::required(SchemaType::String))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        // Add forward task without schema
+        let task_a = create_task_with_schema("A", None);
+        dag.add_task(task_a);
+
+        // Add rollback task with schema (would fail if checked)
+        let rollback = Task::new(
+            "A_rollback",
+            json!({}),
+            RetryConfig::default(),
+            Some("A"),
+            dummy_executor,
+        )
+        .with_output_schema(Some(schema));
+        dag.add_task(rollback);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark rollback as completed with invalid result
+        for state in task_states.iter_mut() {
+            if state.task_name == "A_rollback" {
+                state.status = TaskStatus::Completed;
+                state.result = Some(json!({"wrong": "schema"}));
+            }
+        }
+
+        // Should pass because rollback tasks are skipped
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_result_schemas_multiple_tasks() {
+        // Multiple tasks, first one passes, second one fails
+        let schema_a = OutputSchema::object([("name", SchemaField::required(SchemaType::String))]);
+        let schema_b = OutputSchema::object([("count", SchemaField::required(SchemaType::Number))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task_a = create_task_with_schema("A", Some(schema_a));
+        let task_b = create_task_with_schema("B", Some(schema_b));
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        dag.add_dependency(id_b, id_a);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as completed with valid result
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        for state in task_states.iter_mut() {
+            if state.task_name == "A" {
+                state.result = Some(json!({"name": "test"}));
+            }
+        }
+
+        // Mark B as completed with invalid result
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Completed);
+        for state in task_states.iter_mut() {
+            if state.task_name == "B" {
+                state.result = Some(json!({"count": "not a number"}));
+            }
+        }
+
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_err());
+
+        match result.unwrap_err() {
+            SchedulerError::IncompatibleResultSchema { task, .. } => {
+                assert_eq!(task, "B");
+            }
+            e => panic!("Expected IncompatibleResultSchema, got {:?}", e),
+        }
+    }
+
+    #[test]
+    fn test_validate_result_schemas_completed_without_result() {
+        // Edge case: task marked as completed but has no result (shouldn't fail)
+        let schema =
+            OutputSchema::object([("required", SchemaField::required(SchemaType::String))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as completed but no result
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        // result stays None
+
+        // Should pass - we don't fail on missing results
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_result_schemas_optional_fields() {
+        // Schema with optional field, result omits it
+        let schema = OutputSchema::object([
+            ("required", SchemaField::required(SchemaType::String)),
+            ("optional", SchemaField::optional(SchemaType::Number)),
+        ]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as completed without optional field
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        task_states[0].result = Some(json!({"required": "value"}));
+
+        let result = validate_result_schemas(&task_states, &dag);
+        assert!(result.is_ok());
     }
 }

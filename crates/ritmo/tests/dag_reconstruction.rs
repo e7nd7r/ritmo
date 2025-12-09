@@ -53,7 +53,6 @@ pub struct DagModel {
     pub name: String,
     pub version: String,
     pub max_attempts: u32,
-    pub is_idempotent: bool,
     pub tasks: HashMap<u64, TaskModel>,
 }
 
@@ -82,7 +81,6 @@ impl DagModel {
             name: dag.name.clone(),
             version: dag.version.clone(),
             max_attempts: dag.max_attempts,
-            is_idempotent: dag.is_idempotent,
             tasks,
         }
     }
@@ -291,7 +289,6 @@ mod model_to_dag {
             "name": "reconstructed_dag",
             "version": "2.0",
             "max_attempts": 3,
-            "is_idempotent": true,
             "tasks": {
                 "1": {
                     "id": 1,
@@ -327,7 +324,6 @@ mod model_to_dag {
         assert_eq!(model.name, "reconstructed_dag");
         assert_eq!(model.version, "2.0");
         assert_eq!(model.max_attempts, 3);
-        assert!(model.is_idempotent);
         assert_eq!(model.tasks.len(), 2);
     }
 
@@ -337,7 +333,6 @@ mod model_to_dag {
             "name": "test_dag",
             "version": "1.0",
             "max_attempts": 1,
-            "is_idempotent": false,
             "tasks": {
                 "1": {
                     "id": 1,
@@ -382,7 +377,6 @@ mod model_to_dag {
             "name": "ordered_dag",
             "version": "1.0",
             "max_attempts": 1,
-            "is_idempotent": false,
             "tasks": {
                 "1": {"id": 1, "name": "a", "payload": {}, "depends_on": [], "rollback_for": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}},
                 "2": {"id": 2, "name": "b", "payload": {}, "depends_on": [1], "rollback_for": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}},
@@ -633,7 +627,6 @@ mod version_compatibility {
             name: "test".into(),
             version: "1.0.0".into(),
             max_attempts: 1,
-            is_idempotent: false,
             tasks: HashMap::new(),
         };
 
@@ -646,7 +639,6 @@ mod version_compatibility {
             name: "test".into(),
             version: "1.0.0".into(),
             max_attempts: 1,
-            is_idempotent: false,
             tasks: HashMap::new(),
         };
 
@@ -662,7 +654,6 @@ mod version_compatibility {
             name: "test".into(),
             version: "1.2.0".into(),
             max_attempts: 1,
-            is_idempotent: false,
             tasks: HashMap::new(),
         };
 
@@ -678,7 +669,6 @@ mod version_compatibility {
             name: "test".into(),
             version: "1.0.0".into(),
             max_attempts: 1,
-            is_idempotent: false,
             tasks: HashMap::new(),
         };
 
@@ -695,7 +685,6 @@ mod version_compatibility {
             name: "test".into(),
             version: "1.0".into(),
             max_attempts: 1,
-            is_idempotent: false,
             tasks: HashMap::new(),
         };
 
@@ -711,7 +700,6 @@ mod version_compatibility {
             name: "test".into(),
             version: "2".into(),
             max_attempts: 1,
-            is_idempotent: false,
             tasks: HashMap::new(),
         };
 

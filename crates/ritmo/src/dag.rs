@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use crate::{EventSender, RetryConfig, TaskId, TaskResult};
+use crate::{EventSender, OutputSchema, RetryConfig, TaskId, TaskResult};
 
 // ============================================================================
 // Task Graph Snapshot Types
@@ -128,6 +128,9 @@ pub struct Task {
     /// If this is a rollback task, the name of the forward task.
     pub rollback_for: Option<String>,
 
+    /// Output schema for validating task results on resume.
+    pub output_schema: Option<OutputSchema>,
+
     /// The executor function.
     executor: TaskExecutor,
 }
@@ -151,8 +154,15 @@ impl Task {
             depends_on: Vec::new(),
             retry_config,
             rollback_for: rollback_for.map(String::from),
+            output_schema: None,
             executor: Box::new(executor),
         }
+    }
+
+    /// Set the output schema for this task.
+    pub fn with_output_schema(mut self, schema: Option<OutputSchema>) -> Self {
+        self.output_schema = schema;
+        self
     }
 
     /// Execute this task with the given event sender.
@@ -175,9 +185,6 @@ pub struct Dag {
     /// Maximum retry attempts for the entire DAG.
     pub max_attempts: u32,
 
-    /// Whether the DAG is idempotent (safe to re-run).
-    pub is_idempotent: bool,
-
     /// Counter for generating unique task IDs.
     next_task_id: u64,
 }
@@ -190,7 +197,6 @@ impl Dag {
             version: String::new(),
             tasks: HashMap::new(),
             max_attempts: 1,
-            is_idempotent: false,
             next_task_id: 1,
         }
     }
@@ -198,12 +204,6 @@ impl Dag {
     /// Set the DAG version.
     pub fn with_version(mut self, version: impl Into<String>) -> Self {
         self.version = version.into();
-        self
-    }
-
-    /// Mark the DAG as idempotent.
-    pub fn idempotent(mut self) -> Self {
-        self.is_idempotent = true;
         self
     }
 
@@ -250,7 +250,9 @@ impl Dag {
     /// Returns an error if:
     /// - The DAG has no tasks
     /// - There are circular dependencies
-    /// - Retry is configured without idempotency or rollback tasks
+    ///
+    /// Note: Task-level idempotency validation (ensuring non-idempotent tasks
+    /// have rollbacks) will be added in DES003-16.
     pub fn validate(&self) -> Result<(), DagValidationError> {
         if self.tasks.is_empty() {
             return Err(DagValidationError::EmptyDag);
@@ -264,11 +266,6 @@ impl Dag {
             if self.has_cycle(*task_id, &mut visited, &mut rec_stack) {
                 return Err(DagValidationError::CyclicDependency);
             }
-        }
-
-        // Check retry configuration
-        if self.max_attempts > 1 && !self.is_idempotent && !self.has_rollback_tasks() {
-            return Err(DagValidationError::RetryWithoutSafety);
         }
 
         Ok(())
@@ -300,10 +297,6 @@ impl Dag {
 
         rec_stack.remove(&task_id);
         false
-    }
-
-    fn has_rollback_tasks(&self) -> bool {
-        self.tasks.values().any(|t| t.rollback_for.is_some())
     }
 
     // ========================================================================
@@ -392,8 +385,6 @@ pub enum DagValidationError {
     EmptyDag,
     /// The DAG has circular dependencies.
     CyclicDependency,
-    /// Retry is configured but DAG is not idempotent and has no rollback tasks.
-    RetryWithoutSafety,
 }
 
 impl std::fmt::Display for DagValidationError {
@@ -401,9 +392,6 @@ impl std::fmt::Display for DagValidationError {
         match self {
             DagValidationError::EmptyDag => write!(f, "DAG has no tasks"),
             DagValidationError::CyclicDependency => write!(f, "DAG has circular dependencies"),
-            DagValidationError::RetryWithoutSafety => {
-                write!(f, "DAG retry requires idempotent=true or rollback tasks")
-            }
         }
     }
 }
@@ -542,58 +530,9 @@ mod tests {
         assert_eq!(dag.validate(), Err(DagValidationError::CyclicDependency));
     }
 
-    #[test]
-    fn test_dag_validate_retry_without_safety() {
-        let mut dag = Dag::new("retry_unsafe").with_max_attempts(3);
-        let task = Task::new(
-            "task1",
-            json!({}),
-            RetryConfig::default(),
-            None,
-            dummy_executor,
-        );
-        dag.add_task(task);
-
-        assert_eq!(dag.validate(), Err(DagValidationError::RetryWithoutSafety));
-    }
-
-    #[test]
-    fn test_dag_validate_retry_with_idempotent() {
-        let mut dag = Dag::new("retry_safe").with_max_attempts(3).idempotent();
-        let task = Task::new(
-            "task1",
-            json!({}),
-            RetryConfig::default(),
-            None,
-            dummy_executor,
-        );
-        dag.add_task(task);
-
-        assert!(dag.validate().is_ok());
-    }
-
-    #[test]
-    fn test_dag_validate_retry_with_rollback() {
-        let mut dag = Dag::new("retry_rollback").with_max_attempts(3);
-        let task1 = Task::new(
-            "task1",
-            json!({}),
-            RetryConfig::default(),
-            None,
-            dummy_executor,
-        );
-        let task2 = Task::new(
-            "rollback_task1",
-            json!({}),
-            RetryConfig::default(),
-            Some("task1"),
-            dummy_executor,
-        );
-        dag.add_task(task1);
-        dag.add_task(task2);
-
-        assert!(dag.validate().is_ok());
-    }
+    // Note: Tests for task-level idempotency validation will be added in DES003-16.
+    // The previous DAG-level idempotency tests were removed as part of the refactor
+    // to move idempotency to the task level.
 
     // ========================================================================
     // Task Graph Snapshot Tests

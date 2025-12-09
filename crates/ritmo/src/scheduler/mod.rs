@@ -76,7 +76,8 @@ pub use orchestration::{
     handle_dag_failure, initialize_execution, is_rollback_complete, load_task_states,
     mark_task_completed, mark_task_failed, mark_task_running, prepare_for_retry, reset_for_retry,
     update_execution_progress, update_execution_status, update_task_state, validate_compatibility,
-    CompatibilityResult, FailureAction, DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
+    validate_result_schemas, CompatibilityResult, FailureAction, DAG_EXECUTIONS_COLLECTION,
+    TASK_STATES_COLLECTION,
 };
 pub use state::{
     ActiveExecution, DagExecution, DagStatus, ParseStatusError, TaskState, TaskStatus,

@@ -60,13 +60,15 @@ pub enum SchedulerError {
         major: u32,
     },
 
-    /// Result schema is incompatible with dependent task requirements.
-    #[error("result schema incompatible: task {task} output missing fields required by {dependent}: {error}")]
+    /// Result schema validation failed during resume.
+    ///
+    /// This occurs when a completed task's result doesn't match the current
+    /// schema definition, indicating the DAG version has changed in a way
+    /// that makes previous results incompatible.
+    #[error("result schema validation failed for task '{task}': {error}")]
     IncompatibleResultSchema {
-        /// Task whose output is incompatible.
+        /// Task whose output failed schema validation.
         task: String,
-        /// Task that depends on the output.
-        dependent: String,
         /// Schema validation error message.
         error: String,
     },
@@ -127,14 +129,9 @@ impl SchedulerError {
     }
 
     /// Create a schema incompatibility error.
-    pub fn incompatible_schema(
-        task: impl Into<String>,
-        dependent: impl Into<String>,
-        error: impl Into<String>,
-    ) -> Self {
+    pub fn incompatible_schema(task: impl Into<String>, error: impl Into<String>) -> Self {
         Self::IncompatibleResultSchema {
             task: task.into(),
-            dependent: dependent.into(),
             error: error.into(),
         }
     }
