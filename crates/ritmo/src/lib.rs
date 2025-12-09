@@ -32,6 +32,7 @@ pub mod dag;
 pub mod error;
 pub mod events;
 pub mod registry;
+pub mod scheduler;
 pub mod storage;
 pub mod types;
 
