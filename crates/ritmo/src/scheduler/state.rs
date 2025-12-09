@@ -399,6 +399,86 @@ impl std::fmt::Display for ParseStatusError {
 
 impl std::error::Error for ParseStatusError {}
 
+/// Summary of an active DAG execution for listing purposes.
+///
+/// This is a lightweight view of a `DagExecution` with derived fields
+/// for easy display in CLI commands or dashboards.
+///
+/// # Example
+///
+/// ```
+/// use pergamini_orchestrator::scheduler::state::{ActiveExecution, DagStatus};
+/// use uuid::Uuid;
+/// use chrono::Utc;
+///
+/// let active = ActiveExecution {
+///     id: Uuid::now_v7(),
+///     dag_name: "provision".to_string(),
+///     dag_version: "1.5".to_string(),
+///     status: DagStatus::Running,
+///     progress_percent: 60,
+///     tasks_completed: 3,
+///     task_count: 5,
+///     started_at: Some(Utc::now()),
+/// };
+///
+/// println!("{} - {}% complete", active.dag_name, active.progress_percent);
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ActiveExecution {
+    /// Unique identifier for this execution.
+    pub id: Uuid,
+
+    /// Name of the DAG being executed.
+    pub dag_name: String,
+
+    /// Version of the DAG definition (e.g., "1.5").
+    pub dag_version: String,
+
+    /// Current execution status.
+    pub status: DagStatus,
+
+    /// Progress as percentage (0-100).
+    pub progress_percent: u8,
+
+    /// Number of tasks completed.
+    pub tasks_completed: usize,
+
+    /// Total number of tasks.
+    pub task_count: usize,
+
+    /// When execution started.
+    pub started_at: Option<DateTime<Utc>>,
+}
+
+impl ActiveExecution {
+    /// Extract the major version from the dag_version string.
+    ///
+    /// Returns `None` if the version cannot be parsed.
+    pub fn major_version(&self) -> Option<u64> {
+        self.dag_version
+            .split('.')
+            .next()
+            .and_then(|s| s.parse().ok())
+    }
+}
+
+impl From<DagExecution> for ActiveExecution {
+    fn from(exec: DagExecution) -> Self {
+        let progress_percent = exec.progress_percent();
+        Self {
+            id: exec.id,
+            dag_name: exec.dag_name,
+            dag_version: exec.dag_version,
+            status: exec.status,
+            progress_percent,
+            tasks_completed: exec.tasks_completed,
+            task_count: exec.task_count,
+            started_at: exec.started_at,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,5 +838,71 @@ mod tests {
     fn test_parse_status_error_display() {
         let err = ParseStatusError("invalid_status".to_string());
         assert_eq!(format!("{}", err), "invalid status: 'invalid_status'");
+    }
+
+    // ========================================================================
+    // ActiveExecution Tests
+    // ========================================================================
+
+    fn create_test_active_execution() -> ActiveExecution {
+        ActiveExecution {
+            id: Uuid::nil(),
+            dag_name: "provision".to_string(),
+            dag_version: "1.5".to_string(),
+            status: DagStatus::Running,
+            progress_percent: 60,
+            tasks_completed: 3,
+            task_count: 5,
+            started_at: Some(Utc::now()),
+        }
+    }
+
+    #[test]
+    fn test_active_execution_major_version() {
+        let mut active = create_test_active_execution();
+
+        active.dag_version = "1.5".to_string();
+        assert_eq!(active.major_version(), Some(1));
+
+        active.dag_version = "2.0".to_string();
+        assert_eq!(active.major_version(), Some(2));
+
+        active.dag_version = "10.3.1".to_string();
+        assert_eq!(active.major_version(), Some(10));
+
+        // Invalid versions
+        active.dag_version = "".to_string();
+        assert_eq!(active.major_version(), None);
+
+        active.dag_version = "abc".to_string();
+        assert_eq!(active.major_version(), None);
+    }
+
+    #[test]
+    fn test_active_execution_from_dag_execution() {
+        let exec = create_test_execution();
+        let active = ActiveExecution::from(exec.clone());
+
+        assert_eq!(active.id, exec.id);
+        assert_eq!(active.dag_name, exec.dag_name);
+        assert_eq!(active.dag_version, exec.dag_version);
+        assert_eq!(active.status, exec.status);
+        assert_eq!(active.progress_percent, exec.progress_percent());
+        assert_eq!(active.tasks_completed, exec.tasks_completed);
+        assert_eq!(active.task_count, exec.task_count);
+        assert_eq!(active.started_at, exec.started_at);
+    }
+
+    #[test]
+    fn test_active_execution_serialization() {
+        let active = create_test_active_execution();
+        let json = serde_json::to_string(&active).unwrap();
+        let parsed: ActiveExecution = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(parsed.id, active.id);
+        assert_eq!(parsed.dag_name, active.dag_name);
+        assert_eq!(parsed.dag_version, active.dag_version);
+        assert_eq!(parsed.status, active.status);
+        assert_eq!(parsed.progress_percent, active.progress_percent);
     }
 }
