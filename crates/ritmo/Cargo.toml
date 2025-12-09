@@ -35,6 +35,9 @@ tokio = { workspace = true, features = ["time", "sync"] }
 # Date/time
 chrono.workspace = true
 
+# UUIDs
+uuid.workspace = true
+
 # Database (optional)
 sqlx = { workspace = true, optional = true }
 

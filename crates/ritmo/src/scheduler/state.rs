@@ -1,0 +1,762 @@
+//! Persistent state types for DAG execution.
+//!
+//! These types represent the persistent state of DAG executions and tasks,
+//! stored in the `StorageBackend` for crash recovery and observability.
+//!
+//! # State Model
+//!
+//! ```text
+//! DagExecution (1) ──────────── (*) TaskState
+//!     │                              │
+//!     ├── id: Uuid                   ├── id: Uuid
+//!     ├── dag_name: String           ├── dag_execution_id: Uuid
+//!     ├── dag_version: String        ├── task_id: TaskId
+//!     ├── status: DagStatus          ├── task_name: String
+//!     └── ...                        ├── status: TaskStatus
+//!                                    └── ...
+//! ```
+//!
+//! # Lifecycle
+//!
+//! DAG execution flows through these states:
+//!
+//! ```text
+//! Pending ──► Running ──► Completed
+//!                │
+//!                ├──► Failed ──► (end or retry)
+//!                │
+//!                └──► RollingBack ──► RolledBack
+//! ```
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::types::TaskId;
+
+/// Persistent DAG execution record.
+///
+/// Represents a single execution of a DAG, tracking progress through
+/// the task graph and supporting crash recovery.
+///
+/// # Example
+///
+/// ```
+/// use pergamini_orchestrator::scheduler::state::{DagExecution, DagStatus};
+/// use chrono::Utc;
+/// use uuid::Uuid;
+///
+/// let execution = DagExecution {
+///     id: Uuid::now_v7(),
+///     dag_name: "provision".to_string(),
+///     dag_version: "1.0".to_string(),
+///     status: DagStatus::Pending,
+///     task_count: 5,
+///     tasks_completed: 0,
+///     tasks_failed: 0,
+///     attempt: 1,
+///     max_attempts: 3,
+///     payload: serde_json::json!({"tenant_id": "abc123"}),
+///     created_at: Utc::now(),
+///     started_at: None,
+///     completed_at: None,
+/// };
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DagExecution {
+    /// Unique identifier for this execution.
+    pub id: Uuid,
+
+    /// Name of the DAG being executed.
+    pub dag_name: String,
+
+    /// Version of the DAG definition.
+    pub dag_version: String,
+
+    /// Current execution status.
+    pub status: DagStatus,
+
+    /// Total number of tasks in the DAG.
+    pub task_count: usize,
+
+    /// Number of tasks that have completed successfully.
+    pub tasks_completed: usize,
+
+    /// Number of tasks that have failed.
+    pub tasks_failed: usize,
+
+    /// Current attempt number (1-indexed).
+    pub attempt: u32,
+
+    /// Maximum number of DAG-level retry attempts.
+    pub max_attempts: u32,
+
+    /// Input payload for the DAG execution.
+    pub payload: serde_json::Value,
+
+    /// When this execution was created.
+    pub created_at: DateTime<Utc>,
+
+    /// When execution started (transitioned to Running).
+    pub started_at: Option<DateTime<Utc>>,
+
+    /// When execution completed (reached terminal state).
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+impl DagExecution {
+    /// Check if the execution is in a terminal state.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.status,
+            DagStatus::Completed | DagStatus::Failed | DagStatus::RolledBack
+        )
+    }
+
+    /// Check if the execution can be retried.
+    pub fn can_retry(&self) -> bool {
+        self.attempt < self.max_attempts && matches!(self.status, DagStatus::Failed)
+    }
+
+    /// Calculate execution duration if started.
+    pub fn duration(&self) -> Option<chrono::Duration> {
+        let started = self.started_at?;
+        let ended = self.completed_at.unwrap_or_else(Utc::now);
+        Some(ended - started)
+    }
+
+    /// Calculate progress as a percentage (0-100).
+    pub fn progress_percent(&self) -> u8 {
+        if self.task_count == 0 {
+            return 100;
+        }
+        ((self.tasks_completed as f64 / self.task_count as f64) * 100.0) as u8
+    }
+}
+
+/// Status of a DAG execution.
+///
+/// Represents the lifecycle states a DAG execution can be in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DagStatus {
+    /// Execution created but not yet started.
+    #[default]
+    Pending,
+
+    /// Execution in progress, tasks being processed.
+    Running,
+
+    /// All tasks completed successfully.
+    Completed,
+
+    /// Execution failed after exhausting retries.
+    Failed,
+
+    /// Rollback tasks are being executed.
+    RollingBack,
+
+    /// Rollback completed, execution ended.
+    RolledBack,
+}
+
+impl DagStatus {
+    /// Get the status as a string slice.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DagStatus::Pending => "pending",
+            DagStatus::Running => "running",
+            DagStatus::Completed => "completed",
+            DagStatus::Failed => "failed",
+            DagStatus::RollingBack => "rolling_back",
+            DagStatus::RolledBack => "rolled_back",
+        }
+    }
+
+    /// Check if this is a terminal state.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            DagStatus::Completed | DagStatus::Failed | DagStatus::RolledBack
+        )
+    }
+
+    /// Check if execution is active (can make progress).
+    pub fn is_active(&self) -> bool {
+        matches!(self, DagStatus::Running | DagStatus::RollingBack)
+    }
+}
+
+impl std::fmt::Display for DagStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+impl std::str::FromStr for DagStatus {
+    type Err = ParseStatusError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "pending" => Ok(DagStatus::Pending),
+            "running" => Ok(DagStatus::Running),
+            "completed" => Ok(DagStatus::Completed),
+            "failed" => Ok(DagStatus::Failed),
+            "rolling_back" => Ok(DagStatus::RollingBack),
+            "rolled_back" => Ok(DagStatus::RolledBack),
+            _ => Err(ParseStatusError(s.to_string())),
+        }
+    }
+}
+
+/// Persistent task state record.
+///
+/// Represents the state of a single task within a DAG execution,
+/// tracking progress, results, and retry attempts.
+///
+/// # Example
+///
+/// ```
+/// use pergamini_orchestrator::scheduler::state::{TaskState, TaskStatus};
+/// use pergamini_orchestrator::types::TaskId;
+/// use chrono::Utc;
+/// use uuid::Uuid;
+///
+/// let task_state = TaskState {
+///     id: Uuid::now_v7(),
+///     dag_execution_id: Uuid::now_v7(),
+///     task_id: TaskId(1),
+///     task_name: "create_database".to_string(),
+///     status: TaskStatus::Pending,
+///     is_rollback: false,
+///     rollback_for: None,
+///     payload: serde_json::json!({}),
+///     result: None,
+///     error: None,
+///     attempt: 0,
+///     max_attempts: 3,
+///     created_at: Utc::now(),
+///     started_at: None,
+///     completed_at: None,
+/// };
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TaskState {
+    /// Unique identifier for this task state record.
+    pub id: Uuid,
+
+    /// Reference to the parent DAG execution.
+    pub dag_execution_id: Uuid,
+
+    /// Task identifier within the DAG definition.
+    pub task_id: TaskId,
+
+    /// Human-readable task name.
+    pub task_name: String,
+
+    /// Current task status.
+    pub status: TaskStatus,
+
+    /// Whether this is a rollback task.
+    pub is_rollback: bool,
+
+    /// Name of the forward task this rolls back (if rollback task).
+    pub rollback_for: Option<String>,
+
+    /// Task-specific payload (merged with DAG payload).
+    pub payload: serde_json::Value,
+
+    /// Task result on success.
+    pub result: Option<serde_json::Value>,
+
+    /// Error message on failure.
+    pub error: Option<String>,
+
+    /// Current attempt number (0 = not yet attempted).
+    pub attempt: u32,
+
+    /// Maximum retry attempts for this task.
+    pub max_attempts: u32,
+
+    /// When this task state was created.
+    pub created_at: DateTime<Utc>,
+
+    /// When task execution started.
+    pub started_at: Option<DateTime<Utc>>,
+
+    /// When task reached terminal state.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+impl TaskState {
+    /// Check if the task is in a terminal state.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.status,
+            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Skipped
+        )
+    }
+
+    /// Check if the task can be retried.
+    pub fn can_retry(&self) -> bool {
+        self.attempt < self.max_attempts && matches!(self.status, TaskStatus::Failed)
+    }
+
+    /// Calculate task duration if started.
+    pub fn duration(&self) -> Option<chrono::Duration> {
+        let started = self.started_at?;
+        let ended = self.completed_at.unwrap_or_else(Utc::now);
+        Some(ended - started)
+    }
+
+    /// Generate storage key for this task state.
+    ///
+    /// Format: `{dag_execution_id}:{task_id}`
+    pub fn storage_key(&self) -> String {
+        format!("{}:{}", self.dag_execution_id, self.task_id.0)
+    }
+}
+
+/// Status of a task within a DAG execution.
+///
+/// Represents the lifecycle states a task can be in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    /// Task waiting to be executed.
+    #[default]
+    Pending,
+
+    /// Task currently executing.
+    Running,
+
+    /// Task completed successfully.
+    Completed,
+
+    /// Task failed after exhausting retries.
+    Failed,
+
+    /// Task skipped (dependency failed, not needed).
+    Skipped,
+}
+
+impl TaskStatus {
+    /// Get the status as a string slice.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaskStatus::Pending => "pending",
+            TaskStatus::Running => "running",
+            TaskStatus::Completed => "completed",
+            TaskStatus::Failed => "failed",
+            TaskStatus::Skipped => "skipped",
+        }
+    }
+
+    /// Check if this is a terminal state.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Skipped
+        )
+    }
+
+    /// Check if task successfully completed.
+    pub fn is_success(&self) -> bool {
+        matches!(self, TaskStatus::Completed)
+    }
+}
+
+impl std::fmt::Display for TaskStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+impl std::str::FromStr for TaskStatus {
+    type Err = ParseStatusError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "pending" => Ok(TaskStatus::Pending),
+            "running" => Ok(TaskStatus::Running),
+            "completed" => Ok(TaskStatus::Completed),
+            "failed" => Ok(TaskStatus::Failed),
+            "skipped" => Ok(TaskStatus::Skipped),
+            _ => Err(ParseStatusError(s.to_string())),
+        }
+    }
+}
+
+/// Error returned when parsing a status string fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseStatusError(pub String);
+
+impl std::fmt::Display for ParseStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid status: '{}'", self.0)
+    }
+}
+
+impl std::error::Error for ParseStatusError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ========================================================================
+    // DagStatus Tests
+    // ========================================================================
+
+    #[test]
+    fn test_dag_status_default() {
+        assert_eq!(DagStatus::default(), DagStatus::Pending);
+    }
+
+    #[test]
+    fn test_dag_status_as_str() {
+        assert_eq!(DagStatus::Pending.as_str(), "pending");
+        assert_eq!(DagStatus::Running.as_str(), "running");
+        assert_eq!(DagStatus::Completed.as_str(), "completed");
+        assert_eq!(DagStatus::Failed.as_str(), "failed");
+        assert_eq!(DagStatus::RollingBack.as_str(), "rolling_back");
+        assert_eq!(DagStatus::RolledBack.as_str(), "rolled_back");
+    }
+
+    #[test]
+    fn test_dag_status_display() {
+        assert_eq!(format!("{}", DagStatus::Running), "running");
+    }
+
+    #[test]
+    fn test_dag_status_from_str() {
+        assert_eq!("pending".parse::<DagStatus>().unwrap(), DagStatus::Pending);
+        assert_eq!("running".parse::<DagStatus>().unwrap(), DagStatus::Running);
+        assert_eq!(
+            "completed".parse::<DagStatus>().unwrap(),
+            DagStatus::Completed
+        );
+        assert_eq!("failed".parse::<DagStatus>().unwrap(), DagStatus::Failed);
+        assert_eq!(
+            "rolling_back".parse::<DagStatus>().unwrap(),
+            DagStatus::RollingBack
+        );
+        assert_eq!(
+            "rolled_back".parse::<DagStatus>().unwrap(),
+            DagStatus::RolledBack
+        );
+        assert!("invalid".parse::<DagStatus>().is_err());
+    }
+
+    #[test]
+    fn test_dag_status_is_terminal() {
+        assert!(!DagStatus::Pending.is_terminal());
+        assert!(!DagStatus::Running.is_terminal());
+        assert!(DagStatus::Completed.is_terminal());
+        assert!(DagStatus::Failed.is_terminal());
+        assert!(!DagStatus::RollingBack.is_terminal());
+        assert!(DagStatus::RolledBack.is_terminal());
+    }
+
+    #[test]
+    fn test_dag_status_is_active() {
+        assert!(!DagStatus::Pending.is_active());
+        assert!(DagStatus::Running.is_active());
+        assert!(!DagStatus::Completed.is_active());
+        assert!(!DagStatus::Failed.is_active());
+        assert!(DagStatus::RollingBack.is_active());
+        assert!(!DagStatus::RolledBack.is_active());
+    }
+
+    #[test]
+    fn test_dag_status_serialization() {
+        let status = DagStatus::RollingBack;
+        let json = serde_json::to_string(&status).unwrap();
+        assert_eq!(json, "\"rolling_back\"");
+
+        let parsed: DagStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, status);
+    }
+
+    // ========================================================================
+    // TaskStatus Tests
+    // ========================================================================
+
+    #[test]
+    fn test_task_status_default() {
+        assert_eq!(TaskStatus::default(), TaskStatus::Pending);
+    }
+
+    #[test]
+    fn test_task_status_as_str() {
+        assert_eq!(TaskStatus::Pending.as_str(), "pending");
+        assert_eq!(TaskStatus::Running.as_str(), "running");
+        assert_eq!(TaskStatus::Completed.as_str(), "completed");
+        assert_eq!(TaskStatus::Failed.as_str(), "failed");
+        assert_eq!(TaskStatus::Skipped.as_str(), "skipped");
+    }
+
+    #[test]
+    fn test_task_status_display() {
+        assert_eq!(format!("{}", TaskStatus::Completed), "completed");
+    }
+
+    #[test]
+    fn test_task_status_from_str() {
+        assert_eq!(
+            "pending".parse::<TaskStatus>().unwrap(),
+            TaskStatus::Pending
+        );
+        assert_eq!(
+            "running".parse::<TaskStatus>().unwrap(),
+            TaskStatus::Running
+        );
+        assert_eq!(
+            "completed".parse::<TaskStatus>().unwrap(),
+            TaskStatus::Completed
+        );
+        assert_eq!("failed".parse::<TaskStatus>().unwrap(), TaskStatus::Failed);
+        assert_eq!(
+            "skipped".parse::<TaskStatus>().unwrap(),
+            TaskStatus::Skipped
+        );
+        assert!("invalid".parse::<TaskStatus>().is_err());
+    }
+
+    #[test]
+    fn test_task_status_is_terminal() {
+        assert!(!TaskStatus::Pending.is_terminal());
+        assert!(!TaskStatus::Running.is_terminal());
+        assert!(TaskStatus::Completed.is_terminal());
+        assert!(TaskStatus::Failed.is_terminal());
+        assert!(TaskStatus::Skipped.is_terminal());
+    }
+
+    #[test]
+    fn test_task_status_is_success() {
+        assert!(!TaskStatus::Pending.is_success());
+        assert!(!TaskStatus::Running.is_success());
+        assert!(TaskStatus::Completed.is_success());
+        assert!(!TaskStatus::Failed.is_success());
+        assert!(!TaskStatus::Skipped.is_success());
+    }
+
+    #[test]
+    fn test_task_status_serialization() {
+        let status = TaskStatus::Skipped;
+        let json = serde_json::to_string(&status).unwrap();
+        assert_eq!(json, "\"skipped\"");
+
+        let parsed: TaskStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, status);
+    }
+
+    // ========================================================================
+    // DagExecution Tests
+    // ========================================================================
+
+    fn create_test_execution() -> DagExecution {
+        DagExecution {
+            id: Uuid::nil(),
+            dag_name: "test_dag".to_string(),
+            dag_version: "1.0".to_string(),
+            status: DagStatus::Running,
+            task_count: 5,
+            tasks_completed: 2,
+            tasks_failed: 0,
+            attempt: 1,
+            max_attempts: 3,
+            payload: serde_json::json!({"key": "value"}),
+            created_at: Utc::now(),
+            started_at: Some(Utc::now()),
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn test_dag_execution_is_terminal() {
+        let mut exec = create_test_execution();
+
+        exec.status = DagStatus::Running;
+        assert!(!exec.is_terminal());
+
+        exec.status = DagStatus::Completed;
+        assert!(exec.is_terminal());
+
+        exec.status = DagStatus::Failed;
+        assert!(exec.is_terminal());
+
+        exec.status = DagStatus::RolledBack;
+        assert!(exec.is_terminal());
+    }
+
+    #[test]
+    fn test_dag_execution_can_retry() {
+        let mut exec = create_test_execution();
+
+        // Can't retry while running
+        exec.status = DagStatus::Running;
+        exec.attempt = 1;
+        assert!(!exec.can_retry());
+
+        // Can retry when failed and attempts remain
+        exec.status = DagStatus::Failed;
+        exec.attempt = 1;
+        exec.max_attempts = 3;
+        assert!(exec.can_retry());
+
+        // Can't retry when max attempts reached
+        exec.attempt = 3;
+        assert!(!exec.can_retry());
+    }
+
+    #[test]
+    fn test_dag_execution_progress_percent() {
+        let mut exec = create_test_execution();
+
+        exec.task_count = 10;
+        exec.tasks_completed = 5;
+        assert_eq!(exec.progress_percent(), 50);
+
+        exec.tasks_completed = 10;
+        assert_eq!(exec.progress_percent(), 100);
+
+        exec.task_count = 0;
+        assert_eq!(exec.progress_percent(), 100);
+    }
+
+    #[test]
+    fn test_dag_execution_serialization() {
+        let exec = create_test_execution();
+        let json = serde_json::to_string(&exec).unwrap();
+        let parsed: DagExecution = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.dag_name, exec.dag_name);
+        assert_eq!(parsed.status, exec.status);
+    }
+
+    // ========================================================================
+    // TaskState Tests
+    // ========================================================================
+
+    fn create_test_task_state() -> TaskState {
+        TaskState {
+            id: Uuid::nil(),
+            dag_execution_id: Uuid::nil(),
+            task_id: TaskId(42),
+            task_name: "test_task".to_string(),
+            status: TaskStatus::Pending,
+            is_rollback: false,
+            rollback_for: None,
+            payload: serde_json::json!({}),
+            result: None,
+            error: None,
+            attempt: 0,
+            max_attempts: 3,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn test_task_state_is_terminal() {
+        let mut task = create_test_task_state();
+
+        task.status = TaskStatus::Pending;
+        assert!(!task.is_terminal());
+
+        task.status = TaskStatus::Running;
+        assert!(!task.is_terminal());
+
+        task.status = TaskStatus::Completed;
+        assert!(task.is_terminal());
+
+        task.status = TaskStatus::Failed;
+        assert!(task.is_terminal());
+
+        task.status = TaskStatus::Skipped;
+        assert!(task.is_terminal());
+    }
+
+    #[test]
+    fn test_task_state_can_retry() {
+        let mut task = create_test_task_state();
+
+        // Can't retry while pending
+        task.status = TaskStatus::Pending;
+        task.attempt = 1;
+        assert!(!task.can_retry());
+
+        // Can retry when failed and attempts remain
+        task.status = TaskStatus::Failed;
+        task.attempt = 1;
+        task.max_attempts = 3;
+        assert!(task.can_retry());
+
+        // Can't retry when max attempts reached
+        task.attempt = 3;
+        assert!(!task.can_retry());
+    }
+
+    #[test]
+    fn test_task_state_storage_key() {
+        let mut task = create_test_task_state();
+        task.dag_execution_id = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+        task.task_id = TaskId(123);
+
+        assert_eq!(
+            task.storage_key(),
+            "550e8400-e29b-41d4-a716-446655440000:123"
+        );
+    }
+
+    #[test]
+    fn test_task_state_serialization() {
+        let task = create_test_task_state();
+        let json = serde_json::to_string(&task).unwrap();
+        let parsed: TaskState = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.task_name, task.task_name);
+        assert_eq!(parsed.status, task.status);
+    }
+
+    #[test]
+    fn test_task_state_with_rollback() {
+        let mut task = create_test_task_state();
+        task.is_rollback = true;
+        task.rollback_for = Some("create_database".to_string());
+
+        assert!(task.is_rollback);
+        assert_eq!(task.rollback_for, Some("create_database".to_string()));
+    }
+
+    #[test]
+    fn test_task_state_with_result() {
+        let mut task = create_test_task_state();
+        task.status = TaskStatus::Completed;
+        task.result = Some(serde_json::json!({"db_url": "postgres://..."}));
+
+        let json = serde_json::to_string(&task).unwrap();
+        let parsed: TaskState = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.result, task.result);
+    }
+
+    #[test]
+    fn test_task_state_with_error() {
+        let mut task = create_test_task_state();
+        task.status = TaskStatus::Failed;
+        task.error = Some("Connection refused".to_string());
+
+        let json = serde_json::to_string(&task).unwrap();
+        let parsed: TaskState = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.error, task.error);
+    }
+
+    // ========================================================================
+    // ParseStatusError Tests
+    // ========================================================================
+
+    #[test]
+    fn test_parse_status_error_display() {
+        let err = ParseStatusError("invalid_status".to_string());
+        assert_eq!(format!("{}", err), "invalid status: 'invalid_status'");
+    }
+}

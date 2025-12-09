@@ -57,9 +57,11 @@
 
 mod config;
 mod error;
+pub mod state;
 
 pub use config::{DagRetryConfig, SchedulerConfig};
 pub use error::{DagResult, SchedulerError};
+pub use state::{DagExecution, DagStatus, ParseStatusError, TaskState, TaskStatus};
 
 use std::marker::PhantomData;
 
