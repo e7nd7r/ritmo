@@ -20,6 +20,126 @@ use crate::types::TaskId;
 use super::state::{DagExecution, DagStatus, TaskState, TaskStatus};
 use super::{SchedulerConfig, SchedulerError};
 
+// ============================================================================
+// Compatibility validation for resume/retry
+// ============================================================================
+
+/// Result of compatibility validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompatibilityResult {
+    /// Tasks that completed in the original execution but are missing in the new version.
+    pub missing_tasks: Vec<String>,
+    /// New tasks in the current version that weren't in the original execution.
+    /// These are informational only (logged as warnings).
+    pub new_tasks: Vec<String>,
+}
+
+impl CompatibilityResult {
+    /// Check if the versions are compatible (no missing completed tasks).
+    pub fn is_compatible(&self) -> bool {
+        self.missing_tasks.is_empty()
+    }
+}
+
+/// Validate that a DAG version is compatible with a previous execution for resume/retry.
+///
+/// This function checks that all completed tasks from the previous execution exist
+/// in the current DAG version. This ensures that completed work can be recognized
+/// and the DAG can resume from where it left off.
+///
+/// # Validation Rules
+///
+/// - **Completed tasks must exist**: Any task that completed successfully in the
+///   original execution must exist in the new version. Otherwise, the execution
+///   cannot be resumed because we can't verify dependency satisfaction.
+///
+/// - **Pending tasks can change**: Tasks that haven't run yet don't need to exist
+///   in the new version. The new version may have different pending tasks.
+///
+/// - **New tasks are allowed**: The new version may have additional tasks that
+///   weren't in the original. These will be logged as warnings but won't fail
+///   validation.
+///
+/// # Arguments
+///
+/// * `task_states` - Task states from the previous execution
+/// * `dag` - The current DAG version to validate against
+///
+/// # Returns
+///
+/// `Ok(CompatibilityResult)` with details about the comparison, or
+/// `Err(SchedulerError::IncompatibleVersion)` if completed tasks are missing.
+///
+/// # Example
+///
+/// ```ignore
+/// let task_states = scheduler.get_task_states(&execution_id).await?;
+/// let dag = registry.get_latest_minor("provision", 1)?;
+/// let dag_instance = dag.builder.build(&execution.payload)?;
+///
+/// validate_compatibility(&task_states, &dag_instance, "1.3", "1.5")?;
+/// // If we get here, it's safe to resume with the new version
+/// ```
+pub fn validate_compatibility(
+    task_states: &[TaskState],
+    dag: &Dag,
+    original_version: &str,
+    current_version: &str,
+) -> Result<CompatibilityResult, SchedulerError> {
+    // Collect completed task names from the previous execution
+    let completed_task_names: std::collections::HashSet<&str> = task_states
+        .iter()
+        .filter(|t| t.status == TaskStatus::Completed && !t.is_rollback)
+        .map(|t| t.task_name.as_str())
+        .collect();
+
+    // Collect all task names from the current DAG version
+    let current_task_names: std::collections::HashSet<&str> = dag
+        .tasks
+        .values()
+        .filter(|t| t.rollback_for.is_none()) // Exclude rollback tasks
+        .map(|t| t.name.as_str())
+        .collect();
+
+    // Find completed tasks that are missing in the new version
+    let missing_tasks: Vec<String> = completed_task_names
+        .difference(&current_task_names)
+        .map(|s| s.to_string())
+        .collect();
+
+    // Find new tasks that weren't in the original (informational)
+    let original_task_names: std::collections::HashSet<&str> = task_states
+        .iter()
+        .filter(|t| !t.is_rollback)
+        .map(|t| t.task_name.as_str())
+        .collect();
+
+    let new_tasks: Vec<String> = current_task_names
+        .difference(&original_task_names)
+        .map(|s| s.to_string())
+        .collect();
+
+    // Note: New tasks are informational only. The caller can check
+    // `result.new_tasks` if they want to log a warning about tasks
+    // that weren't in the original execution.
+
+    let result = CompatibilityResult {
+        missing_tasks: missing_tasks.clone(),
+        new_tasks,
+    };
+
+    // Fail if any completed tasks are missing
+    if !result.is_compatible() {
+        return Err(SchedulerError::incompatible_version(
+            original_version,
+            current_version,
+            missing_tasks,
+        ));
+    }
+
+    Ok(result)
+}
+
 /// Collection name for DAG executions in storage.
 pub const DAG_EXECUTIONS_COLLECTION: &str = "dag_executions";
 
@@ -1849,5 +1969,288 @@ mod tests {
         // Verify ready tasks includes root
         let ready = find_ready_tasks(&dag, &task_states);
         assert!(is_task_ready(&ready, &dag, "A"));
+    }
+
+    // ========================================================================
+    // Compatibility validation tests
+    // ========================================================================
+
+    /// Create a DAG with tasks A, B, C for compatibility testing
+    fn create_abc_dag() -> Dag {
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        dag.add_task(task_c);
+
+        dag.add_dependency(id_b, id_a);
+
+        dag
+    }
+
+    /// Create a DAG with tasks A, B (C removed) for compatibility testing
+    fn create_ab_dag() -> Dag {
+        let mut dag = Dag::new("test").with_version("1.5");
+
+        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
+
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+
+        dag.add_dependency(id_b, id_a);
+
+        dag
+    }
+
+    /// Create a DAG with tasks A, B, C, D (D added) for compatibility testing
+    fn create_abcd_dag() -> Dag {
+        let mut dag = Dag::new("test").with_version("1.5");
+
+        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_d = Task::new("D", json!({}), RetryConfig::default(), None, dummy_executor);
+
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        let id_c = dag.add_task(task_c);
+        dag.add_task(task_d);
+
+        dag.add_dependency(id_b, id_a);
+        dag.add_dependency(id_c, id_b);
+
+        dag
+    }
+
+    #[test]
+    fn test_validate_compatibility_all_tasks_present() {
+        // Original: A, B, C with A completed
+        // New version: A, B, C (same tasks)
+        // Should be compatible
+        let original_dag = create_abc_dag();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&original_dag, execution_id);
+
+        // Mark A as completed
+        set_task_status(&mut task_states, &original_dag, "A", TaskStatus::Completed);
+
+        // Validate against the same DAG (simulating same task structure)
+        let new_dag = create_abc_dag();
+        let result = validate_compatibility(&task_states, &new_dag, "1.0", "1.0");
+
+        assert!(result.is_ok());
+        let compat = result.unwrap();
+        assert!(compat.is_compatible());
+        assert!(compat.missing_tasks.is_empty());
+        assert!(compat.new_tasks.is_empty());
+    }
+
+    #[test]
+    fn test_validate_compatibility_missing_completed_task() {
+        // Original: A, B, C with A and C completed
+        // New version: A, B (C removed)
+        // Should fail because C completed but is missing
+        let original_dag = create_abc_dag();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&original_dag, execution_id);
+
+        // Mark A and C as completed
+        set_task_status(&mut task_states, &original_dag, "A", TaskStatus::Completed);
+        set_task_status(&mut task_states, &original_dag, "C", TaskStatus::Completed);
+
+        // Validate against DAG without C
+        let new_dag = create_ab_dag();
+        let result = validate_compatibility(&task_states, &new_dag, "1.0", "1.5");
+
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        match err {
+            SchedulerError::IncompatibleVersion {
+                original,
+                current,
+                missing_tasks,
+            } => {
+                assert_eq!(original, "1.0");
+                assert_eq!(current, "1.5");
+                assert_eq!(missing_tasks, vec!["C"]);
+            }
+            _ => panic!("Expected IncompatibleVersion error"),
+        }
+    }
+
+    #[test]
+    fn test_validate_compatibility_pending_task_can_be_removed() {
+        // Original: A, B, C with A completed, C pending
+        // New version: A, B (C removed)
+        // Should be compatible because C was pending (not completed)
+        let original_dag = create_abc_dag();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&original_dag, execution_id);
+
+        // Mark A as completed (C stays pending)
+        set_task_status(&mut task_states, &original_dag, "A", TaskStatus::Completed);
+
+        // Validate against DAG without C
+        let new_dag = create_ab_dag();
+        let result = validate_compatibility(&task_states, &new_dag, "1.0", "1.5");
+
+        assert!(result.is_ok());
+        let compat = result.unwrap();
+        assert!(compat.is_compatible());
+        assert!(compat.missing_tasks.is_empty());
+    }
+
+    #[test]
+    fn test_validate_compatibility_new_tasks_allowed() {
+        // Original: A, B, C with A completed
+        // New version: A, B, C, D (D added)
+        // Should be compatible (new tasks are allowed, just logged as warning)
+        let original_dag = create_abc_dag();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&original_dag, execution_id);
+
+        // Mark A as completed
+        set_task_status(&mut task_states, &original_dag, "A", TaskStatus::Completed);
+
+        // Validate against DAG with D added
+        let new_dag = create_abcd_dag();
+        let result = validate_compatibility(&task_states, &new_dag, "1.0", "1.5");
+
+        assert!(result.is_ok());
+        let compat = result.unwrap();
+        assert!(compat.is_compatible());
+        assert!(compat.missing_tasks.is_empty());
+        assert!(compat.new_tasks.contains(&"D".to_string()));
+    }
+
+    #[test]
+    fn test_validate_compatibility_no_completed_tasks() {
+        // Original: A, B, C with none completed (all pending)
+        // New version: A, B (C removed)
+        // Should be compatible (no completed tasks to preserve)
+        let original_dag = create_abc_dag();
+        let execution_id = Uuid::now_v7();
+        let task_states = create_test_task_states(&original_dag, execution_id);
+
+        // No tasks completed - all pending
+
+        // Validate against DAG without C
+        let new_dag = create_ab_dag();
+        let result = validate_compatibility(&task_states, &new_dag, "1.0", "1.5");
+
+        assert!(result.is_ok());
+        let compat = result.unwrap();
+        assert!(compat.is_compatible());
+    }
+
+    #[test]
+    fn test_validate_compatibility_rollback_tasks_excluded() {
+        // Rollback tasks shouldn't affect compatibility validation
+        let dag = create_dag_with_rollbacks();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as completed, and A_rollback as completed
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        for state in task_states.iter_mut() {
+            if state.task_name == "A_rollback" {
+                state.status = TaskStatus::Completed;
+            }
+        }
+
+        // Create a new DAG without the rollback task
+        let mut new_dag = Dag::new("with_rollbacks").with_version("1.5");
+        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+        // No A_rollback task
+
+        let id_a = new_dag.add_task(task_a);
+        let id_b = new_dag.add_task(task_b);
+        new_dag.add_task(task_c);
+        new_dag.add_dependency(id_b, id_a);
+
+        // Should be compatible (rollback tasks are excluded from validation)
+        let result = validate_compatibility(&task_states, &new_dag, "1.0", "1.5");
+
+        assert!(result.is_ok());
+        let compat = result.unwrap();
+        assert!(compat.is_compatible());
+    }
+
+    #[test]
+    fn test_validate_compatibility_failed_task_not_counted() {
+        // Failed tasks shouldn't block compatibility (only completed tasks matter)
+        let original_dag = create_abc_dag();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&original_dag, execution_id);
+
+        // Mark A as completed, C as failed
+        set_task_status(&mut task_states, &original_dag, "A", TaskStatus::Completed);
+        set_task_status(&mut task_states, &original_dag, "C", TaskStatus::Failed);
+
+        // Validate against DAG without C
+        let new_dag = create_ab_dag();
+        let result = validate_compatibility(&task_states, &new_dag, "1.0", "1.5");
+
+        // Should be compatible because C was failed, not completed
+        assert!(result.is_ok());
+        let compat = result.unwrap();
+        assert!(compat.is_compatible());
+    }
+
+    #[test]
+    fn test_validate_compatibility_multiple_missing_tasks() {
+        // Original: A, B, C with A, B, C all completed
+        // New version: A (B and C removed)
+        // Should fail with multiple missing tasks
+        let original_dag = create_abc_dag();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&original_dag, execution_id);
+
+        // Mark all as completed
+        for state in task_states.iter_mut() {
+            if !state.is_rollback {
+                state.status = TaskStatus::Completed;
+            }
+        }
+
+        // Create a DAG with only A
+        let mut new_dag = Dag::new("test").with_version("2.0");
+        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+        new_dag.add_task(task_a);
+
+        let result = validate_compatibility(&task_states, &new_dag, "1.0", "2.0");
+
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        match err {
+            SchedulerError::IncompatibleVersion { missing_tasks, .. } => {
+                assert_eq!(missing_tasks.len(), 2);
+                assert!(missing_tasks.contains(&"B".to_string()));
+                assert!(missing_tasks.contains(&"C".to_string()));
+            }
+            _ => panic!("Expected IncompatibleVersion error"),
+        }
+    }
+
+    #[test]
+    fn test_compatibility_result_is_compatible() {
+        let compatible = CompatibilityResult {
+            missing_tasks: vec![],
+            new_tasks: vec!["D".to_string()],
+        };
+        assert!(compatible.is_compatible());
+
+        let incompatible = CompatibilityResult {
+            missing_tasks: vec!["C".to_string()],
+            new_tasks: vec![],
+        };
+        assert!(!incompatible.is_compatible());
     }
 }
