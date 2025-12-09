@@ -413,6 +413,118 @@ impl<B: StorageBackend> Scheduler<B> {
     }
 
     // ========================================================================
+    // Recovery Methods
+    // ========================================================================
+
+    /// Find all incomplete DAG executions.
+    ///
+    /// Returns executions with status `Running` that need to be resumed
+    /// after a crash or restart. These are executions that were in progress
+    /// when the scheduler stopped.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // On startup, resume any incomplete executions
+    /// for execution in scheduler.find_incomplete().await? {
+    ///     tracing::info!("Resuming execution {}", execution.id);
+    ///     scheduler.resume(&execution.id).await?;
+    /// }
+    /// ```
+    pub async fn find_incomplete(&self) -> DagResult<Vec<DagExecution>> {
+        use crate::storage::Filter;
+
+        let filter = Filter::eq("status", "running");
+        let executions: Vec<DagExecution> = self
+            .backend
+            .query(DAG_EXECUTIONS_COLLECTION, &filter)
+            .await
+            .map_err(SchedulerError::Storage)?;
+
+        Ok(executions)
+    }
+
+    /// Resume an incomplete DAG execution.
+    ///
+    /// This method is used for crash recovery. It:
+    /// 1. Loads the execution state from storage
+    /// 2. Resets any tasks that were `Running` back to `Pending`
+    ///    (they may have been interrupted mid-execution)
+    /// 3. Continues execution from where it left off
+    ///
+    /// Completed tasks are preserved - only interrupted tasks are re-run.
+    ///
+    /// # Arguments
+    ///
+    /// * `execution_id` - The ID of the execution to resume
+    ///
+    /// # Returns
+    ///
+    /// The final `DagExecution` state after completion.
+    ///
+    /// # Errors
+    ///
+    /// * `ExecutionNotFound` - If the execution ID doesn't exist
+    /// * `Storage` - If there's a storage backend error
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Resume a specific execution
+    /// let result = scheduler.resume(&execution_id).await?;
+    /// match result.status {
+    ///     DagStatus::Completed => println!("Resumed and completed!"),
+    ///     DagStatus::Failed => println!("Resumed but failed"),
+    ///     _ => {}
+    /// }
+    /// ```
+    pub async fn resume(&self, execution_id: &ExecutionId) -> DagResult<DagExecution> {
+        // 1. Verify execution exists
+        let _ = self
+            .get_execution(execution_id)
+            .await?
+            .ok_or(SchedulerError::ExecutionNotFound(*execution_id))?;
+
+        // 2. Reset interrupted tasks (Running -> Pending)
+        self.reset_interrupted_tasks(execution_id).await?;
+
+        // 3. Continue execution
+        self.run_to_completion(execution_id).await
+    }
+
+    /// Reset tasks that were interrupted (status = Running) back to Pending.
+    ///
+    /// This is called during resume to handle tasks that were mid-execution
+    /// when the scheduler crashed or stopped.
+    async fn reset_interrupted_tasks(&self, execution_id: &ExecutionId) -> DagResult<()> {
+        use crate::storage::Filter;
+
+        // Find all task states for this execution
+        let filter = Filter::eq("dag_execution_id", execution_id.to_string());
+        let task_states: Vec<TaskState> = self
+            .backend
+            .query(TASK_STATES_COLLECTION, &filter)
+            .await
+            .map_err(SchedulerError::Storage)?;
+
+        // Reset any Running tasks to Pending
+        for task_state in task_states {
+            if task_state.status == TaskStatus::Running {
+                let mut updated = task_state;
+                updated.status = TaskStatus::Pending;
+                updated.started_at = None;
+
+                self.backend
+                    .set(TASK_STATES_COLLECTION, &updated.storage_key(), &updated)
+                    .await
+                    .map_err(SchedulerError::Storage)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    // ========================================================================
     // Query Methods
     // ========================================================================
 
@@ -603,5 +715,296 @@ mod tests {
         let tasks = scheduler.get_task_states(&fake_id).await.unwrap();
 
         assert!(tasks.is_empty());
+    }
+
+    // ========================================================================
+    // Async Tests - Recovery Methods
+    // ========================================================================
+
+    #[tokio::test]
+    async fn test_find_incomplete_empty() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+
+        let incomplete = scheduler.find_incomplete().await.unwrap();
+        assert!(incomplete.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_find_incomplete_finds_running() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        // Schedule and manually set status to Running
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Update execution to Running status
+        let mut execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        execution.status = DagStatus::Running;
+        scheduler
+            .backend
+            .set(
+                DAG_EXECUTIONS_COLLECTION,
+                &execution.id.to_string(),
+                &execution,
+            )
+            .await
+            .unwrap();
+
+        let incomplete = scheduler.find_incomplete().await.unwrap();
+        assert_eq!(incomplete.len(), 1);
+        assert_eq!(incomplete[0].id, execution_id);
+    }
+
+    #[tokio::test]
+    async fn test_find_incomplete_ignores_pending() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        // Schedule creates with Pending status
+        let _execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Pending executions should not be found
+        let incomplete = scheduler.find_incomplete().await.unwrap();
+        assert!(incomplete.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_find_incomplete_ignores_completed() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        // Schedule and manually set status to Completed
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        let mut execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        execution.status = DagStatus::Completed;
+        scheduler
+            .backend
+            .set(
+                DAG_EXECUTIONS_COLLECTION,
+                &execution.id.to_string(),
+                &execution,
+            )
+            .await
+            .unwrap();
+
+        let incomplete = scheduler.find_incomplete().await.unwrap();
+        assert!(incomplete.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_find_incomplete_ignores_failed() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        // Schedule and manually set status to Failed
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        let mut execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        execution.status = DagStatus::Failed;
+        scheduler
+            .backend
+            .set(
+                DAG_EXECUTIONS_COLLECTION,
+                &execution.id.to_string(),
+                &execution,
+            )
+            .await
+            .unwrap();
+
+        let incomplete = scheduler.find_incomplete().await.unwrap();
+        assert!(incomplete.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_find_incomplete_multiple() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        // Create multiple executions with different states
+        let id1 = scheduler.schedule(&dag).await.unwrap();
+        let id2 = scheduler.schedule(&dag).await.unwrap();
+        let id3 = scheduler.schedule(&dag).await.unwrap();
+
+        // Set id1 and id3 to Running, id2 to Completed
+        for (id, status) in [
+            (id1, DagStatus::Running),
+            (id2, DagStatus::Completed),
+            (id3, DagStatus::Running),
+        ] {
+            let mut execution = scheduler.get_execution(&id).await.unwrap().unwrap();
+            execution.status = status;
+            scheduler
+                .backend
+                .set(
+                    DAG_EXECUTIONS_COLLECTION,
+                    &execution.id.to_string(),
+                    &execution,
+                )
+                .await
+                .unwrap();
+        }
+
+        let incomplete = scheduler.find_incomplete().await.unwrap();
+        assert_eq!(incomplete.len(), 2);
+
+        let ids: Vec<_> = incomplete.iter().map(|e| e.id).collect();
+        assert!(ids.contains(&id1));
+        assert!(ids.contains(&id3));
+        assert!(!ids.contains(&id2));
+    }
+
+    #[tokio::test]
+    async fn test_resume_not_found() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+
+        let fake_id = Uuid::now_v7();
+        let result = scheduler.resume(&fake_id).await;
+
+        assert!(result.is_err());
+        assert!(matches!(
+            result.unwrap_err(),
+            SchedulerError::ExecutionNotFound(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_reset_interrupted_tasks() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Manually set one task to Running (simulating interrupted state)
+        let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+        tasks[0].status = TaskStatus::Running;
+        tasks[0].started_at = Some(chrono::Utc::now());
+        scheduler
+            .backend
+            .set(TASK_STATES_COLLECTION, &tasks[0].storage_key(), &tasks[0])
+            .await
+            .unwrap();
+
+        // Reset interrupted tasks
+        scheduler
+            .reset_interrupted_tasks(&execution_id)
+            .await
+            .unwrap();
+
+        // Verify the task is now Pending
+        let tasks_after = scheduler.get_task_states(&execution_id).await.unwrap();
+        let reset_task = tasks_after
+            .iter()
+            .find(|t| t.task_name == tasks[0].task_name)
+            .unwrap();
+        assert_eq!(reset_task.status, TaskStatus::Pending);
+        assert!(reset_task.started_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_reset_interrupted_tasks_preserves_completed() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Set one task to Completed, one to Running
+        let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+
+        // First task: Completed
+        tasks[0].status = TaskStatus::Completed;
+        tasks[0].result = Some(serde_json::json!({"done": true}));
+        scheduler
+            .backend
+            .set(TASK_STATES_COLLECTION, &tasks[0].storage_key(), &tasks[0])
+            .await
+            .unwrap();
+
+        // Second task: Running (interrupted)
+        tasks[1].status = TaskStatus::Running;
+        tasks[1].started_at = Some(chrono::Utc::now());
+        scheduler
+            .backend
+            .set(TASK_STATES_COLLECTION, &tasks[1].storage_key(), &tasks[1])
+            .await
+            .unwrap();
+
+        // Reset interrupted tasks
+        scheduler
+            .reset_interrupted_tasks(&execution_id)
+            .await
+            .unwrap();
+
+        // Verify Completed task is preserved
+        let tasks_after = scheduler.get_task_states(&execution_id).await.unwrap();
+
+        let completed_task = tasks_after
+            .iter()
+            .find(|t| t.task_name == tasks[0].task_name)
+            .unwrap();
+        assert_eq!(completed_task.status, TaskStatus::Completed);
+        assert!(completed_task.result.is_some());
+
+        // Verify Running task is reset
+        let reset_task = tasks_after
+            .iter()
+            .find(|t| t.task_name == tasks[1].task_name)
+            .unwrap();
+        assert_eq!(reset_task.status, TaskStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn test_reset_interrupted_tasks_preserves_failed() {
+        let backend = InMemoryBackend::new();
+        let scheduler = Scheduler::with_backend(backend);
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Set one task to Failed
+        let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+        tasks[0].status = TaskStatus::Failed;
+        tasks[0].error = Some("Connection refused".to_string());
+        scheduler
+            .backend
+            .set(TASK_STATES_COLLECTION, &tasks[0].storage_key(), &tasks[0])
+            .await
+            .unwrap();
+
+        // Reset interrupted tasks
+        scheduler
+            .reset_interrupted_tasks(&execution_id)
+            .await
+            .unwrap();
+
+        // Verify Failed task is preserved (not reset)
+        let tasks_after = scheduler.get_task_states(&execution_id).await.unwrap();
+        let failed_task = tasks_after
+            .iter()
+            .find(|t| t.task_name == tasks[0].task_name)
+            .unwrap();
+        assert_eq!(failed_task.status, TaskStatus::Failed);
+        assert!(failed_task.error.is_some());
     }
 }
