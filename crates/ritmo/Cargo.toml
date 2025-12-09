@@ -46,3 +46,5 @@ tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio-test.workspace = true
+insta = { version = "1.41", features = ["yaml"] }
+serde_yaml = "0.9"

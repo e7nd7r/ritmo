@@ -1,0 +1,16 @@
+---
+source: libs/orchestrator/tests/dag_snapshot.rs
+assertion_line: 138
+expression: dag.task_graph()
+---
+dag_name: linear_example
+dag_version: "1.0"
+tasks:
+  - name: configure_resource
+    depends_on:
+      - create_resource
+  - name: create_resource
+    depends_on: []
+  - name: verify_resource
+    depends_on:
+      - configure_resource

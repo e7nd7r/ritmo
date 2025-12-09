@@ -1,12 +1,108 @@
 //! DAG (Directed Acyclic Graph) data structures.
 //!
 //! This module provides the core `Dag` and `Task` types used by the executor.
+//!
+//! # Snapshot Testing
+//!
+//! The module includes infrastructure for task graph snapshot testing via
+//! [`Dag::task_graph()`] and the [`TaskGraph`]/[`TaskNode`] types. This enables
+//! CI to detect when a minor version change inadvertently modifies the task
+//! graph structure.
+//!
+//! ```ignore
+//! use insta::assert_yaml_snapshot;
+//!
+//! let dag = ProvisionDag::new().into_dag();
+//! assert_yaml_snapshot!("provision_v1", dag.task_graph());
+//! ```
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
 
 use crate::{EventSender, RetryConfig, TaskId, TaskResult};
+
+// ============================================================================
+// Task Graph Snapshot Types
+// ============================================================================
+
+/// Serializable representation of a DAG's task graph structure.
+///
+/// This type captures the essential structure of a DAG for snapshot testing:
+/// - DAG metadata (name, version)
+/// - Task names and their dependencies
+/// - Rollback associations
+///
+/// The structure is deterministic (sorted by task name) to ensure consistent
+/// snapshots across test runs.
+///
+/// # Example
+///
+/// ```ignore
+/// let dag = MyDag::new().into_dag();
+/// let graph = dag.task_graph();
+///
+/// // Use with insta for snapshot testing
+/// insta::assert_yaml_snapshot!("my_dag_v1", graph);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskGraph {
+    /// Name of the DAG.
+    pub dag_name: String,
+    /// Version of the DAG.
+    pub dag_version: String,
+    /// Tasks in the graph, sorted by name for deterministic output.
+    pub tasks: Vec<TaskNode>,
+}
+
+/// A single task node in the task graph.
+///
+/// Contains the task's identity and relationships but not runtime details
+/// like payloads or executors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskNode {
+    /// Task name (unique within the DAG).
+    pub name: String,
+    /// Names of tasks this task depends on (sorted).
+    pub depends_on: Vec<String>,
+    /// If this is a rollback task, the name of the forward task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rollback_for: Option<String>,
+}
+
+impl TaskGraph {
+    /// Check if the task graph is empty.
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
+    }
+
+    /// Get the number of tasks in the graph.
+    pub fn task_count(&self) -> usize {
+        self.tasks.len()
+    }
+
+    /// Get a task by name.
+    pub fn get_task(&self, name: &str) -> Option<&TaskNode> {
+        self.tasks.iter().find(|t| t.name == name)
+    }
+
+    /// Get all forward (non-rollback) tasks.
+    pub fn forward_tasks(&self) -> Vec<&TaskNode> {
+        self.tasks
+            .iter()
+            .filter(|t| t.rollback_for.is_none())
+            .collect()
+    }
+
+    /// Get all rollback tasks.
+    pub fn rollback_tasks(&self) -> Vec<&TaskNode> {
+        self.tasks
+            .iter()
+            .filter(|t| t.rollback_for.is_some())
+            .collect()
+    }
+}
 
 /// Type alias for task executor functions.
 pub type TaskExecutor =
@@ -208,6 +304,84 @@ impl Dag {
 
     fn has_rollback_tasks(&self) -> bool {
         self.tasks.values().any(|t| t.rollback_for.is_some())
+    }
+
+    // ========================================================================
+    // Snapshot Testing
+    // ========================================================================
+
+    /// Extract the task graph structure for snapshot testing.
+    ///
+    /// Returns a serializable [`TaskGraph`] that captures:
+    /// - DAG name and version
+    /// - Task names and their dependencies
+    /// - Rollback associations
+    ///
+    /// The output is deterministic (sorted by task name) to ensure consistent
+    /// snapshots across test runs.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use insta::assert_yaml_snapshot;
+    ///
+    /// let dag = ProvisionDag::new().into_dag();
+    /// assert_yaml_snapshot!("provision_v1", dag.task_graph());
+    /// ```
+    ///
+    /// # Use Case: Version Compatibility
+    ///
+    /// Snapshot tests help ensure that minor version updates don't accidentally
+    /// change the task graph structure:
+    ///
+    /// ```ignore
+    /// // In tests/snapshots/provision_dag.rs
+    /// #[test]
+    /// fn provision_v1_task_graph() {
+    ///     let dag = ProvisionDag { tenant_id: "test".into() }.into_dag();
+    ///     insta::assert_yaml_snapshot!("provision_v1", dag.task_graph());
+    /// }
+    /// ```
+    ///
+    /// If a code change modifies the task graph, the test fails and the
+    /// developer must explicitly acknowledge the change with `cargo insta review`.
+    pub fn task_graph(&self) -> TaskGraph {
+        // Build a map from TaskId to task name for dependency resolution
+        let id_to_name: BTreeMap<TaskId, &str> = self
+            .tasks
+            .iter()
+            .map(|(id, task)| (*id, task.name.as_str()))
+            .collect();
+
+        // Build task nodes sorted by name for deterministic output
+        let mut tasks: Vec<TaskNode> = self
+            .tasks
+            .values()
+            .map(|task| {
+                // Resolve dependency IDs to names and sort
+                let mut depends_on: Vec<String> = task
+                    .depends_on
+                    .iter()
+                    .filter_map(|dep_id| id_to_name.get(dep_id).map(|s| s.to_string()))
+                    .collect();
+                depends_on.sort();
+
+                TaskNode {
+                    name: task.name.clone(),
+                    depends_on,
+                    rollback_for: task.rollback_for.clone(),
+                }
+            })
+            .collect();
+
+        // Sort tasks by name for deterministic output
+        tasks.sort_by(|a, b| a.name.cmp(&b.name));
+
+        TaskGraph {
+            dag_name: self.name.clone(),
+            dag_version: self.version.clone(),
+            tasks,
+        }
     }
 }
 
@@ -419,5 +593,226 @@ mod tests {
         dag.add_task(task2);
 
         assert!(dag.validate().is_ok());
+    }
+
+    // ========================================================================
+    // Task Graph Snapshot Tests
+    // ========================================================================
+
+    #[test]
+    fn test_task_graph_empty() {
+        let dag = Dag::new("empty").with_version("1.0");
+        let graph = dag.task_graph();
+
+        assert_eq!(graph.dag_name, "empty");
+        assert_eq!(graph.dag_version, "1.0");
+        assert!(graph.is_empty());
+        assert_eq!(graph.task_count(), 0);
+    }
+
+    #[test]
+    fn test_task_graph_single_task() {
+        let mut dag = Dag::new("single").with_version("1.0");
+        let task = Task::new(
+            "task_a",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        dag.add_task(task);
+
+        let graph = dag.task_graph();
+
+        assert_eq!(graph.task_count(), 1);
+        let task_node = graph.get_task("task_a").unwrap();
+        assert_eq!(task_node.name, "task_a");
+        assert!(task_node.depends_on.is_empty());
+        assert!(task_node.rollback_for.is_none());
+    }
+
+    #[test]
+    fn test_task_graph_with_dependencies() {
+        let mut dag = Dag::new("deps").with_version("1.0");
+
+        let task_a = Task::new(
+            "task_a",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        let task_b = Task::new(
+            "task_b",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        let task_c = Task::new(
+            "task_c",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        let id_c = dag.add_task(task_c);
+
+        // B depends on A, C depends on A and B
+        dag.add_dependency(id_b, id_a);
+        dag.add_dependency(id_c, id_a);
+        dag.add_dependency(id_c, id_b);
+
+        let graph = dag.task_graph();
+
+        assert_eq!(graph.task_count(), 3);
+
+        // Task A has no dependencies
+        let node_a = graph.get_task("task_a").unwrap();
+        assert!(node_a.depends_on.is_empty());
+
+        // Task B depends on A
+        let node_b = graph.get_task("task_b").unwrap();
+        assert_eq!(node_b.depends_on, vec!["task_a"]);
+
+        // Task C depends on A and B (sorted)
+        let node_c = graph.get_task("task_c").unwrap();
+        assert_eq!(node_c.depends_on, vec!["task_a", "task_b"]);
+    }
+
+    #[test]
+    fn test_task_graph_with_rollback() {
+        let mut dag = Dag::new("rollback").with_version("2.0");
+
+        let task_a = Task::new(
+            "create_db",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        let rollback_a = Task::new(
+            "delete_db",
+            json!({}),
+            RetryConfig::default(),
+            Some("create_db"),
+            dummy_executor,
+        );
+
+        dag.add_task(task_a);
+        dag.add_task(rollback_a);
+
+        let graph = dag.task_graph();
+
+        assert_eq!(graph.forward_tasks().len(), 1);
+        assert_eq!(graph.rollback_tasks().len(), 1);
+
+        let rollback_node = graph.get_task("delete_db").unwrap();
+        assert_eq!(rollback_node.rollback_for, Some("create_db".to_string()));
+    }
+
+    #[test]
+    fn test_task_graph_deterministic_order() {
+        // Add tasks in non-alphabetical order, verify output is sorted
+        let mut dag = Dag::new("order").with_version("1.0");
+
+        let task_z = Task::new(
+            "z_task",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        let task_a = Task::new(
+            "a_task",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        let task_m = Task::new(
+            "m_task",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+
+        dag.add_task(task_z);
+        dag.add_task(task_a);
+        dag.add_task(task_m);
+
+        let graph = dag.task_graph();
+
+        // Tasks should be sorted alphabetically
+        let names: Vec<&str> = graph.tasks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["a_task", "m_task", "z_task"]);
+    }
+
+    #[test]
+    fn test_task_graph_serialization() {
+        let mut dag = Dag::new("serialize").with_version("1.5");
+
+        let task_a = Task::new(
+            "create",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        let task_b = Task::new(
+            "configure",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        dag.add_dependency(id_b, id_a);
+
+        let graph = dag.task_graph();
+
+        // Verify it serializes to YAML without panicking
+        let yaml = serde_yaml::to_string(&graph).unwrap();
+        assert!(yaml.contains("dag_name: serialize"));
+        assert!(yaml.contains("dag_version: '1.5'"));
+        assert!(yaml.contains("name: create"));
+        assert!(yaml.contains("name: configure"));
+
+        // Verify roundtrip
+        let parsed: TaskGraph = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed, graph);
+    }
+
+    #[test]
+    fn test_task_node_methods() {
+        let graph = TaskGraph {
+            dag_name: "test".to_string(),
+            dag_version: "1.0".to_string(),
+            tasks: vec![
+                TaskNode {
+                    name: "forward".to_string(),
+                    depends_on: vec![],
+                    rollback_for: None,
+                },
+                TaskNode {
+                    name: "rollback".to_string(),
+                    depends_on: vec![],
+                    rollback_for: Some("forward".to_string()),
+                },
+            ],
+        };
+
+        assert!(!graph.is_empty());
+        assert_eq!(graph.task_count(), 2);
+        assert!(graph.get_task("forward").is_some());
+        assert!(graph.get_task("nonexistent").is_none());
+        assert_eq!(graph.forward_tasks().len(), 1);
+        assert_eq!(graph.rollback_tasks().len(), 1);
     }
 }

@@ -15,7 +15,7 @@ pub type TaskResult = Result<serde_json::Value, TaskError>;
 /// Unique identifier for a task within a DAG.
 ///
 /// Task IDs are unique within a single DAG execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TaskId(pub u64);
 
 impl std::fmt::Display for TaskId {
