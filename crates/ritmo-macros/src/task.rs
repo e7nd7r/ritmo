@@ -23,6 +23,8 @@ pub struct TaskArgs {
     pub retry: Option<LitInt>,
     /// Retry strategy name: "none", "quick", "patient", "default".
     pub retry_strategy: Option<LitStr>,
+    /// Version in which this task was deprecated (e.g., "1.5").
+    pub deprecated_in: Option<LitStr>,
 }
 
 impl Parse for TaskArgs {
@@ -33,6 +35,7 @@ impl Parse for TaskArgs {
         let mut rollback_for = None;
         let mut retry = None;
         let mut retry_strategy = None;
+        let mut deprecated_in = None;
 
         let args = Punctuated::<TaskArg, Token![,]>::parse_terminated(input)?;
 
@@ -89,6 +92,15 @@ impl Parse for TaskArgs {
                     }
                     retry_strategy = Some(arg.value_str()?);
                 }
+                "deprecated_in" => {
+                    if deprecated_in.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            arg.key,
+                            "duplicate `deprecated_in` argument",
+                        ));
+                    }
+                    deprecated_in = Some(arg.value_str()?);
+                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         arg.key,
@@ -105,6 +117,7 @@ impl Parse for TaskArgs {
             rollback_for,
             retry,
             retry_strategy,
+            deprecated_in,
         })
     }
 }
@@ -310,9 +323,37 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
     // Generate payload factory
     let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);
 
+    // Build deprecated_in tokens
+    let deprecated_in_tokens = match &args.deprecated_in {
+        Some(version) => {
+            let version_str = version.value();
+            quote! { Some(#version_str) }
+        }
+        None => quote! { None },
+    };
+
+    // Generate compile-time deprecation warning if deprecated_in is set
+    let deprecation_warning = if let Some(version) = &args.deprecated_in {
+        let version_str = version.value();
+        let warning = proc_macro_warning::Warning::new_deprecated(format!("Task{}", task_name))
+            .old(format!(
+                "task `{}` (deprecated in v{})",
+                task_name, version_str
+            ))
+            .new("a non-deprecated task, or remove this task in the next major version")
+            .span(input.sig.ident.span())
+            .build_or_panic();
+
+        quote! { #warning }
+    } else {
+        quote! {}
+    };
+
     // Generate the registration
     let expanded = quote! {
         #clean_fn
+
+        #deprecation_warning
 
         ::inventory::submit! {
             pergamini_orchestrator::TaskRegistration {
@@ -320,6 +361,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
                 task_name: #task_name,
                 depends_on: #depends_on_tokens,
                 rollback_for: #rollback_for_tokens,
+                deprecated_in: #deprecated_in_tokens,
                 retry_config: #retry_config_tokens,
                 factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
                           events: pergamini_orchestrator::EventSender|
@@ -387,6 +429,15 @@ pub fn expand_task_with_payload(
     // Generate payload factory
     let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);
 
+    // Build deprecated_in tokens
+    let deprecated_in_tokens = match &args.deprecated_in {
+        Some(version) => {
+            let version_str = version.value();
+            quote! { Some(#version_str) }
+        }
+        None => quote! { None },
+    };
+
     // Generate the registration
     let expanded = quote! {
         #input
@@ -397,6 +448,7 @@ pub fn expand_task_with_payload(
                 task_name: #task_name,
                 depends_on: #depends_on_tokens,
                 rollback_for: #rollback_for_tokens,
+                deprecated_in: #deprecated_in_tokens,
                 retry_config: #retry_config_tokens,
                 factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
                           events: pergamini_orchestrator::EventSender|
@@ -448,6 +500,29 @@ mod tests {
         assert!(args.rollback_for.is_none());
         assert!(args.retry.is_none());
         assert!(args.retry_strategy.is_none());
+        assert!(args.deprecated_in.is_none());
+    }
+
+    #[test]
+    fn test_parse_task_args_deprecated_in() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, deprecated_in = "1.5"
+        };
+
+        let args: TaskArgs = syn::parse2(tokens).unwrap();
+        assert!(args.dag.is_some());
+        assert_eq!(args.deprecated_in.unwrap().value(), "1.5");
+    }
+
+    #[test]
+    fn test_parse_task_args_deprecated_in_duplicate() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, deprecated_in = "1.5", deprecated_in = "2.0"
+        };
+
+        let result: syn::Result<TaskArgs> = syn::parse2(tokens);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("duplicate"));
     }
 
     #[test]
@@ -533,6 +608,7 @@ mod tests {
             rollback_for: Some(syn::parse_quote!(forward_task)),
             retry: None,
             retry_strategy: None,
+            deprecated_in: None,
         };
         let input: ItemFn = syn::parse_quote! {
             async fn rollback_task() {}
@@ -547,6 +623,7 @@ mod tests {
             rollback_for: None,
             retry: None,
             retry_strategy: None,
+            deprecated_in: None,
         };
         assert!(validate_no_rollback_depends_conflict(&args, &input).is_ok());
 
@@ -558,6 +635,7 @@ mod tests {
             rollback_for: Some(syn::parse_quote!(forward_task)),
             retry: None,
             retry_strategy: None,
+            deprecated_in: None,
         };
         let result = validate_no_rollback_depends_conflict(&args, &input);
         assert!(result.is_err());

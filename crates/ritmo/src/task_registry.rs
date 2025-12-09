@@ -48,6 +48,13 @@ pub struct TaskRegistration {
     /// If this is a rollback task, the name of the forward task it rolls back.
     pub rollback_for: Option<&'static str>,
 
+    /// Version in which this task was deprecated (e.g., "1.5").
+    ///
+    /// Deprecated tasks generate compile-time warnings and should be removed
+    /// in the next major version. The deprecation version helps track when
+    /// a task was marked for removal.
+    pub deprecated_in: Option<&'static str>,
+
     /// Factory function that creates the retry configuration for this task.
     ///
     /// This is a function pointer rather than a value because `RetryConfig`
@@ -124,6 +131,7 @@ pub struct TaskRegistrationBuilder {
     task_name: &'static str,
     depends_on: &'static [&'static str],
     rollback_for: Option<&'static str>,
+    deprecated_in: Option<&'static str>,
     retry_config: RetryConfigFactory,
     factory: Option<TaskFactory>,
     payload_factory: Option<PayloadFactory>,
@@ -137,6 +145,7 @@ impl TaskRegistrationBuilder {
             task_name,
             depends_on: &[],
             rollback_for: None,
+            deprecated_in: None,
             retry_config: RetryConfig::default,
             factory: None,
             payload_factory: None,
@@ -152,6 +161,12 @@ impl TaskRegistrationBuilder {
     /// Set this as a rollback task for another task.
     pub fn rollback_for(mut self, forward_task: &'static str) -> Self {
         self.rollback_for = Some(forward_task);
+        self
+    }
+
+    /// Mark this task as deprecated in a specific version.
+    pub fn deprecated_in(mut self, version: &'static str) -> Self {
+        self.deprecated_in = Some(version);
         self
     }
 
@@ -184,6 +199,7 @@ impl TaskRegistrationBuilder {
             task_name: self.task_name,
             depends_on: self.depends_on,
             rollback_for: self.rollback_for,
+            deprecated_in: self.deprecated_in,
             retry_config: self.retry_config,
             factory: self.factory.expect("factory must be set"),
             payload_factory: self.payload_factory.expect("payload_factory must be set"),

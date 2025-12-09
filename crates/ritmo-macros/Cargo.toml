@@ -16,3 +16,6 @@ syn = { version = "2", features = ["full", "parsing", "extra-traits"] }
 
 # For nice error messages
 proc-macro-error2 = "2"
+
+# For deprecation warnings on stable Rust
+proc-macro-warning = "1"
