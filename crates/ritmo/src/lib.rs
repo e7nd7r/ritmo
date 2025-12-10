@@ -36,6 +36,7 @@ pub mod registry;
 pub mod scheduler;
 pub mod schema;
 pub mod storage;
+pub mod task_context;
 pub mod task_registry;
 #[cfg(test)]
 pub mod test_utils;
@@ -49,6 +50,7 @@ pub use dispatcher::{
 pub use error::*;
 pub use events::*;
 pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType};
+pub use task_context::TaskContext;
 pub use task_registry::*;
 pub use trigger::{Trigger, TriggerContext, TriggerError};
 pub use types::*;
