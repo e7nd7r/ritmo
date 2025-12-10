@@ -66,9 +66,15 @@ pub struct TaskNode {
     pub name: String,
     /// Names of tasks this task depends on (sorted).
     pub depends_on: Vec<String>,
-    /// If this is a rollback task, the name of the forward task.
+    /// The rollback task for this forward task (if any).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub rollback_for: Option<String>,
+    pub rollback_task: Option<String>,
+    /// Whether this task is idempotent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_idempotent: bool,
+    /// Whether this task is a rollback task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_rollback: bool,
 }
 
 impl TaskGraph {
@@ -87,20 +93,17 @@ impl TaskGraph {
         self.tasks.iter().find(|t| t.name == name)
     }
 
-    /// Get all forward (non-rollback) tasks.
+    /// Get all forward tasks (tasks that have rollback tasks).
     pub fn forward_tasks(&self) -> Vec<&TaskNode> {
         self.tasks
             .iter()
-            .filter(|t| t.rollback_for.is_none())
+            .filter(|t| t.rollback_task.is_some())
             .collect()
     }
 
-    /// Get all rollback tasks.
-    pub fn rollback_tasks(&self) -> Vec<&TaskNode> {
-        self.tasks
-            .iter()
-            .filter(|t| t.rollback_for.is_some())
-            .collect()
+    /// Get all idempotent tasks.
+    pub fn idempotent_tasks(&self) -> Vec<&TaskNode> {
+        self.tasks.iter().filter(|t| t.is_idempotent).collect()
     }
 }
 
@@ -125,11 +128,31 @@ pub struct Task {
     /// Retry configuration for this task.
     pub retry_config: RetryConfig,
 
-    /// If this is a rollback task, the name of the forward task.
-    pub rollback_for: Option<String>,
+    /// The rollback task for this forward task.
+    ///
+    /// For non-idempotent tasks, this points to the task that will undo
+    /// the effects of this task during DAG rollback. For idempotent tasks,
+    /// this can be `None`.
+    pub rollback_task: Option<String>,
 
     /// Output schema for validating task results on resume.
     pub output_schema: Option<OutputSchema>,
+
+    /// Whether this task is idempotent (can be safely re-run).
+    ///
+    /// Idempotent tasks can be re-executed without side effects if they've
+    /// already completed. Non-idempotent tasks require a rollback task
+    /// to enable safe re-runs during DAG recovery.
+    pub is_idempotent: bool,
+
+    /// Whether this task is a rollback task.
+    ///
+    /// Rollback tasks:
+    /// - Are only executed during the rollback phase (not during forward execution)
+    /// - Are implicitly idempotent (safe to re-run)
+    /// - Cannot have dependencies or their own rollback tasks
+    /// - Are created using the `#[rollback_task]` macro
+    pub is_rollback: bool,
 
     /// The executor function.
     executor: TaskExecutor,
@@ -141,7 +164,7 @@ impl Task {
         name: impl Into<String>,
         payload: serde_json::Value,
         retry_config: RetryConfig,
-        rollback_for: Option<&'static str>,
+        rollback_task: Option<&'static str>,
         executor: F,
     ) -> Self
     where
@@ -153,8 +176,10 @@ impl Task {
             payload,
             depends_on: Vec::new(),
             retry_config,
-            rollback_for: rollback_for.map(String::from),
+            rollback_task: rollback_task.map(String::from),
             output_schema: None,
+            is_idempotent: false,
+            is_rollback: false,
             executor: Box::new(executor),
         }
     }
@@ -162,6 +187,18 @@ impl Task {
     /// Set the output schema for this task.
     pub fn with_output_schema(mut self, schema: Option<OutputSchema>) -> Self {
         self.output_schema = schema;
+        self
+    }
+
+    /// Set whether this task is idempotent.
+    pub fn with_idempotent(mut self, is_idempotent: bool) -> Self {
+        self.is_idempotent = is_idempotent;
+        self
+    }
+
+    /// Set whether this task is a rollback task.
+    pub fn with_rollback(mut self, is_rollback: bool) -> Self {
+        self.is_rollback = is_rollback;
         self
     }
 
@@ -250,9 +287,7 @@ impl Dag {
     /// Returns an error if:
     /// - The DAG has no tasks
     /// - There are circular dependencies
-    ///
-    /// Note: Task-level idempotency validation (ensuring non-idempotent tasks
-    /// have rollbacks) will be added in DES003-16.
+    /// - A non-idempotent task lacks a rollback_task reference
     pub fn validate(&self) -> Result<(), DagValidationError> {
         if self.tasks.is_empty() {
             return Err(DagValidationError::EmptyDag);
@@ -265,6 +300,16 @@ impl Dag {
         for task_id in self.tasks.keys() {
             if self.has_cycle(*task_id, &mut visited, &mut rec_stack) {
                 return Err(DagValidationError::CyclicDependency);
+            }
+        }
+
+        // Check that every non-idempotent task has a rollback_task set
+        for task in self.tasks.values() {
+            // Non-idempotent tasks must have a rollback task specified
+            if !task.is_idempotent && task.rollback_task.is_none() {
+                return Err(DagValidationError::TaskRequiresRollback {
+                    task_name: task.name.clone(),
+                });
             }
         }
 
@@ -362,7 +407,9 @@ impl Dag {
                 TaskNode {
                     name: task.name.clone(),
                     depends_on,
-                    rollback_for: task.rollback_for.clone(),
+                    rollback_task: task.rollback_task.clone(),
+                    is_idempotent: task.is_idempotent,
+                    is_rollback: task.is_rollback,
                 }
             })
             .collect();
@@ -385,6 +432,15 @@ pub enum DagValidationError {
     EmptyDag,
     /// The DAG has circular dependencies.
     CyclicDependency,
+    /// A non-idempotent task does not have a rollback task specified.
+    ///
+    /// Non-idempotent tasks must have rollback tasks to enable safe re-runs
+    /// during DAG recovery. Either mark the task as `idempotent = true` or
+    /// specify a rollback task with `rollback = rollback_task_name`.
+    TaskRequiresRollback {
+        /// The name of the task that requires a rollback.
+        task_name: String,
+    },
 }
 
 impl std::fmt::Display for DagValidationError {
@@ -392,6 +448,13 @@ impl std::fmt::Display for DagValidationError {
         match self {
             DagValidationError::EmptyDag => write!(f, "DAG has no tasks"),
             DagValidationError::CyclicDependency => write!(f, "DAG has circular dependencies"),
+            DagValidationError::TaskRequiresRollback { task_name } => {
+                write!(
+                    f,
+                    "non-idempotent task '{}' requires a rollback task (add `idempotent = true` or specify `rollback = my_rollback_task`)",
+                    task_name
+                )
+            }
         }
     }
 }
@@ -530,9 +593,197 @@ mod tests {
         assert_eq!(dag.validate(), Err(DagValidationError::CyclicDependency));
     }
 
-    // Note: Tests for task-level idempotency validation will be added in DES003-16.
-    // The previous DAG-level idempotency tests were removed as part of the refactor
-    // to move idempotency to the task level.
+    // ========================================================================
+    // Task-Level Idempotency Validation Tests (DES003-16)
+    // ========================================================================
+
+    #[test]
+    fn test_dag_validate_non_idempotent_without_rollback_fails() {
+        let mut dag = Dag::new("no_rollback");
+
+        // Non-idempotent task without rollback should fail validation
+        let task = Task::new(
+            "create_resource",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        dag.add_task(task);
+
+        let result = dag.validate();
+        assert!(matches!(
+            result,
+            Err(DagValidationError::TaskRequiresRollback { task_name }) if task_name == "create_resource"
+        ));
+    }
+
+    #[test]
+    fn test_dag_validate_idempotent_task_without_rollback_ok() {
+        let mut dag = Dag::new("idempotent");
+
+        // Idempotent task doesn't need rollback
+        let task = Task::new(
+            "fetch_data",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_idempotent(true);
+        dag.add_task(task);
+
+        assert!(dag.validate().is_ok());
+    }
+
+    #[test]
+    fn test_dag_validate_non_idempotent_with_rollback_ok() {
+        let mut dag = Dag::new("with_rollback");
+
+        // Non-idempotent forward task with rollback_task specified
+        let forward = Task::new(
+            "create_db",
+            json!({}),
+            RetryConfig::default(),
+            Some("delete_db"), // Points to the rollback task
+            dummy_executor,
+        );
+        // Rollback task (idempotent, no rollback needed for itself)
+        let rollback = Task::new(
+            "delete_db",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_idempotent(true);
+        dag.add_task(forward);
+        dag.add_task(rollback);
+
+        assert!(dag.validate().is_ok());
+    }
+
+    #[test]
+    fn test_dag_validate_rollback_task_is_idempotent() {
+        let mut dag = Dag::new("rollback_idempotent");
+
+        // Forward task with rollback
+        let forward = Task::new(
+            "create_db",
+            json!({}),
+            RetryConfig::default(),
+            Some("delete_db"),
+            dummy_executor,
+        );
+        // Rollback tasks should typically be idempotent (delete is usually idempotent)
+        let rollback = Task::new(
+            "delete_db",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_idempotent(true);
+        dag.add_task(forward);
+        dag.add_task(rollback);
+
+        assert!(dag.validate().is_ok());
+    }
+
+    #[test]
+    fn test_dag_validate_mixed_idempotency() {
+        let mut dag = Dag::new("mixed");
+
+        // Idempotent task (no rollback needed)
+        let read_task = Task::new(
+            "read_config",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_idempotent(true);
+
+        // Non-idempotent task with rollback
+        let write_task = Task::new(
+            "write_data",
+            json!({}),
+            RetryConfig::default(),
+            Some("delete_data"), // Points to the rollback task
+            dummy_executor,
+        );
+        let rollback_write = Task::new(
+            "delete_data",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_idempotent(true);
+
+        dag.add_task(read_task);
+        dag.add_task(write_task);
+        dag.add_task(rollback_write);
+
+        assert!(dag.validate().is_ok());
+    }
+
+    #[test]
+    fn test_dag_validate_missing_rollback_reports_first_task() {
+        let mut dag = Dag::new("missing_multiple");
+
+        // Multiple non-idempotent tasks without rollbacks
+        // Validation should report an error for at least one of them
+        let task1 = Task::new(
+            "task_a",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        let task2 = Task::new(
+            "task_b",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+        dag.add_task(task1);
+        dag.add_task(task2);
+
+        let result = dag.validate();
+        assert!(matches!(
+            result,
+            Err(DagValidationError::TaskRequiresRollback { .. })
+        ));
+    }
+
+    #[test]
+    fn test_task_with_idempotent_builder() {
+        let task = Task::new(
+            "my_task",
+            json!({"key": "value"}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_idempotent(true);
+
+        assert!(task.is_idempotent);
+    }
+
+    #[test]
+    fn test_task_default_not_idempotent() {
+        let task = Task::new(
+            "my_task",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        );
+
+        assert!(!task.is_idempotent);
+    }
 
     // ========================================================================
     // Task Graph Snapshot Tests
@@ -558,7 +809,8 @@ mod tests {
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
         dag.add_task(task);
 
         let graph = dag.task_graph();
@@ -567,7 +819,8 @@ mod tests {
         let task_node = graph.get_task("task_a").unwrap();
         assert_eq!(task_node.name, "task_a");
         assert!(task_node.depends_on.is_empty());
-        assert!(task_node.rollback_for.is_none());
+        assert!(task_node.rollback_task.is_none());
+        assert!(task_node.is_idempotent);
     }
 
     #[test]
@@ -580,21 +833,24 @@ mod tests {
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
         let task_b = Task::new(
             "task_b",
             json!({}),
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
         let task_c = Task::new(
             "task_c",
             json!({}),
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
 
         let id_a = dag.add_task(task_a);
         let id_b = dag.add_task(task_b);
@@ -626,31 +882,40 @@ mod tests {
     fn test_task_graph_with_rollback() {
         let mut dag = Dag::new("rollback").with_version("2.0");
 
-        let task_a = Task::new(
+        // Forward task points to its rollback task
+        let forward_task = Task::new(
             "create_db",
+            json!({}),
+            RetryConfig::default(),
+            Some("delete_db"), // Points to rollback task
+            dummy_executor,
+        );
+        // Rollback task is idempotent (no rollback needed for itself)
+        let rollback_task = Task::new(
+            "delete_db",
             json!({}),
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
-        let rollback_a = Task::new(
-            "delete_db",
-            json!({}),
-            RetryConfig::default(),
-            Some("create_db"),
-            dummy_executor,
-        );
+        )
+        .with_idempotent(true);
 
-        dag.add_task(task_a);
-        dag.add_task(rollback_a);
+        dag.add_task(forward_task);
+        dag.add_task(rollback_task);
 
         let graph = dag.task_graph();
 
+        // forward_tasks() now returns tasks that have rollback_task set
         assert_eq!(graph.forward_tasks().len(), 1);
-        assert_eq!(graph.rollback_tasks().len(), 1);
+        assert_eq!(graph.idempotent_tasks().len(), 1);
+
+        let forward_node = graph.get_task("create_db").unwrap();
+        assert_eq!(forward_node.rollback_task, Some("delete_db".to_string()));
+        assert!(!forward_node.is_idempotent);
 
         let rollback_node = graph.get_task("delete_db").unwrap();
-        assert_eq!(rollback_node.rollback_for, Some("create_db".to_string()));
+        assert!(rollback_node.is_idempotent);
+        assert!(rollback_node.rollback_task.is_none());
     }
 
     #[test]
@@ -664,21 +929,24 @@ mod tests {
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
         let task_a = Task::new(
             "a_task",
             json!({}),
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
         let task_m = Task::new(
             "m_task",
             json!({}),
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
 
         dag.add_task(task_z);
         dag.add_task(task_a);
@@ -701,14 +969,16 @@ mod tests {
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
         let task_b = Task::new(
             "configure",
             json!({}),
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
 
         let id_a = dag.add_task(task_a);
         let id_b = dag.add_task(task_b);
@@ -737,12 +1007,16 @@ mod tests {
                 TaskNode {
                     name: "forward".to_string(),
                     depends_on: vec![],
-                    rollback_for: None,
+                    rollback_task: Some("rollback".to_string()),
+                    is_idempotent: false,
+                    is_rollback: false,
                 },
                 TaskNode {
                     name: "rollback".to_string(),
                     depends_on: vec![],
-                    rollback_for: Some("forward".to_string()),
+                    rollback_task: None,
+                    is_idempotent: true,
+                    is_rollback: true,
                 },
             ],
         };
@@ -751,7 +1025,9 @@ mod tests {
         assert_eq!(graph.task_count(), 2);
         assert!(graph.get_task("forward").is_some());
         assert!(graph.get_task("nonexistent").is_none());
+        // forward_tasks() returns tasks that have rollback_task set
         assert_eq!(graph.forward_tasks().len(), 1);
-        assert_eq!(graph.rollback_tasks().len(), 1);
+        // idempotent_tasks() returns tasks that are idempotent
+        assert_eq!(graph.idempotent_tasks().len(), 1);
     }
 }

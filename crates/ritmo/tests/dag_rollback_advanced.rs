@@ -2,7 +2,7 @@
 //!
 //! Tests for rollback chain ordering and partial rollback scenarios.
 
-use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
+use pergamini_orchestrator::{dag, rollback_task, task, EventSender, TaskResult};
 use serde_json::json;
 
 // =============================================================================
@@ -27,34 +27,36 @@ mod rollback_chain {
         pub value: String,
     }
 
-    #[task(dag = RollbackChainDag)]
-    pub async fn step_a(_ctx: &RollbackChainDag, _events: EventSender) -> TaskResult {
-        Ok(json!({"step": "a"}))
-    }
-
-    #[task(dag = RollbackChainDag, depends_on = [step_a])]
-    pub async fn step_b(_ctx: &RollbackChainDag, _events: EventSender) -> TaskResult {
-        Ok(json!({"step": "b"}))
-    }
-
-    #[task(dag = RollbackChainDag, depends_on = [step_b])]
-    pub async fn step_c(_ctx: &RollbackChainDag, _events: EventSender) -> TaskResult {
-        Ok(json!({"step": "c"}))
-    }
-
-    #[task(dag = RollbackChainDag, rollback_for = step_a)]
+    // Define rollback tasks first (before forward tasks reference them)
+    #[rollback_task(dag = RollbackChainDag)]
     pub async fn rollback_a(_ctx: &RollbackChainDag, _events: EventSender) -> TaskResult {
         Ok(json!({"rollback": "a"}))
     }
 
-    #[task(dag = RollbackChainDag, rollback_for = step_b)]
+    #[rollback_task(dag = RollbackChainDag)]
     pub async fn rollback_b(_ctx: &RollbackChainDag, _events: EventSender) -> TaskResult {
         Ok(json!({"rollback": "b"}))
     }
 
-    #[task(dag = RollbackChainDag, rollback_for = step_c)]
+    #[rollback_task(dag = RollbackChainDag)]
     pub async fn rollback_c(_ctx: &RollbackChainDag, _events: EventSender) -> TaskResult {
         Ok(json!({"rollback": "c"}))
+    }
+
+    // Forward tasks with their rollback associations
+    #[task(dag = RollbackChainDag, rollback = rollback_a)]
+    pub async fn step_a(_ctx: &RollbackChainDag, _events: EventSender) -> TaskResult {
+        Ok(json!({"step": "a"}))
+    }
+
+    #[task(dag = RollbackChainDag, depends_on = [step_a], rollback = rollback_b)]
+    pub async fn step_b(_ctx: &RollbackChainDag, _events: EventSender) -> TaskResult {
+        Ok(json!({"step": "b"}))
+    }
+
+    #[task(dag = RollbackChainDag, depends_on = [step_b], rollback = rollback_c)]
+    pub async fn step_c(_ctx: &RollbackChainDag, _events: EventSender) -> TaskResult {
+        Ok(json!({"step": "c"}))
     }
 
     #[test]
@@ -80,31 +82,50 @@ mod rollback_chain {
 
         // Each forward task should have a corresponding rollback
         for (forward, rollback) in forward_names.iter().zip(rollback_names.iter()) {
-            let rb_task = dag.tasks.values().find(|t| t.name == *rollback).unwrap();
+            let fwd_task = dag.tasks.values().find(|t| t.name == *forward).unwrap();
             assert_eq!(
-                rb_task.rollback_for.as_deref(),
-                Some(*forward),
-                "{} should be rollback for {}",
-                rollback,
-                forward
+                fwd_task.rollback_task.as_deref(),
+                Some(*rollback),
+                "{} should have rollback_task = {}",
+                forward,
+                rollback
             );
         }
     }
 
     #[test]
-    fn test_rollback_tasks_can_be_collected() {
+    fn test_rollback_tasks_are_marked() {
         let dag = RollbackChainDag {
             value: "test".into(),
         }
         .into_dag();
 
-        let rollback_tasks: Vec<_> = dag
-            .tasks
-            .values()
-            .filter(|t| t.rollback_for.is_some())
-            .collect();
+        let rollback_tasks: Vec<_> = dag.tasks.values().filter(|t| t.is_rollback).collect();
 
         assert_eq!(rollback_tasks.len(), 3);
+        for rt in &rollback_tasks {
+            assert!(rt.is_idempotent, "Rollback tasks should be idempotent");
+            assert!(
+                rt.rollback_task.is_none(),
+                "Rollback tasks should not have their own rollback"
+            );
+        }
+    }
+
+    #[test]
+    fn test_forward_tasks_can_be_collected() {
+        let dag = RollbackChainDag {
+            value: "test".into(),
+        }
+        .into_dag();
+
+        let forward_tasks: Vec<_> = dag
+            .tasks
+            .values()
+            .filter(|t| !t.is_rollback && t.rollback_task.is_some())
+            .collect();
+
+        assert_eq!(forward_tasks.len(), 3);
     }
 
     #[test]
@@ -114,11 +135,13 @@ mod rollback_chain {
         }
         .into_dag();
 
-        // Build a mapping from forward task name to rollback task
+        // Build a mapping from forward task name to rollback task name
         let mut forward_to_rollback = std::collections::HashMap::new();
         for task in dag.tasks.values() {
-            if let Some(ref forward_name) = task.rollback_for {
-                forward_to_rollback.insert(forward_name.as_str(), task.name.as_str());
+            if !task.is_rollback {
+                if let Some(ref rollback_name) = task.rollback_task {
+                    forward_to_rollback.insert(task.name.as_str(), rollback_name.as_str());
+                }
             }
         }
 
@@ -147,32 +170,33 @@ mod partial_rollback {
         pub value: String,
     }
 
-    #[task(dag = PartialRollbackDag)]
-    pub async fn task_a(_ctx: &PartialRollbackDag, _events: EventSender) -> TaskResult {
-        Ok(json!({"task": "a"}))
-    }
-
-    #[task(dag = PartialRollbackDag, depends_on = [task_a])]
-    pub async fn task_b(_ctx: &PartialRollbackDag, _events: EventSender) -> TaskResult {
-        Ok(json!({"task": "b"}))
-    }
-
-    #[task(dag = PartialRollbackDag, depends_on = [task_b])]
-    pub async fn task_c(_ctx: &PartialRollbackDag, _events: EventSender) -> TaskResult {
-        Ok(json!({"task": "c"}))
-    }
-
-    #[task(dag = PartialRollbackDag, rollback_for = task_a)]
+    // Define rollback tasks first
+    #[rollback_task(dag = PartialRollbackDag)]
     pub async fn undo_a(_ctx: &PartialRollbackDag, _events: EventSender) -> TaskResult {
         Ok(json!({"undo": "a"}))
     }
 
-    #[task(dag = PartialRollbackDag, rollback_for = task_b)]
+    #[rollback_task(dag = PartialRollbackDag)]
     pub async fn undo_b(_ctx: &PartialRollbackDag, _events: EventSender) -> TaskResult {
         Ok(json!({"undo": "b"}))
     }
 
-    // Note: task_c has no rollback (simulating a task that doesn't need cleanup)
+    // Forward tasks
+    #[task(dag = PartialRollbackDag, rollback = undo_a)]
+    pub async fn task_a(_ctx: &PartialRollbackDag, _events: EventSender) -> TaskResult {
+        Ok(json!({"task": "a"}))
+    }
+
+    #[task(dag = PartialRollbackDag, depends_on = [task_a], rollback = undo_b)]
+    pub async fn task_b(_ctx: &PartialRollbackDag, _events: EventSender) -> TaskResult {
+        Ok(json!({"task": "b"}))
+    }
+
+    // task_c is idempotent (no rollback needed)
+    #[task(dag = PartialRollbackDag, depends_on = [task_b], idempotent = true)]
+    pub async fn task_c(_ctx: &PartialRollbackDag, _events: EventSender) -> TaskResult {
+        Ok(json!({"task": "c"}))
+    }
 
     #[test]
     fn test_partial_rollback_structure() {
@@ -195,20 +219,24 @@ mod partial_rollback {
         // Simulate: task_a and task_b completed, task_c failed
         let completed_task_names: HashSet<&str> = ["task_a", "task_b"].into_iter().collect();
 
-        // Find rollback tasks for completed tasks
-        let rollback_tasks: Vec<_> = dag
+        // Find forward tasks that completed and have rollbacks
+        let tasks_needing_rollback: Vec<_> = dag
             .tasks
             .values()
             .filter(|t| {
-                t.rollback_for
-                    .as_ref()
-                    .map(|name| completed_task_names.contains(name.as_str()))
-                    .unwrap_or(false)
+                !t.is_rollback
+                    && completed_task_names.contains(t.name.as_str())
+                    && t.rollback_task.is_some()
             })
             .collect();
 
-        assert_eq!(rollback_tasks.len(), 2);
-        let rollback_names: Vec<&str> = rollback_tasks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(tasks_needing_rollback.len(), 2);
+
+        // Get the rollback task names
+        let rollback_names: Vec<&str> = tasks_needing_rollback
+            .iter()
+            .filter_map(|t| t.rollback_task.as_deref())
+            .collect();
         assert!(rollback_names.contains(&"undo_a"));
         assert!(rollback_names.contains(&"undo_b"));
     }
@@ -220,13 +248,14 @@ mod partial_rollback {
         }
         .into_dag();
 
-        // task_c has no rollback
-        let task_c_rollback = dag
-            .tasks
-            .values()
-            .find(|t| t.rollback_for.as_deref() == Some("task_c"));
+        // task_c has no rollback (it's idempotent)
+        let task_c = dag.tasks.values().find(|t| t.name == "task_c").unwrap();
 
-        assert!(task_c_rollback.is_none(), "task_c should have no rollback");
+        assert!(
+            task_c.rollback_task.is_none(),
+            "task_c should have no rollback"
+        );
+        assert!(task_c.is_idempotent, "task_c should be idempotent");
     }
 
     #[test]

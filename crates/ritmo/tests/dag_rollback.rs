@@ -2,7 +2,7 @@
 //!
 //! Validates that rollback tasks are correctly linked to their forward tasks.
 
-use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
+use pergamini_orchestrator::{dag, rollback_task, task, EventSender, TaskResult};
 use serde_json::json;
 
 #[dag(name = "rollback_dag", version = "1.0", auto_register = false)]
@@ -10,21 +10,21 @@ pub struct RollbackDag {
     pub value: String,
 }
 
+// Rollback task - must be defined before forward task references it
+#[rollback_task(dag = RollbackDag)]
+pub async fn delete_database(_ctx: &RollbackDag, _events: EventSender) -> TaskResult {
+    Ok(json!({"database": "deleted"}))
+}
+
 // Forward tasks
-#[task(dag = RollbackDag)]
+#[task(dag = RollbackDag, rollback = delete_database)]
 pub async fn create_database(_ctx: &RollbackDag, _events: EventSender) -> TaskResult {
     Ok(json!({"database": "created"}))
 }
 
-#[task(dag = RollbackDag, depends_on = [create_database])]
+#[task(dag = RollbackDag, depends_on = [create_database], idempotent = true)]
 pub async fn run_migrations(_ctx: &RollbackDag, _events: EventSender) -> TaskResult {
     Ok(json!({"migrations": "done"}))
-}
-
-// Rollback tasks
-#[task(dag = RollbackDag, rollback_for = create_database)]
-pub async fn delete_database(_ctx: &RollbackDag, _events: EventSender) -> TaskResult {
-    Ok(json!({"database": "deleted"}))
 }
 
 // Note: run_migrations has no rollback - it's idempotent
@@ -41,27 +41,7 @@ fn test_rollback_dag_structure() {
 }
 
 #[test]
-fn test_rollback_task_is_linked() {
-    let dag = RollbackDag {
-        value: "test".into(),
-    }
-    .into_dag();
-
-    let delete_db = dag
-        .tasks
-        .values()
-        .find(|t| t.name == "delete_database")
-        .unwrap();
-
-    assert_eq!(
-        delete_db.rollback_for,
-        Some("create_database".to_string()),
-        "delete_database should be rollback_for create_database"
-    );
-}
-
-#[test]
-fn test_forward_task_has_no_rollback_for() {
+fn test_forward_task_has_rollback() {
     let dag = RollbackDag {
         value: "test".into(),
     }
@@ -73,9 +53,37 @@ fn test_forward_task_has_no_rollback_for() {
         .find(|t| t.name == "create_database")
         .unwrap();
 
+    assert_eq!(
+        create_db.rollback_task,
+        Some("delete_database".to_string()),
+        "create_database should have rollback_task = delete_database"
+    );
+}
+
+#[test]
+fn test_rollback_task_is_marked() {
+    let dag = RollbackDag {
+        value: "test".into(),
+    }
+    .into_dag();
+
+    let delete_db = dag
+        .tasks
+        .values()
+        .find(|t| t.name == "delete_database")
+        .unwrap();
+
     assert!(
-        create_db.rollback_for.is_none(),
-        "Forward task should not have rollback_for set"
+        delete_db.is_rollback,
+        "delete_database should be marked as a rollback task"
+    );
+    assert!(
+        delete_db.is_idempotent,
+        "Rollback tasks should be implicitly idempotent"
+    );
+    assert!(
+        delete_db.rollback_task.is_none(),
+        "Rollback tasks should not have their own rollback"
     );
 }
 
@@ -112,19 +120,12 @@ fn test_idempotent_task_has_no_rollback() {
         .unwrap();
 
     assert!(
-        run_migrations.rollback_for.is_none(),
-        "run_migrations should not have rollback_for"
+        run_migrations.rollback_task.is_none(),
+        "run_migrations should not have rollback_task"
     );
-
-    // Also verify there's no task with rollback_for = "run_migrations"
-    let rollback_for_migrations = dag
-        .tasks
-        .values()
-        .find(|t| t.rollback_for.as_deref() == Some("run_migrations"));
-
     assert!(
-        rollback_for_migrations.is_none(),
-        "No task should be rollback_for run_migrations"
+        run_migrations.is_idempotent,
+        "run_migrations should be idempotent"
     );
 }
 
@@ -135,6 +136,12 @@ fn test_dag_has_rollback_tasks() {
     }
     .into_dag();
 
-    let has_rollback = dag.tasks.values().any(|t| t.rollback_for.is_some());
+    let has_rollback = dag.tasks.values().any(|t| t.is_rollback);
     assert!(has_rollback, "DAG should have at least one rollback task");
+
+    let has_forward_with_rollback = dag.tasks.values().any(|t| t.rollback_task.is_some());
+    assert!(
+        has_forward_with_rollback,
+        "DAG should have at least one forward task with rollback"
+    );
 }

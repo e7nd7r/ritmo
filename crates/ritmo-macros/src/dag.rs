@@ -325,10 +325,12 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                         reg.task_name,
                         payload,
                         (reg.retry_config)(),
-                        reg.rollback_for,
+                        reg.rollback_task,
                         move |events| factory(task_ctx.clone(), events),
                     )
-                    .with_output_schema(output_schema);
+                    .with_output_schema(output_schema)
+                    .with_idempotent(reg.is_idempotent)
+                    .with_rollback(reg.is_rollback);
 
                     let id = dag.add_task(task);
                     task_ids.insert(reg.task_name, id);

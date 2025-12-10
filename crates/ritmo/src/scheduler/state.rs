@@ -228,8 +228,9 @@ impl std::str::FromStr for DagStatus {
 ///     task_id: TaskId(1),
 ///     task_name: "create_database".to_string(),
 ///     status: TaskStatus::Pending,
+///     rollback_task: Some("delete_database".to_string()),
+///     is_idempotent: false,
 ///     is_rollback: false,
-///     rollback_for: None,
 ///     payload: serde_json::json!({}),
 ///     result: None,
 ///     error: None,
@@ -257,11 +258,20 @@ pub struct TaskState {
     /// Current task status.
     pub status: TaskStatus,
 
-    /// Whether this is a rollback task.
-    pub is_rollback: bool,
+    /// The name of the rollback task for this forward task (if any).
+    ///
+    /// For non-idempotent tasks, this points to the task that will undo
+    /// the effects of this task during DAG rollback.
+    pub rollback_task: Option<String>,
 
-    /// Name of the forward task this rolls back (if rollback task).
-    pub rollback_for: Option<String>,
+    /// Whether this task is idempotent (can be safely re-run).
+    pub is_idempotent: bool,
+
+    /// Whether this task is a rollback task.
+    ///
+    /// Rollback tasks are only executed during the rollback phase,
+    /// not during forward execution.
+    pub is_rollback: bool,
 
     /// Task-specific payload (merged with DAG payload).
     pub payload: serde_json::Value,
@@ -724,8 +734,9 @@ mod tests {
             task_id: TaskId(42),
             task_name: "test_task".to_string(),
             status: TaskStatus::Pending,
+            rollback_task: None,
+            is_idempotent: true,
             is_rollback: false,
-            rollback_for: None,
             payload: serde_json::json!({}),
             result: None,
             error: None,
@@ -799,13 +810,16 @@ mod tests {
     }
 
     #[test]
-    fn test_task_state_with_rollback() {
+    fn test_task_state_with_rollback_task() {
         let mut task = create_test_task_state();
-        task.is_rollback = true;
-        task.rollback_for = Some("create_database".to_string());
+        task.rollback_task = Some("rollback_create_database".to_string());
+        task.is_idempotent = false;
 
-        assert!(task.is_rollback);
-        assert_eq!(task.rollback_for, Some("create_database".to_string()));
+        assert!(!task.is_idempotent);
+        assert_eq!(
+            task.rollback_task,
+            Some("rollback_create_database".to_string())
+        );
     }
 
     #[test]

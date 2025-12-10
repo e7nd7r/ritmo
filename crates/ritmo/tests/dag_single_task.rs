@@ -11,7 +11,7 @@ pub struct SingleTaskDag {
     pub value: String,
 }
 
-#[task(dag = SingleTaskDag)]
+#[task(dag = SingleTaskDag, idempotent = true)]
 pub async fn only_task(_ctx: &SingleTaskDag, _events: EventSender) -> TaskResult {
     Ok(json!({"result": "done"}))
 }

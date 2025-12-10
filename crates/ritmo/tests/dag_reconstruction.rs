@@ -23,7 +23,7 @@ pub struct TaskModel {
     pub name: String,
     pub payload: serde_json::Value,
     pub depends_on: Vec<u64>,
-    pub rollback_for: Option<String>,
+    pub rollback_task: Option<String>,
     pub retry_config: RetryConfigModel,
 }
 
@@ -70,7 +70,7 @@ impl DagModel {
                         name: task.name.clone(),
                         payload: task.payload.clone(),
                         depends_on: task.depends_on.iter().map(|d| d.0).collect(),
-                        rollback_for: task.rollback_for.clone(),
+                        rollback_task: task.rollback_task.clone(),
                         retry_config: RetryConfigModel::from(&task.retry_config),
                     },
                 )
@@ -175,23 +175,23 @@ mod dag_to_model {
         pub tenant_id: String,
     }
 
-    #[task(dag = SerializationDag)]
+    #[task(dag = SerializationDag, idempotent = true)]
     #[payload(tenant_id = ctx.tenant_id)]
     pub async fn task_a(_ctx: &SerializationDag, _events: EventSender) -> TaskResult {
         Ok(json!({"result": "a"}))
     }
 
-    #[task(dag = SerializationDag, depends_on = [task_a])]
+    #[task(dag = SerializationDag, depends_on = [task_a], idempotent = true)]
     pub async fn task_b(_ctx: &SerializationDag, _events: EventSender) -> TaskResult {
         Ok(json!({"result": "b"}))
     }
 
-    #[task(dag = SerializationDag, depends_on = [task_a])]
+    #[task(dag = SerializationDag, depends_on = [task_a], idempotent = true)]
     pub async fn task_c(_ctx: &SerializationDag, _events: EventSender) -> TaskResult {
         Ok(json!({"result": "c"}))
     }
 
-    #[task(dag = SerializationDag, depends_on = [task_b, task_c])]
+    #[task(dag = SerializationDag, depends_on = [task_b, task_c], idempotent = true)]
     pub async fn task_d(_ctx: &SerializationDag, _events: EventSender) -> TaskResult {
         Ok(json!({"result": "d"}))
     }
@@ -295,7 +295,7 @@ mod model_to_dag {
                     "name": "task_a",
                     "payload": {"key": "value"},
                     "depends_on": [],
-                    "rollback_for": null,
+                    "rollback_task": null,
                     "retry_config": {
                         "max_attempts": 3,
                         "initial_delay_ms": 1000,
@@ -308,7 +308,7 @@ mod model_to_dag {
                     "name": "task_b",
                     "payload": {},
                     "depends_on": [1],
-                    "rollback_for": null,
+                    "rollback_task": null,
                     "retry_config": {
                         "max_attempts": 3,
                         "initial_delay_ms": 1000,
@@ -339,7 +339,7 @@ mod model_to_dag {
                     "name": "first",
                     "payload": {},
                     "depends_on": [],
-                    "rollback_for": null,
+                    "rollback_task": null,
                     "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}
                 },
                 "2": {
@@ -347,7 +347,7 @@ mod model_to_dag {
                     "name": "second",
                     "payload": {},
                     "depends_on": [1],
-                    "rollback_for": null,
+                    "rollback_task": null,
                     "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}
                 },
                 "3": {
@@ -355,7 +355,7 @@ mod model_to_dag {
                     "name": "third",
                     "payload": {},
                     "depends_on": [2],
-                    "rollback_for": null,
+                    "rollback_task": null,
                     "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}
                 }
             }
@@ -378,10 +378,10 @@ mod model_to_dag {
             "version": "1.0",
             "max_attempts": 1,
             "tasks": {
-                "1": {"id": 1, "name": "a", "payload": {}, "depends_on": [], "rollback_for": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}},
-                "2": {"id": 2, "name": "b", "payload": {}, "depends_on": [1], "rollback_for": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}},
-                "3": {"id": 3, "name": "c", "payload": {}, "depends_on": [1], "rollback_for": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}},
-                "4": {"id": 4, "name": "d", "payload": {}, "depends_on": [2, 3], "rollback_for": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}}
+                "1": {"id": 1, "name": "a", "payload": {}, "depends_on": [], "rollback_task": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}},
+                "2": {"id": 2, "name": "b", "payload": {}, "depends_on": [1], "rollback_task": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}},
+                "3": {"id": 3, "name": "c", "payload": {}, "depends_on": [1], "rollback_task": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}},
+                "4": {"id": 4, "name": "d", "payload": {}, "depends_on": [2, 3], "rollback_task": null, "retry_config": {"max_attempts": 1, "initial_delay_ms": 0, "max_delay_ms": 0, "backoff_multiplier": 1.0}}
             }
         }"#;
 
@@ -409,12 +409,12 @@ mod model_to_dag {
             pub value: String,
         }
 
-        #[task(dag = RoundtripDag)]
+        #[task(dag = RoundtripDag, idempotent = true)]
         pub async fn root(_ctx: &RoundtripDag, _events: EventSender) -> TaskResult {
             Ok(json!({}))
         }
 
-        #[task(dag = RoundtripDag, depends_on = [root])]
+        #[task(dag = RoundtripDag, depends_on = [root], idempotent = true)]
         pub async fn child(_ctx: &RoundtripDag, _events: EventSender) -> TaskResult {
             Ok(json!({}))
         }
@@ -467,7 +467,7 @@ mod state_recovery {
                         .iter()
                         .all(|d| self.completed_task_ids.contains(d))
                 })
-                .filter(|t| t.rollback_for.is_none()) // Exclude rollback tasks
+                .filter(|t| t.rollback_task.is_none()) // Exclude rollback tasks
                 .map(|t| t.id)
                 .collect()
         }
@@ -479,7 +479,7 @@ mod state_recovery {
                 .tasks
                 .values()
                 .filter(|t| {
-                    t.rollback_for
+                    t.rollback_task
                         .as_ref()
                         .map(|forward_name| {
                             // Check if the forward task was completed
@@ -500,17 +500,17 @@ mod state_recovery {
         pub value: String,
     }
 
-    #[task(dag = RecoveryDag)]
+    #[task(dag = RecoveryDag, idempotent = true)]
     pub async fn step_1(_ctx: &RecoveryDag, _events: EventSender) -> TaskResult {
         Ok(json!({}))
     }
 
-    #[task(dag = RecoveryDag, depends_on = [step_1])]
+    #[task(dag = RecoveryDag, depends_on = [step_1], idempotent = true)]
     pub async fn step_2(_ctx: &RecoveryDag, _events: EventSender) -> TaskResult {
         Ok(json!({}))
     }
 
-    #[task(dag = RecoveryDag, depends_on = [step_2])]
+    #[task(dag = RecoveryDag, depends_on = [step_2], idempotent = true)]
     pub async fn step_3(_ctx: &RecoveryDag, _events: EventSender) -> TaskResult {
         Ok(json!({}))
     }
@@ -719,7 +719,7 @@ mod version_compatibility {
             pub value: String,
         }
 
-        #[task(dag = VersionedDag)]
+        #[task(dag = VersionedDag, idempotent = true)]
         pub async fn task(_ctx: &VersionedDag, _events: EventSender) -> TaskResult {
             Ok(json!({}))
         }
@@ -751,7 +751,7 @@ mod version_compatibility {
             pub value: String,
         }
 
-        #[task(dag = VersionTestDag)]
+        #[task(dag = VersionTestDag, idempotent = true)]
         pub async fn task(_ctx: &VersionTestDag, _events: EventSender) -> TaskResult {
             Ok(json!({}))
         }

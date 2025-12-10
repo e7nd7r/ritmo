@@ -78,27 +78,31 @@ mod cycle_detection {
     fn test_no_cycle_valid() {
         let mut dag = Dag::new("acyclic").with_version("1.0");
 
+        // Mark tasks as idempotent so they don't require rollbacks
         let task1 = Task::new(
             "task_a",
             json!({}),
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
         let task2 = Task::new(
             "task_b",
             json!({}),
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
         let task3 = Task::new(
             "task_c",
             json!({}),
             RetryConfig::default(),
             None,
             dummy_executor,
-        );
+        )
+        .with_idempotent(true);
 
         let id1 = dag.add_task(task1);
         let id2 = dag.add_task(task2);
@@ -139,12 +143,12 @@ mod unknown_dependency {
             pub value: String,
         }
 
-        #[task(dag = ValidDepsDag)]
+        #[task(dag = ValidDepsDag, idempotent = true)]
         pub async fn first_task(_ctx: &ValidDepsDag, _events: EventSender) -> TaskResult {
             Ok(json!({}))
         }
 
-        #[task(dag = ValidDepsDag, depends_on = [first_task])]
+        #[task(dag = ValidDepsDag, depends_on = [first_task], idempotent = true)]
         pub async fn second_task(_ctx: &ValidDepsDag, _events: EventSender) -> TaskResult {
             Ok(json!({}))
         }
@@ -182,20 +186,24 @@ mod rollback_tasks {
             .with_version("1.0")
             .with_max_attempts(3);
 
+        // Forward task with rollback_task pointing to rollback_a
         let forward = Task::new(
             "task_a",
             json!({}),
             RetryConfig::default(),
-            None,
+            Some("rollback_a"),
             dummy_executor,
         );
+        // Rollback task marked as is_rollback
         let rollback = Task::new(
             "rollback_a",
             json!({}),
             RetryConfig::default(),
-            Some("task_a"), // This is a rollback task
+            None,
             dummy_executor,
-        );
+        )
+        .with_rollback(true)
+        .with_idempotent(true);
         dag.add_task(forward);
         dag.add_task(rollback);
 
@@ -209,8 +217,29 @@ mod rollback_tasks {
             .with_version("1.0")
             .with_max_attempts(3);
 
+        // Mark task as idempotent (no rollback needed)
         let task = Task::new(
             "task_a",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_idempotent(true);
+        dag.add_task(task);
+
+        // DAG validates OK because task is idempotent
+        let result = dag.validate();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_non_idempotent_task_requires_rollback() {
+        let mut dag = Dag::new("needs_rollback").with_version("1.0");
+
+        // Non-idempotent task without rollback should fail validation
+        let task = Task::new(
+            "create_resource",
             json!({}),
             RetryConfig::default(),
             None,
@@ -218,9 +247,11 @@ mod rollback_tasks {
         );
         dag.add_task(task);
 
-        // DAG validates OK - task-level idempotency validation
-        // will be added in DES003-16
         let result = dag.validate();
-        assert!(result.is_ok());
+        assert!(result.is_err());
+        assert!(matches!(
+            result,
+            Err(pergamini_orchestrator::DagValidationError::TaskRequiresRollback { .. })
+        ));
     }
 }

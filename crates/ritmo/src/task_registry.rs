@@ -52,8 +52,11 @@ pub struct TaskRegistration {
     /// Names of tasks this task depends on.
     pub depends_on: &'static [&'static str],
 
-    /// If this is a rollback task, the name of the forward task it rolls back.
-    pub rollback_for: Option<&'static str>,
+    /// The rollback task for this forward task (required for non-idempotent tasks).
+    ///
+    /// When a DAG needs to roll back, this task will be executed to undo
+    /// the effects of the forward task. For idempotent tasks, this can be `None`.
+    pub rollback_task: Option<&'static str>,
 
     /// Version in which this task was deprecated (e.g., "1.5").
     ///
@@ -61,6 +64,28 @@ pub struct TaskRegistration {
     /// in the next major version. The deprecation version helps track when
     /// a task was marked for removal.
     pub deprecated_in: Option<&'static str>,
+
+    /// Whether this task is idempotent (can be safely re-run).
+    ///
+    /// Idempotent tasks can be re-executed without side effects if they've
+    /// already completed. Non-idempotent tasks require a rollback task
+    /// to enable safe re-runs during DAG recovery.
+    ///
+    /// Default is `false` - tasks are assumed non-idempotent unless explicitly
+    /// marked with `idempotent = true`.
+    pub is_idempotent: bool,
+
+    /// Whether this task is a rollback task.
+    ///
+    /// Rollback tasks:
+    /// - Are only executed during the rollback phase (not during forward execution)
+    /// - Are implicitly idempotent (safe to re-run)
+    /// - Cannot have dependencies or their own rollback tasks
+    /// - Are created using the `#[rollback_task]` macro
+    ///
+    /// Default is `false` - tasks are assumed to be forward tasks unless created
+    /// with the `#[rollback_task]` macro.
+    pub is_rollback: bool,
 
     /// Factory function that creates the retry configuration for this task.
     ///
@@ -126,9 +151,13 @@ pub fn get_registration_by_name<T: 'static>(task_name: &str) -> Option<&'static 
     get_registrations_for::<T>().find(|reg| reg.task_name == task_name)
 }
 
-/// Get rollback task for a given forward task.
-pub fn get_rollback_for<T: 'static>(forward_task_name: &str) -> Option<&'static TaskRegistration> {
-    get_registrations_for::<T>().find(|reg| reg.rollback_for == Some(forward_task_name))
+/// Get the rollback task name for a given forward task.
+///
+/// Returns `Some(rollback_task_name)` if the forward task has a rollback task defined.
+pub fn get_rollback_task_for<T: 'static>(forward_task_name: &str) -> Option<&'static str> {
+    get_registrations_for::<T>()
+        .find(|reg| reg.task_name == forward_task_name)
+        .and_then(|reg| reg.rollback_task)
 }
 
 /// Count registered tasks for a DAG type.
@@ -149,8 +178,10 @@ pub struct TaskRegistrationBuilder {
     dag_type_id: TypeId,
     task_name: &'static str,
     depends_on: &'static [&'static str],
-    rollback_for: Option<&'static str>,
+    rollback_task: Option<&'static str>,
     deprecated_in: Option<&'static str>,
+    is_idempotent: bool,
+    is_rollback: bool,
     retry_config: RetryConfigFactory,
     factory: Option<TaskFactory>,
     payload_factory: Option<PayloadFactory>,
@@ -164,8 +195,10 @@ impl TaskRegistrationBuilder {
             dag_type_id: TypeId::of::<T>(),
             task_name,
             depends_on: &[],
-            rollback_for: None,
+            rollback_task: None,
             deprecated_in: None,
+            is_idempotent: false,
+            is_rollback: false,
             retry_config: RetryConfig::default,
             factory: None,
             payload_factory: None,
@@ -179,15 +212,27 @@ impl TaskRegistrationBuilder {
         self
     }
 
-    /// Set this as a rollback task for another task.
-    pub fn rollback_for(mut self, forward_task: &'static str) -> Self {
-        self.rollback_for = Some(forward_task);
+    /// Set the rollback task for this forward task.
+    pub fn rollback_task(mut self, rollback_task_name: &'static str) -> Self {
+        self.rollback_task = Some(rollback_task_name);
         self
     }
 
     /// Mark this task as deprecated in a specific version.
     pub fn deprecated_in(mut self, version: &'static str) -> Self {
         self.deprecated_in = Some(version);
+        self
+    }
+
+    /// Mark this task as idempotent (can be safely re-run).
+    pub fn idempotent(mut self, is_idempotent: bool) -> Self {
+        self.is_idempotent = is_idempotent;
+        self
+    }
+
+    /// Mark this task as a rollback task.
+    pub fn rollback(mut self, is_rollback: bool) -> Self {
+        self.is_rollback = is_rollback;
         self
     }
 
@@ -225,8 +270,10 @@ impl TaskRegistrationBuilder {
             dag_type_id: self.dag_type_id,
             task_name: self.task_name,
             depends_on: self.depends_on,
-            rollback_for: self.rollback_for,
+            rollback_task: self.rollback_task,
             deprecated_in: self.deprecated_in,
+            is_idempotent: self.is_idempotent,
+            is_rollback: self.is_rollback,
             retry_config: self.retry_config,
             factory: self.factory.expect("factory must be set"),
             payload_factory: self.payload_factory.expect("payload_factory must be set"),
@@ -309,7 +356,7 @@ mod tests {
     fn test_task_registration_builder() {
         let reg = TaskRegistrationBuilder::new::<TestDag>("my_task")
             .depends_on(&["task_a", "task_b"])
-            .rollback_for("forward_task")
+            .rollback_task("my_rollback_task")
             .retry_config(retry_config_5_attempts)
             .factory(make_test_factory())
             .payload_factory(make_test_payload_factory())
@@ -317,7 +364,7 @@ mod tests {
 
         assert_eq!(reg.task_name, "my_task");
         assert_eq!(reg.depends_on, &["task_a", "task_b"]);
-        assert_eq!(reg.rollback_for, Some("forward_task"));
+        assert_eq!(reg.rollback_task, Some("my_rollback_task"));
         assert_eq!((reg.retry_config)().max_attempts, 5);
         assert_eq!(reg.dag_type_id, TypeId::of::<TestDag>());
     }
@@ -331,7 +378,7 @@ mod tests {
 
         assert_eq!(reg.task_name, "simple_task");
         assert!(reg.depends_on.is_empty());
-        assert!(reg.rollback_for.is_none());
+        assert!(reg.rollback_task.is_none());
         assert_eq!((reg.retry_config)().max_attempts, 3); // default
     }
 

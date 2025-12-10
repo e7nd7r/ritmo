@@ -28,21 +28,24 @@ fn create_linear_dag() -> Dag {
         RetryConfig::default(),
         None,
         dummy_executor,
-    );
+    )
+    .with_idempotent(true);
     let task_b = Task::new(
         "configure_resource",
         json!({}),
         RetryConfig::default(),
         None,
         dummy_executor,
-    );
+    )
+    .with_idempotent(true);
     let task_c = Task::new(
         "verify_resource",
         json!({}),
         RetryConfig::default(),
         None,
         dummy_executor,
-    );
+    )
+    .with_idempotent(true);
 
     let id_a = dag.add_task(task_a);
     let id_b = dag.add_task(task_b);
@@ -69,28 +72,32 @@ fn create_diamond_dag() -> Dag {
         RetryConfig::default(),
         None,
         dummy_executor,
-    );
+    )
+    .with_idempotent(true);
     let task_b = Task::new(
         "path_one",
         json!({}),
         RetryConfig::default(),
         None,
         dummy_executor,
-    );
+    )
+    .with_idempotent(true);
     let task_c = Task::new(
         "path_two",
         json!({}),
         RetryConfig::default(),
         None,
         dummy_executor,
-    );
+    )
+    .with_idempotent(true);
     let task_d = Task::new(
         "finish",
         json!({}),
         RetryConfig::default(),
         None,
         dummy_executor,
-    );
+    )
+    .with_idempotent(true);
 
     let id_a = dag.add_task(task_a);
     let id_b = dag.add_task(task_b);
@@ -111,27 +118,33 @@ fn create_rollback_dag() -> Dag {
         .with_version("1.5")
         .with_max_attempts(3);
 
+    // Forward task with rollback_task pointing to delete_database
     let create = Task::new(
         "create_database",
         json!({}),
         RetryConfig::default(),
-        None,
+        Some("delete_database"),
         dummy_executor,
     );
+    // Idempotent task with no rollback needed
     let migrate = Task::new(
         "run_migrations",
         json!({}),
         RetryConfig::default(),
         None,
         dummy_executor,
-    );
+    )
+    .with_idempotent(true);
+    // Rollback task marked as is_rollback
     let rollback_create = Task::new(
         "delete_database",
         json!({}),
         RetryConfig::default(),
-        Some("create_database"),
+        None,
         dummy_executor,
-    );
+    )
+    .with_rollback(true)
+    .with_idempotent(true);
 
     let id_create = dag.add_task(create);
     dag.add_task(migrate);

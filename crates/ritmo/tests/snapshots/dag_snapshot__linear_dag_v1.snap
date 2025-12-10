@@ -1,6 +1,5 @@
 ---
 source: libs/orchestrator/tests/dag_snapshot.rs
-assertion_line: 138
 expression: dag.task_graph()
 ---
 dag_name: linear_example
@@ -9,8 +8,11 @@ tasks:
   - name: configure_resource
     depends_on:
       - create_resource
+    is_idempotent: true
   - name: create_resource
     depends_on: []
+    is_idempotent: true
   - name: verify_resource
     depends_on:
       - configure_resource
+    is_idempotent: true

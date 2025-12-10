@@ -1,6 +1,5 @@
 ---
 source: libs/orchestrator/tests/dag_snapshot.rs
-assertion_line: 144
 expression: dag.task_graph()
 ---
 dag_name: diamond_example
@@ -10,11 +9,15 @@ tasks:
     depends_on:
       - path_one
       - path_two
+    is_idempotent: true
   - name: path_one
     depends_on:
       - start
+    is_idempotent: true
   - name: path_two
     depends_on:
       - start
+    is_idempotent: true
   - name: start
     depends_on: []
+    is_idempotent: true

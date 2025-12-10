@@ -87,6 +87,8 @@ pub fn validate_compatibility(
     current_version: &str,
 ) -> Result<CompatibilityResult, SchedulerError> {
     // Collect completed task names from the previous execution
+    // Get completed forward tasks (tasks that aren't rollback tasks)
+    // Rollback tasks are excluded from compatibility validation
     let completed_task_names: std::collections::HashSet<&str> = task_states
         .iter()
         .filter(|t| t.status == TaskStatus::Completed && !t.is_rollback)
@@ -94,12 +96,8 @@ pub fn validate_compatibility(
         .collect();
 
     // Collect all task names from the current DAG version
-    let current_task_names: std::collections::HashSet<&str> = dag
-        .tasks
-        .values()
-        .filter(|t| t.rollback_for.is_none()) // Exclude rollback tasks
-        .map(|t| t.name.as_str())
-        .collect();
+    let current_task_names: std::collections::HashSet<&str> =
+        dag.tasks.values().map(|t| t.name.as_str()).collect();
 
     // Find completed tasks that are missing in the new version
     let missing_tasks: Vec<String> = completed_task_names
@@ -108,11 +106,8 @@ pub fn validate_compatibility(
         .collect();
 
     // Find new tasks that weren't in the original (informational)
-    let original_task_names: std::collections::HashSet<&str> = task_states
-        .iter()
-        .filter(|t| !t.is_rollback)
-        .map(|t| t.task_name.as_str())
-        .collect();
+    let original_task_names: std::collections::HashSet<&str> =
+        task_states.iter().map(|t| t.task_name.as_str()).collect();
 
     let new_tasks: Vec<String> = current_task_names
         .difference(&original_task_names)
@@ -170,7 +165,7 @@ pub fn validate_compatibility(
 /// validate_result_schemas(&task_states, &dag_instance)?;
 /// ```
 pub fn validate_result_schemas(task_states: &[TaskState], dag: &Dag) -> Result<(), SchedulerError> {
-    // Validate output schemas for completed tasks
+    // Validate output schemas for completed forward tasks (skip rollback tasks)
     for completed_task in task_states
         .iter()
         .filter(|t| t.status == TaskStatus::Completed && !t.is_rollback)
@@ -258,8 +253,9 @@ pub async fn initialize_execution<B: StorageBackend>(
             task_id: task.id,
             task_name: task.name.clone(),
             status: TaskStatus::Pending,
-            is_rollback: task.rollback_for.is_some(),
-            rollback_for: task.rollback_for.clone(),
+            rollback_task: task.rollback_task.clone(),
+            is_idempotent: task.is_idempotent,
+            is_rollback: task.is_rollback,
             payload: task.payload.clone(),
             result: None,
             error: None,
@@ -409,11 +405,7 @@ pub fn find_ready_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<TaskId> {
 /// - `Some(DagStatus::Failed)` if any task failed and can't be retried
 /// - `None` if execution should continue
 pub fn check_execution_status(dag: &Dag, task_states: &[TaskState]) -> Option<DagStatus> {
-    let non_rollback_count = dag
-        .tasks
-        .values()
-        .filter(|t| t.rollback_for.is_none())
-        .count();
+    let non_rollback_count = dag.tasks.values().filter(|t| !t.is_rollback).count();
 
     let completed_count = task_states
         .iter()
@@ -587,14 +579,17 @@ pub fn find_rollback_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<(TaskId,
     let mut rollback_tasks = Vec::new();
 
     for completed in completed_tasks {
-        // Find the rollback task that rolls back this forward task
-        if let Some(rollback_state) = task_states
-            .iter()
-            .find(|t| t.is_rollback && t.rollback_for.as_ref() == Some(&completed.task_name))
-        {
-            // Verify the rollback task exists in the DAG
-            if dag.tasks.contains_key(&rollback_state.task_id) {
-                rollback_tasks.push((rollback_state.task_id, completed.task_name.clone()));
+        // Forward tasks have rollback_task pointing to their rollback task
+        if let Some(rollback_name) = &completed.rollback_task {
+            // Find the rollback task state by name
+            if let Some(rollback_state) = task_states
+                .iter()
+                .find(|t| t.is_rollback && &t.task_name == rollback_name)
+            {
+                // Verify the rollback task exists in the DAG
+                if dag.tasks.contains_key(&rollback_state.task_id) {
+                    rollback_tasks.push((rollback_state.task_id, completed.task_name.clone()));
+                }
             }
         }
     }
@@ -736,8 +731,9 @@ mod tests {
                 task_id: task.id,
                 task_name: task.name.clone(),
                 status: TaskStatus::Pending,
-                is_rollback: task.rollback_for.is_some(),
-                rollback_for: task.rollback_for.clone(),
+                rollback_task: task.rollback_task.clone(),
+                is_idempotent: task.is_idempotent,
+                is_rollback: task.is_rollback,
                 payload: task.payload.clone(),
                 result: None,
                 error: None,
@@ -1491,17 +1487,26 @@ mod tests {
     fn test_rollback_tasks_excluded() {
         let mut dag = Dag::new("with_rollback").with_version("1.0");
 
-        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+        // Forward task A with rollback pointing to B_rollback
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("B_rollback"),
+            dummy_executor,
+        );
         dag.add_task(task_a);
 
-        // B is a rollback task for A (using static str as required by Task::new)
+        // B_rollback is a rollback task (is_rollback = true)
         let task_b = Task::new(
             "B_rollback",
             json!({}),
             RetryConfig::default(),
-            Some("A"),
+            None,
             dummy_executor,
-        );
+        )
+        .with_rollback(true)
+        .with_idempotent(true);
         dag.add_task(task_b);
 
         let execution_id = Uuid::now_v7();
@@ -1518,17 +1523,26 @@ mod tests {
     fn test_rollback_excluded_from_completion_count() {
         let mut dag = Dag::new("with_rollback").with_version("1.0");
 
-        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+        // Forward task A with rollback pointing to B_rollback
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("B_rollback"),
+            dummy_executor,
+        );
         dag.add_task(task_a);
 
-        // B is a rollback task for A (using static str as required by Task::new)
+        // B_rollback is a rollback task
         let task_b = Task::new(
             "B_rollback",
             json!({}),
             RetryConfig::default(),
-            Some("A"),
+            None,
             dummy_executor,
-        );
+        )
+        .with_rollback(true)
+        .with_idempotent(true);
         dag.add_task(task_b);
 
         let execution_id = Uuid::now_v7();
@@ -1620,23 +1634,44 @@ mod tests {
     fn create_dag_with_rollbacks() -> Dag {
         let mut dag = Dag::new("with_rollbacks").with_version("1.0");
 
-        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+        // Forward tasks with rollback_task pointing to their rollback
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("A_rollback"),
+            dummy_executor,
+        );
+        let task_b = Task::new(
+            "B",
+            json!({}),
+            RetryConfig::default(),
+            Some("B_rollback"),
+            dummy_executor,
+        );
+        // C has no rollback and is idempotent
+        let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor)
+            .with_idempotent(true);
+
+        // Rollback tasks marked with is_rollback = true
         let rollback_a = Task::new(
             "A_rollback",
             json!({}),
             RetryConfig::default(),
-            Some("A"),
+            None,
             dummy_executor,
-        );
+        )
+        .with_rollback(true)
+        .with_idempotent(true);
         let rollback_b = Task::new(
             "B_rollback",
             json!({}),
             RetryConfig::default(),
-            Some("B"),
+            None,
             dummy_executor,
-        );
+        )
+        .with_rollback(true)
+        .with_idempotent(true);
 
         let id_a = dag.add_task(task_a);
         let id_b = dag.add_task(task_b);
@@ -2490,9 +2525,11 @@ mod tests {
             "A_rollback",
             json!({}),
             RetryConfig::default(),
-            Some("A"),
+            None,
             dummy_executor,
         )
+        .with_rollback(true)
+        .with_idempotent(true)
         .with_output_schema(Some(schema));
         dag.add_task(rollback);
 

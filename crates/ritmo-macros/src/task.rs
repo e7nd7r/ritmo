@@ -4,7 +4,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{Ident, ItemFn, LitInt, LitStr, Path, Token};
+use syn::{Ident, ItemFn, LitBool, LitInt, LitStr, Path, Token};
 
 use crate::payload::{extract_payload_attrs, PayloadFields};
 use crate::schema::Schema;
@@ -18,8 +18,8 @@ pub struct TaskArgs {
     pub name: Option<LitStr>,
     /// Task dependencies.
     pub depends_on: Vec<Ident>,
-    /// If this is a rollback task, the forward task name.
-    pub rollback_for: Option<Ident>,
+    /// The rollback task for this forward task (required if not idempotent).
+    pub rollback: Option<Ident>,
     /// Override retry count.
     pub retry: Option<LitInt>,
     /// Retry strategy name: "none", "quick", "patient", "default".
@@ -28,6 +28,9 @@ pub struct TaskArgs {
     pub deprecated_in: Option<LitStr>,
     /// Output schema for validating task results on resume.
     pub output_schema: Option<Schema>,
+    /// Whether this task is idempotent (can be safely re-run).
+    /// Default is false. Non-idempotent tasks must have a rollback.
+    pub idempotent: Option<LitBool>,
 }
 
 impl Parse for TaskArgs {
@@ -35,11 +38,12 @@ impl Parse for TaskArgs {
         let mut dag = None;
         let mut name = None;
         let mut depends_on = Vec::new();
-        let mut rollback_for = None;
+        let mut rollback = None;
         let mut retry = None;
         let mut retry_strategy = None;
         let mut deprecated_in = None;
         let mut output_schema = None;
+        let mut idempotent = None;
 
         let args = Punctuated::<TaskArg, Token![,]>::parse_terminated(input)?;
 
@@ -69,14 +73,14 @@ impl Parse for TaskArgs {
                     }
                     depends_on = arg.value_ident_list()?;
                 }
-                "rollback_for" => {
-                    if rollback_for.is_some() {
+                "rollback" => {
+                    if rollback.is_some() {
                         return Err(syn::Error::new_spanned(
                             arg.key,
-                            "duplicate `rollback_for` argument",
+                            "duplicate `rollback` argument",
                         ));
                     }
-                    rollback_for = Some(arg.value_ident()?);
+                    rollback = Some(arg.value_ident()?);
                 }
                 "retry" => {
                     if retry.is_some() {
@@ -114,6 +118,15 @@ impl Parse for TaskArgs {
                     }
                     output_schema = Some(arg.value_schema()?);
                 }
+                "idempotent" => {
+                    if idempotent.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            arg.key,
+                            "duplicate `idempotent` argument",
+                        ));
+                    }
+                    idempotent = Some(arg.value_bool()?);
+                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         arg.key,
@@ -127,11 +140,12 @@ impl Parse for TaskArgs {
             dag,
             name,
             depends_on,
-            rollback_for,
+            rollback,
             retry,
             retry_strategy,
             deprecated_in,
             output_schema,
+            idempotent,
         })
     }
 }
@@ -150,6 +164,8 @@ enum TaskArgValue {
     Str(LitStr),
     /// An integer literal like `5`.
     Int(LitInt),
+    /// A boolean literal like `true` or `false`.
+    Bool(LitBool),
     /// A list of identifiers like `[task_a, task_b]`.
     IdentList(Vec<Ident>),
     /// A schema definition like `{ name: string, count: number }`.
@@ -175,13 +191,22 @@ impl Parse for TaskArg {
             TaskArgValue::Str(input.parse()?)
         } else if input.peek(LitInt) {
             TaskArgValue::Int(input.parse()?)
+        } else if input.peek(syn::LitBool) {
+            TaskArgValue::Bool(input.parse()?)
         } else {
             // Try path first (covers both simple idents and complex paths)
             let path: Path = input.parse()?;
             if path.segments.len() == 1 && path.segments[0].arguments.is_empty() {
-                // Single identifier - could be either a path or ident depending on context
-                // We'll store as path and let the accessor decide
-                TaskArgValue::Path(path)
+                // Check if this is a boolean keyword (true/false)
+                let ident_str = path.segments[0].ident.to_string();
+                if ident_str == "true" {
+                    TaskArgValue::Bool(LitBool::new(true, path.segments[0].ident.span()))
+                } else if ident_str == "false" {
+                    TaskArgValue::Bool(LitBool::new(false, path.segments[0].ident.span()))
+                } else {
+                    // Single identifier - could be either a path or ident depending on context
+                    TaskArgValue::Path(path)
+                }
             } else {
                 TaskArgValue::Path(path)
             }
@@ -248,6 +273,16 @@ impl TaskArg {
             )),
         }
     }
+
+    fn value_bool(&self) -> syn::Result<LitBool> {
+        match &self.value {
+            TaskArgValue::Bool(b) => Ok(b.clone()),
+            _ => Err(syn::Error::new_spanned(
+                &self.key,
+                "expected boolean literal (true or false)",
+            )),
+        }
+    }
 }
 
 /// Validate that a task function is async.
@@ -261,12 +296,15 @@ fn validate_async(input: &ItemFn) -> syn::Result<()> {
     Ok(())
 }
 
-/// Validate that rollback_for and depends_on are not both specified.
-fn validate_no_rollback_depends_conflict(args: &TaskArgs, input: &ItemFn) -> syn::Result<()> {
-    if args.rollback_for.is_some() && !args.depends_on.is_empty() {
+/// Validate that non-idempotent tasks have a rollback specified.
+fn validate_idempotent_or_rollback(args: &TaskArgs, input: &ItemFn) -> syn::Result<()> {
+    let is_idempotent = args.idempotent.as_ref().map(|b| b.value()).unwrap_or(false);
+    let has_rollback = args.rollback.is_some();
+
+    if !is_idempotent && !has_rollback {
         return Err(syn::Error::new_spanned(
             &input.sig.ident,
-            "task cannot have both `rollback_for` and `depends_on`: rollback tasks should not have dependencies",
+            "non-idempotent task must have a `rollback` task specified. Either add `rollback = my_rollback_task` or mark the task as `idempotent = true`",
         ));
     }
     Ok(())
@@ -277,8 +315,8 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
     // Validate task function is async (before moving any args)
     validate_async(&input)?;
 
-    // Validate rollback_for/depends_on conflict (before moving any args)
-    validate_no_rollback_depends_conflict(&args, &input)?;
+    // Validate that non-idempotent tasks have rollback specified
+    validate_idempotent_or_rollback(&args, &input)?;
 
     // Validate required arguments
     let dag_type = args.dag.ok_or_else(|| {
@@ -313,13 +351,38 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
         quote! { &[#(#depends_on_strings),*] }
     };
 
-    // Build rollback_for
-    let rollback_for_tokens = match &args.rollback_for {
+    // Build rollback (points to the rollback task for this forward task)
+    // Also generate the rollback struct name for compile-time validation
+    let (rollback_tokens, rollback_check_tokens) = match &args.rollback {
         Some(ident) => {
             let name = ident.to_string();
-            quote! { Some(#name) }
+            // Generate the __Rollback_PascalCase struct name to check
+            let pascal_case: String = name
+                .split('_')
+                .map(|part| {
+                    let mut chars = part.chars();
+                    match chars.next() {
+                        None => String::new(),
+                        Some(first) => first.to_uppercase().chain(chars).collect(),
+                    }
+                })
+                .collect();
+            let rollback_struct_name =
+                syn::Ident::new(&format!("__Rollback_{}", pascal_case), ident.span());
+
+            let tokens = quote! { Some(#name) };
+            // Generate compile-time check that the rollback task implements RollbackTask
+            let check = quote! {
+                const _: () = {
+                    fn __assert_rollback_task<T: pergamini_orchestrator::RollbackTask>() {}
+                    fn __check() {
+                        __assert_rollback_task::<#rollback_struct_name>();
+                    }
+                };
+            };
+            (tokens, check)
         }
-        None => quote! { None },
+        None => (quote! { None }, quote! {}),
     };
 
     // Build retry config factory (function pointer to allow static context)
@@ -367,6 +430,9 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
         None => quote! { None },
     };
 
+    // Build is_idempotent tokens (default is false)
+    let is_idempotent = args.idempotent.map(|lit| lit.value()).unwrap_or(false);
+
     // Generate compile-time deprecation warning if deprecated_in is set
     let deprecation_warning = if let Some(version) = &args.deprecated_in {
         let version_str = version.value();
@@ -390,13 +456,17 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
 
         #deprecation_warning
 
+        #rollback_check_tokens
+
         ::inventory::submit! {
             pergamini_orchestrator::TaskRegistration {
                 dag_type_id: std::any::TypeId::of::<#dag_type>(),
                 task_name: #task_name,
                 depends_on: #depends_on_tokens,
-                rollback_for: #rollback_for_tokens,
+                rollback_task: #rollback_tokens,
                 deprecated_in: #deprecated_in_tokens,
+                is_idempotent: #is_idempotent,
+                is_rollback: false,
                 retry_config: #retry_config_tokens,
                 factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
                           events: pergamini_orchestrator::EventSender|
@@ -450,8 +520,8 @@ pub fn expand_task_with_payload(
         quote! { &[#(#depends_on_strings),*] }
     };
 
-    // Build rollback_for
-    let rollback_for_tokens = match &args.rollback_for {
+    // Build rollback (points to the rollback task for this forward task)
+    let rollback_tokens = match &args.rollback {
         Some(ident) => {
             let name = ident.to_string();
             quote! { Some(#name) }
@@ -474,6 +544,9 @@ pub fn expand_task_with_payload(
         None => quote! { None },
     };
 
+    // Build is_idempotent tokens (default is false)
+    let is_idempotent = args.idempotent.map(|lit| lit.value()).unwrap_or(false);
+
     // Generate the registration
     let expanded = quote! {
         #input
@@ -483,8 +556,9 @@ pub fn expand_task_with_payload(
                 dag_type_id: std::any::TypeId::of::<#dag_type>(),
                 task_name: #task_name,
                 depends_on: #depends_on_tokens,
-                rollback_for: #rollback_for_tokens,
+                rollback_task: #rollback_tokens,
                 deprecated_in: #deprecated_in_tokens,
+                is_idempotent: #is_idempotent,
                 retry_config: #retry_config_tokens,
                 factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
                           events: pergamini_orchestrator::EventSender|
@@ -534,11 +608,12 @@ mod tests {
         assert!(args.dag.is_some());
         assert!(args.name.is_none());
         assert!(args.depends_on.is_empty());
-        assert!(args.rollback_for.is_none());
+        assert!(args.rollback.is_none());
         assert!(args.retry.is_none());
         assert!(args.retry_strategy.is_none());
         assert!(args.deprecated_in.is_none());
         assert!(args.output_schema.is_none());
+        assert!(args.idempotent.is_none());
     }
 
     #[test]
@@ -566,12 +641,15 @@ mod tests {
     #[test]
     fn test_parse_task_args_rollback() {
         let tokens: TokenStream = quote! {
-            dag = MyDag, rollback_for = create_database
+            dag = MyDag, rollback = rollback_create_database
         };
 
         let args: TaskArgs = syn::parse2(tokens).unwrap();
         assert!(args.dag.is_some());
-        assert_eq!(args.rollback_for.unwrap().to_string(), "create_database");
+        assert_eq!(
+            args.rollback.unwrap().to_string(),
+            "rollback_create_database"
+        );
     }
 
     #[test]
@@ -637,53 +715,72 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_rollback_depends_conflict() {
-        // rollback_for without depends_on is OK
+    fn test_validate_idempotent_or_rollback() {
+        let input: ItemFn = syn::parse_quote! {
+            async fn my_task() {}
+        };
+
+        // idempotent = true is OK (no rollback needed)
         let args = TaskArgs {
             dag: Some(syn::parse_quote!(MyDag)),
             name: None,
             depends_on: vec![],
-            rollback_for: Some(syn::parse_quote!(forward_task)),
+            rollback: None,
             retry: None,
             retry_strategy: None,
             deprecated_in: None,
             output_schema: None,
+            idempotent: Some(syn::parse_quote!(true)),
         };
-        let input: ItemFn = syn::parse_quote! {
-            async fn rollback_task() {}
-        };
-        assert!(validate_no_rollback_depends_conflict(&args, &input).is_ok());
+        assert!(validate_idempotent_or_rollback(&args, &input).is_ok());
 
-        // depends_on without rollback_for is OK
+        // rollback specified is OK (even if idempotent is false/not set)
         let args = TaskArgs {
             dag: Some(syn::parse_quote!(MyDag)),
             name: None,
-            depends_on: vec![syn::parse_quote!(other_task)],
-            rollback_for: None,
+            depends_on: vec![],
+            rollback: Some(syn::parse_quote!(my_rollback)),
             retry: None,
             retry_strategy: None,
             deprecated_in: None,
             output_schema: None,
+            idempotent: None,
         };
-        assert!(validate_no_rollback_depends_conflict(&args, &input).is_ok());
+        assert!(validate_idempotent_or_rollback(&args, &input).is_ok());
 
-        // Both is an error
+        // Neither idempotent nor rollback is an error
         let args = TaskArgs {
             dag: Some(syn::parse_quote!(MyDag)),
             name: None,
-            depends_on: vec![syn::parse_quote!(other_task)],
-            rollback_for: Some(syn::parse_quote!(forward_task)),
+            depends_on: vec![],
+            rollback: None,
             retry: None,
             retry_strategy: None,
             deprecated_in: None,
             output_schema: None,
+            idempotent: None,
         };
-        let result = validate_no_rollback_depends_conflict(&args, &input);
+        let result = validate_idempotent_or_rollback(&args, &input);
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
             .to_string()
-            .contains("rollback_for` and `depends_on"));
+            .contains("non-idempotent task must have a `rollback`"));
+
+        // idempotent = false without rollback is also an error
+        let args = TaskArgs {
+            dag: Some(syn::parse_quote!(MyDag)),
+            name: None,
+            depends_on: vec![],
+            rollback: None,
+            retry: None,
+            retry_strategy: None,
+            deprecated_in: None,
+            output_schema: None,
+            idempotent: Some(syn::parse_quote!(false)),
+        };
+        let result = validate_idempotent_or_rollback(&args, &input);
+        assert!(result.is_err());
     }
 
     #[test]
@@ -729,5 +826,53 @@ mod tests {
         // Check config is optional
         assert!(schema.fields[4].optional);
         assert_eq!(schema.fields[4].name.to_string(), "config");
+    }
+
+    #[test]
+    fn test_parse_task_args_idempotent_true() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, idempotent = true
+        };
+
+        let args: TaskArgs = syn::parse2(tokens).unwrap();
+        assert!(args.dag.is_some());
+        assert!(args.idempotent.is_some());
+        assert!(args.idempotent.unwrap().value());
+    }
+
+    #[test]
+    fn test_parse_task_args_idempotent_false() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, idempotent = false
+        };
+
+        let args: TaskArgs = syn::parse2(tokens).unwrap();
+        assert!(args.dag.is_some());
+        assert!(args.idempotent.is_some());
+        assert!(!args.idempotent.unwrap().value());
+    }
+
+    #[test]
+    fn test_parse_task_args_idempotent_duplicate() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, idempotent = true, idempotent = false
+        };
+
+        let result: syn::Result<TaskArgs> = syn::parse2(tokens);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn test_parse_task_args_idempotent_with_other_attrs() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, name = "my_task", idempotent = true, retry = 5
+        };
+
+        let args: TaskArgs = syn::parse2(tokens).unwrap();
+        assert!(args.dag.is_some());
+        assert_eq!(args.name.unwrap().value(), "my_task");
+        assert!(args.idempotent.unwrap().value());
+        assert_eq!(args.retry.unwrap().base10_parse::<u32>().unwrap(), 5);
     }
 }

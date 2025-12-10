@@ -58,4 +58,15 @@ pub use inventory;
 
 // Re-export the proc macros
 pub use pergamini_orchestrator_macros::dag;
+pub use pergamini_orchestrator_macros::rollback_task;
 pub use pergamini_orchestrator_macros::task;
+
+/// Marker trait for rollback tasks.
+///
+/// This trait is automatically implemented by the `#[rollback_task]` macro.
+/// It enables compile-time validation that forward tasks only reference
+/// actual rollback tasks via their `rollback` attribute.
+pub trait RollbackTask {
+    /// Marker constant to identify rollback tasks.
+    const IS_ROLLBACK: bool = true;
+}

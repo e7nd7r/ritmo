@@ -9,6 +9,7 @@ use syn::{parse_macro_input, DeriveInput, ItemFn};
 
 mod dag;
 mod payload;
+mod rollback_task;
 mod schema;
 mod task;
 
@@ -185,6 +186,50 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as ItemFn);
 
     task::expand_task(args, input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Define a rollback task function that is registered with a DAG.
+///
+/// Rollback tasks are special tasks that:
+/// - Are only executed during the rollback phase (not during forward execution)
+/// - Are implicitly idempotent (safe to re-run multiple times)
+/// - Cannot have dependencies or their own rollback tasks
+/// - Are referenced by forward tasks via the `rollback` attribute
+///
+/// # Attributes
+///
+/// - `dag` - Required. The DAG struct type this task belongs to.
+/// - `name` - Optional. Custom task name (defaults to function name).
+/// - `retry` - Optional. Override the retry count for this task.
+/// - `retry_strategy` - Optional. Retry strategy: "none", "quick", "patient", "default".
+/// - `output_schema` - Optional. Schema for validating task output on resume.
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::{rollback_task, EventSender, TaskResult};
+///
+/// #[rollback_task(dag = ProvisionDag)]
+/// pub async fn delete_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+///     // Undo create_database - safe to call multiple times
+///     Ok(serde_json::json!({}))
+/// }
+///
+/// // Forward task references the rollback task
+/// #[task(dag = ProvisionDag, rollback = delete_database)]
+/// pub async fn create_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+///     Ok(serde_json::json!({"db_id": "..."}))
+/// }
+/// ```
+#[proc_macro_attribute]
+#[proc_macro_error]
+pub fn rollback_task(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attr as rollback_task::RollbackTaskArgs);
+    let input = parse_macro_input!(item as ItemFn);
+
+    rollback_task::expand_rollback_task(args, input)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

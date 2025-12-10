@@ -17,6 +17,7 @@ struct SchemaTestDag {
 // Task with simple output schema
 #[task(
     dag = SchemaTestDag,
+    idempotent = true,
     output_schema = {
         db_url: string,
         db_name: string,
@@ -34,6 +35,7 @@ async fn create_database(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResu
 // Task with complex output schema including arrays and nested objects
 #[task(
     dag = SchemaTestDag,
+    idempotent = true,
     output_schema = {
         success: boolean,
         records_processed: number,
@@ -60,7 +62,7 @@ async fn run_migrations(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResul
 }
 
 // Task without output schema (default behavior)
-#[task(dag = SchemaTestDag, depends_on = [run_migrations])]
+#[task(dag = SchemaTestDag, depends_on = [run_migrations], idempotent = true)]
 async fn cleanup(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResult {
     Ok(json!({"cleaned": true}))
 }

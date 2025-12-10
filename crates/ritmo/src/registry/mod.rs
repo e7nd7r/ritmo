@@ -165,7 +165,7 @@ impl DagDefinition {
                     .collect();
                 dep_names.sort();
 
-                (&t.name, dep_names, &t.rollback_for)
+                (&t.name, dep_names, &t.rollback_task)
             })
             .collect();
         task_infos.sort_by(|a, b| a.0.cmp(b.0));

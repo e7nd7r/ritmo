@@ -17,7 +17,7 @@ mod context_field {
         pub tenant_id: String,
     }
 
-    #[task(dag = CtxFieldDag)]
+    #[task(dag = CtxFieldDag, idempotent = true)]
     #[payload(tenant_id = ctx.tenant_id)]
     pub async fn task_with_ctx(_ctx: &CtxFieldDag, _events: EventSender) -> TaskResult {
         Ok(json!({"result": "done"}))
@@ -60,7 +60,7 @@ mod nested_field {
         pub config: Config,
     }
 
-    #[task(dag = NestedFieldDag)]
+    #[task(dag = NestedFieldDag, idempotent = true)]
     #[payload(db_name = ctx.config.database_name)]
     pub async fn task_with_nested(_ctx: &NestedFieldDag, _events: EventSender) -> TaskResult {
         Ok(json!({"result": "done"}))
@@ -101,7 +101,7 @@ mod mixed_payload {
         pub tenant_id: String,
     }
 
-    #[task(dag = MixedPayloadDag)]
+    #[task(dag = MixedPayloadDag, idempotent = true)]
     #[payload(tenant_id = ctx.tenant_id, resource_type = "database", priority = 5, enabled = true)]
     pub async fn task_with_mixed(_ctx: &MixedPayloadDag, _events: EventSender) -> TaskResult {
         Ok(json!({"result": "done"}))
@@ -140,7 +140,7 @@ mod empty_payload {
         pub value: String,
     }
 
-    #[task(dag = EmptyPayloadDag)]
+    #[task(dag = EmptyPayloadDag, idempotent = true)]
     pub async fn task_no_payload(_ctx: &EmptyPayloadDag, _events: EventSender) -> TaskResult {
         Ok(json!({"result": "done"}))
     }

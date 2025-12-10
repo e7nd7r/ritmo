@@ -1,6 +1,5 @@
 ---
 source: libs/orchestrator/tests/dag_snapshot.rs
-assertion_line: 150
 expression: dag.task_graph()
 ---
 dag_name: rollback_example
@@ -8,9 +7,12 @@ dag_version: "1.5"
 tasks:
   - name: create_database
     depends_on: []
+    rollback_task: delete_database
   - name: delete_database
     depends_on: []
-    rollback_for: create_database
+    is_idempotent: true
+    is_rollback: true
   - name: run_migrations
     depends_on:
       - create_database
+    is_idempotent: true
