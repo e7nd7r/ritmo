@@ -231,6 +231,7 @@ impl std::str::FromStr for DagStatus {
 ///     rollback_task: Some("delete_database".to_string()),
 ///     is_idempotent: false,
 ///     is_rollback: false,
+///     always_rerun: false,
 ///     payload: serde_json::json!({}),
 ///     result: None,
 ///     error: None,
@@ -272,6 +273,13 @@ pub struct TaskState {
     /// Rollback tasks are only executed during the rollback phase,
     /// not during forward execution.
     pub is_rollback: bool,
+
+    /// Whether this task should always re-run on resume.
+    ///
+    /// When `true`, this task will be reset to `Pending` during resume even if
+    /// it completed successfully. Use this for tasks that must always fetch
+    /// fresh data (e.g., configuration, tokens, external state).
+    pub always_rerun: bool,
 
     /// Task-specific payload (merged with DAG payload).
     pub payload: serde_json::Value,
@@ -737,6 +745,7 @@ mod tests {
             rollback_task: None,
             is_idempotent: true,
             is_rollback: false,
+            always_rerun: false,
             payload: serde_json::json!({}),
             result: None,
             error: None,

@@ -340,6 +340,7 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
                 deprecated_in: None,
                 is_idempotent: true,
                 is_rollback: true,
+                always_rerun: false,
                 retry_config: #retry_config_tokens,
                 factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
                           events: pergamini_orchestrator::EventSender|

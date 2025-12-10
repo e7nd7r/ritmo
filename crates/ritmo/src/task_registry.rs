@@ -87,6 +87,15 @@ pub struct TaskRegistration {
     /// with the `#[rollback_task]` macro.
     pub is_rollback: bool,
 
+    /// Whether this task should always be re-run on resume.
+    ///
+    /// When `true`, this task will be reset to `Pending` during resume even if
+    /// it completed successfully. Use this for tasks that must always fetch
+    /// fresh data (e.g., configuration, tokens, external state).
+    ///
+    /// Default is `false` - completed tasks are preserved on resume.
+    pub always_rerun: bool,
+
     /// Factory function that creates the retry configuration for this task.
     ///
     /// This is a function pointer rather than a value because `RetryConfig`
@@ -182,6 +191,7 @@ pub struct TaskRegistrationBuilder {
     deprecated_in: Option<&'static str>,
     is_idempotent: bool,
     is_rollback: bool,
+    always_rerun: bool,
     retry_config: RetryConfigFactory,
     factory: Option<TaskFactory>,
     payload_factory: Option<PayloadFactory>,
@@ -199,6 +209,7 @@ impl TaskRegistrationBuilder {
             deprecated_in: None,
             is_idempotent: false,
             is_rollback: false,
+            always_rerun: false,
             retry_config: RetryConfig::default,
             factory: None,
             payload_factory: None,
@@ -233,6 +244,12 @@ impl TaskRegistrationBuilder {
     /// Mark this task as a rollback task.
     pub fn rollback(mut self, is_rollback: bool) -> Self {
         self.is_rollback = is_rollback;
+        self
+    }
+
+    /// Mark this task to always re-run on resume.
+    pub fn always_rerun(mut self, always_rerun: bool) -> Self {
+        self.always_rerun = always_rerun;
         self
     }
 
@@ -274,6 +291,7 @@ impl TaskRegistrationBuilder {
             deprecated_in: self.deprecated_in,
             is_idempotent: self.is_idempotent,
             is_rollback: self.is_rollback,
+            always_rerun: self.always_rerun,
             retry_config: self.retry_config,
             factory: self.factory.expect("factory must be set"),
             payload_factory: self.payload_factory.expect("payload_factory must be set"),

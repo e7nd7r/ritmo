@@ -15,6 +15,9 @@ pub struct DagArgs {
     /// If true, auto-register with global DagRegistry.
     /// Requires the struct to implement `serde::Deserialize`.
     pub auto_register: Option<LitBool>,
+    /// If true, automatically re-run tasks whose output schema has changed on resume.
+    /// Default is false.
+    pub rerun_on_schema_mismatch: Option<LitBool>,
 }
 
 impl Parse for DagArgs {
@@ -23,6 +26,7 @@ impl Parse for DagArgs {
         let mut version = None;
         let mut retry = None;
         let mut auto_register = None;
+        let mut rerun_on_schema_mismatch = None;
 
         let args = Punctuated::<DagArg, Token![,]>::parse_terminated(input)?;
 
@@ -64,6 +68,15 @@ impl Parse for DagArgs {
                     }
                     auto_register = Some(arg.value_bool()?);
                 }
+                "rerun_on_schema_mismatch" => {
+                    if rerun_on_schema_mismatch.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            arg.key,
+                            "duplicate `rerun_on_schema_mismatch` argument",
+                        ));
+                    }
+                    rerun_on_schema_mismatch = Some(arg.value_bool()?);
+                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         arg.key,
@@ -78,6 +91,7 @@ impl Parse for DagArgs {
             version,
             retry,
             auto_register,
+            rerun_on_schema_mismatch,
         })
     }
 }
@@ -208,6 +222,12 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
     // Auto-register is enabled by default, can be disabled with `auto_register = false`
     let auto_register: bool = args.auto_register.map(|lit| lit.value()).unwrap_or(true);
 
+    // rerun_on_schema_mismatch defaults to false
+    let rerun_on_schema_mismatch: bool = args
+        .rerun_on_schema_mismatch
+        .map(|lit| lit.value())
+        .unwrap_or(false);
+
     let struct_name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
@@ -280,6 +300,9 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
             /// Maximum retry attempts for the entire DAG.
             pub const MAX_RETRY: u32 = #retry;
 
+            /// Whether to automatically re-run tasks on schema mismatch during resume.
+            pub const RERUN_ON_SCHEMA_MISMATCH: bool = #rerun_on_schema_mismatch;
+
             /// Build a DAG by collecting all registered tasks for this DAG type.
             ///
             /// This method queries the `inventory` registry for all tasks that
@@ -302,7 +325,8 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
 
                 let ctx: Arc<dyn Any + Send + Sync> = Arc::new(ctx_value);
                 let mut dag = pergamini_orchestrator::Dag::new(Self::DAG_NAME)
-                    .with_version(Self::DAG_VERSION);
+                    .with_version(Self::DAG_VERSION)
+                    .with_rerun_on_schema_mismatch(Self::RERUN_ON_SCHEMA_MISMATCH);
 
                 if Self::MAX_RETRY > 1 {
                     dag = dag.with_max_attempts(Self::MAX_RETRY);
@@ -330,7 +354,8 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                     )
                     .with_output_schema(output_schema)
                     .with_idempotent(reg.is_idempotent)
-                    .with_rollback(reg.is_rollback);
+                    .with_rollback(reg.is_rollback)
+                    .with_always_rerun(reg.always_rerun);
 
                     let id = dag.add_task(task);
                     task_ids.insert(reg.task_name, id);
@@ -468,5 +493,38 @@ mod tests {
         let version: LitStr = syn::parse_quote!("1.");
         let result = validate_version(&version);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_dag_args_rerun_on_schema_mismatch_true() {
+        let tokens: TokenStream = quote! {
+            name = "test", version = "1.0", rerun_on_schema_mismatch = true
+        };
+
+        let args: DagArgs = syn::parse2(tokens).unwrap();
+        assert!(args.rerun_on_schema_mismatch.is_some());
+        assert!(args.rerun_on_schema_mismatch.unwrap().value());
+    }
+
+    #[test]
+    fn test_parse_dag_args_rerun_on_schema_mismatch_false() {
+        let tokens: TokenStream = quote! {
+            name = "test", version = "1.0", rerun_on_schema_mismatch = false
+        };
+
+        let args: DagArgs = syn::parse2(tokens).unwrap();
+        assert!(args.rerun_on_schema_mismatch.is_some());
+        assert!(!args.rerun_on_schema_mismatch.unwrap().value());
+    }
+
+    #[test]
+    fn test_parse_dag_args_rerun_on_schema_mismatch_duplicate() {
+        let tokens: TokenStream = quote! {
+            name = "test", version = "1.0", rerun_on_schema_mismatch = true, rerun_on_schema_mismatch = false
+        };
+
+        let result: syn::Result<DagArgs> = syn::parse2(tokens);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("duplicate"));
     }
 }

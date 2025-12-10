@@ -31,6 +31,9 @@ pub struct TaskArgs {
     /// Whether this task is idempotent (can be safely re-run).
     /// Default is false. Non-idempotent tasks must have a rollback.
     pub idempotent: Option<LitBool>,
+    /// Whether this task should always re-run on resume.
+    /// Default is false. When true, the task is reset to Pending on resume.
+    pub always_rerun: Option<LitBool>,
 }
 
 impl Parse for TaskArgs {
@@ -44,6 +47,7 @@ impl Parse for TaskArgs {
         let mut deprecated_in = None;
         let mut output_schema = None;
         let mut idempotent = None;
+        let mut always_rerun = None;
 
         let args = Punctuated::<TaskArg, Token![,]>::parse_terminated(input)?;
 
@@ -127,6 +131,15 @@ impl Parse for TaskArgs {
                     }
                     idempotent = Some(arg.value_bool()?);
                 }
+                "always_rerun" => {
+                    if always_rerun.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            arg.key,
+                            "duplicate `always_rerun` argument",
+                        ));
+                    }
+                    always_rerun = Some(arg.value_bool()?);
+                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         arg.key,
@@ -146,6 +159,7 @@ impl Parse for TaskArgs {
             deprecated_in,
             output_schema,
             idempotent,
+            always_rerun,
         })
     }
 }
@@ -433,6 +447,9 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
     // Build is_idempotent tokens (default is false)
     let is_idempotent = args.idempotent.map(|lit| lit.value()).unwrap_or(false);
 
+    // Build always_rerun tokens (default is false)
+    let always_rerun = args.always_rerun.map(|lit| lit.value()).unwrap_or(false);
+
     // Generate compile-time deprecation warning if deprecated_in is set
     let deprecation_warning = if let Some(version) = &args.deprecated_in {
         let version_str = version.value();
@@ -467,6 +484,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
                 deprecated_in: #deprecated_in_tokens,
                 is_idempotent: #is_idempotent,
                 is_rollback: false,
+                always_rerun: #always_rerun,
                 retry_config: #retry_config_tokens,
                 factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
                           events: pergamini_orchestrator::EventSender|
@@ -547,6 +565,9 @@ pub fn expand_task_with_payload(
     // Build is_idempotent tokens (default is false)
     let is_idempotent = args.idempotent.map(|lit| lit.value()).unwrap_or(false);
 
+    // Build always_rerun tokens (default is false)
+    let always_rerun = args.always_rerun.map(|lit| lit.value()).unwrap_or(false);
+
     // Generate the registration
     let expanded = quote! {
         #input
@@ -559,6 +580,8 @@ pub fn expand_task_with_payload(
                 rollback_task: #rollback_tokens,
                 deprecated_in: #deprecated_in_tokens,
                 is_idempotent: #is_idempotent,
+                is_rollback: false,
+                always_rerun: #always_rerun,
                 retry_config: #retry_config_tokens,
                 factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
                           events: pergamini_orchestrator::EventSender|
@@ -614,6 +637,7 @@ mod tests {
         assert!(args.deprecated_in.is_none());
         assert!(args.output_schema.is_none());
         assert!(args.idempotent.is_none());
+        assert!(args.always_rerun.is_none());
     }
 
     #[test]
@@ -731,6 +755,7 @@ mod tests {
             deprecated_in: None,
             output_schema: None,
             idempotent: Some(syn::parse_quote!(true)),
+            always_rerun: None,
         };
         assert!(validate_idempotent_or_rollback(&args, &input).is_ok());
 
@@ -745,6 +770,7 @@ mod tests {
             deprecated_in: None,
             output_schema: None,
             idempotent: None,
+            always_rerun: None,
         };
         assert!(validate_idempotent_or_rollback(&args, &input).is_ok());
 
@@ -759,6 +785,7 @@ mod tests {
             deprecated_in: None,
             output_schema: None,
             idempotent: None,
+            always_rerun: None,
         };
         let result = validate_idempotent_or_rollback(&args, &input);
         assert!(result.is_err());
@@ -778,6 +805,7 @@ mod tests {
             deprecated_in: None,
             output_schema: None,
             idempotent: Some(syn::parse_quote!(false)),
+            always_rerun: None,
         };
         let result = validate_idempotent_or_rollback(&args, &input);
         assert!(result.is_err());
@@ -874,5 +902,40 @@ mod tests {
         assert_eq!(args.name.unwrap().value(), "my_task");
         assert!(args.idempotent.unwrap().value());
         assert_eq!(args.retry.unwrap().base10_parse::<u32>().unwrap(), 5);
+    }
+
+    #[test]
+    fn test_parse_task_args_always_rerun_true() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, idempotent = true, always_rerun = true
+        };
+
+        let args: TaskArgs = syn::parse2(tokens).unwrap();
+        assert!(args.dag.is_some());
+        assert!(args.always_rerun.is_some());
+        assert!(args.always_rerun.unwrap().value());
+    }
+
+    #[test]
+    fn test_parse_task_args_always_rerun_false() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, idempotent = true, always_rerun = false
+        };
+
+        let args: TaskArgs = syn::parse2(tokens).unwrap();
+        assert!(args.dag.is_some());
+        assert!(args.always_rerun.is_some());
+        assert!(!args.always_rerun.unwrap().value());
+    }
+
+    #[test]
+    fn test_parse_task_args_always_rerun_duplicate() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, idempotent = true, always_rerun = true, always_rerun = false
+        };
+
+        let result: syn::Result<TaskArgs> = syn::parse2(tokens);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("duplicate"));
     }
 }

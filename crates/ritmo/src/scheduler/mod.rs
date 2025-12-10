@@ -73,11 +73,11 @@ pub use config::{DagRetryConfig, SchedulerConfig};
 pub use error::{DagOutcome, DagResult, SchedulerError};
 pub use orchestration::{
     check_execution_status, find_next_rollback_task, find_ready_tasks, find_rollback_tasks,
-    handle_dag_failure, initialize_execution, is_rollback_complete, load_task_states,
-    mark_task_completed, mark_task_failed, mark_task_running, prepare_for_retry, reset_for_retry,
-    update_execution_progress, update_execution_status, update_task_state, validate_compatibility,
-    validate_result_schemas, CompatibilityResult, FailureAction, DAG_EXECUTIONS_COLLECTION,
-    TASK_STATES_COLLECTION,
+    get_schema_mismatch_tasks, handle_dag_failure, initialize_execution, is_rollback_complete,
+    load_task_states, mark_task_completed, mark_task_failed, mark_task_running, prepare_for_retry,
+    reset_for_retry, update_execution_progress, update_execution_status, update_task_state,
+    validate_compatibility, validate_result_schemas, CompatibilityResult, FailureAction,
+    DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
 };
 pub use state::{
     ActiveExecution, DagExecution, DagStatus, ParseStatusError, TaskState, TaskStatus,
@@ -616,17 +616,107 @@ impl<B: StorageBackend> Scheduler<B> {
             .await?
             .ok_or(SchedulerError::ExecutionNotFound(*execution_id))?;
 
-        // 2. Reset interrupted tasks (Running -> Pending)
+        // 2. Reset interrupted tasks (Running -> Pending) and always_rerun tasks
         self.reset_interrupted_tasks(execution_id).await?;
 
         // 3. Continue execution
         self.run_to_completion(execution_id).await
     }
 
-    /// Reset tasks that were interrupted (status = Running) back to Pending.
+    /// Resume an execution with access to the current DAG definition.
     ///
-    /// This is called during resume to handle tasks that were mid-execution
-    /// when the scheduler crashed or stopped.
+    /// This method is similar to `resume()` but additionally:
+    /// - If `dag.rerun_on_schema_mismatch = true`, tasks with schema mismatches
+    ///   are reset to Pending and re-run instead of failing validation.
+    ///
+    /// Use this method when you have the updated DAG definition and want to
+    /// leverage `rerun_on_schema_mismatch` behavior.
+    ///
+    /// # Arguments
+    ///
+    /// * `execution_id` - The ID of the execution to resume
+    /// * `dag` - The current DAG definition (used for schema validation)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let dag = MyDag { ... }.into_dag();
+    /// let result = scheduler.resume_with_dag(&execution_id, &dag).await?;
+    /// ```
+    pub async fn resume_with_dag(
+        &self,
+        execution_id: &ExecutionId,
+        dag: &crate::dag::Dag,
+    ) -> DagResult<DagExecution> {
+        // 1. Verify execution exists
+        let _ = self
+            .get_execution(execution_id)
+            .await?
+            .ok_or(SchedulerError::ExecutionNotFound(*execution_id))?;
+
+        // 2. Reset interrupted tasks (Running -> Pending) and always_rerun tasks
+        self.reset_interrupted_tasks(execution_id).await?;
+
+        // 3. If rerun_on_schema_mismatch is enabled, reset tasks with mismatched schemas
+        if dag.rerun_on_schema_mismatch {
+            let task_states = self.get_task_states(execution_id).await?;
+            let mismatched = get_schema_mismatch_tasks(&task_states, dag);
+            self.reset_tasks_by_name(execution_id, &mismatched).await?;
+        }
+
+        // 4. Continue execution
+        self.run_to_completion(execution_id).await
+    }
+
+    /// Reset specific tasks by name back to Pending.
+    ///
+    /// This is used to reset tasks with schema mismatches when
+    /// `rerun_on_schema_mismatch = true`.
+    async fn reset_tasks_by_name(
+        &self,
+        execution_id: &ExecutionId,
+        task_names: &[String],
+    ) -> DagResult<()> {
+        if task_names.is_empty() {
+            return Ok(());
+        }
+
+        use crate::storage::Filter;
+
+        // Find all task states for this execution
+        let filter = Filter::eq("dag_execution_id", execution_id.to_string());
+        let task_states: Vec<TaskState> = self
+            .backend
+            .query(TASK_STATES_COLLECTION, &filter)
+            .await
+            .map_err(SchedulerError::Storage)?;
+
+        // Reset tasks that match the given names
+        for task_state in task_states {
+            if task_names.contains(&task_state.task_name) {
+                let mut updated = task_state;
+                updated.status = TaskStatus::Pending;
+                updated.started_at = None;
+                updated.completed_at = None;
+                updated.result = None;
+                updated.error = None;
+                updated.attempt = 0;
+
+                self.backend
+                    .set(TASK_STATES_COLLECTION, &updated.storage_key(), &updated)
+                    .await
+                    .map_err(SchedulerError::Storage)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Reset tasks that were interrupted or should always re-run back to Pending.
+    ///
+    /// This is called during resume to handle:
+    /// 1. Tasks that were mid-execution (status = Running) when the scheduler crashed
+    /// 2. Tasks marked with `always_rerun = true` that completed successfully
     async fn reset_interrupted_tasks(&self, execution_id: &ExecutionId) -> DagResult<()> {
         use crate::storage::Filter;
 
@@ -638,12 +728,25 @@ impl<B: StorageBackend> Scheduler<B> {
             .await
             .map_err(SchedulerError::Storage)?;
 
-        // Reset any Running tasks to Pending
+        // Reset tasks based on their status and always_rerun flag
         for task_state in task_states {
-            if task_state.status == TaskStatus::Running {
+            let should_reset = match task_state.status {
+                // Always reset Running tasks (interrupted mid-execution)
+                TaskStatus::Running => true,
+                // Reset Completed tasks if they have always_rerun = true
+                TaskStatus::Completed => task_state.always_rerun,
+                // Don't reset other statuses (Pending, Failed, Skipped)
+                _ => false,
+            };
+
+            if should_reset {
                 let mut updated = task_state;
                 updated.status = TaskStatus::Pending;
                 updated.started_at = None;
+                updated.completed_at = None;
+                updated.result = None;
+                updated.error = None;
+                updated.attempt = 0;
 
                 self.backend
                     .set(TASK_STATES_COLLECTION, &updated.storage_key(), &updated)

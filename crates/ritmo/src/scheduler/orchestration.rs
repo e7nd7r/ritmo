@@ -165,6 +165,12 @@ pub fn validate_compatibility(
 /// validate_result_schemas(&task_states, &dag_instance)?;
 /// ```
 pub fn validate_result_schemas(task_states: &[TaskState], dag: &Dag) -> Result<(), SchedulerError> {
+    // If rerun_on_schema_mismatch is enabled, we don't fail on mismatches
+    // The caller should use get_schema_mismatch_tasks() to handle them
+    if dag.rerun_on_schema_mismatch {
+        return Ok(());
+    }
+
     // Validate output schemas for completed forward tasks (skip rollback tasks)
     for completed_task in task_states
         .iter()
@@ -194,6 +200,48 @@ pub fn validate_result_schemas(task_states: &[TaskState], dag: &Dag) -> Result<(
     }
 
     Ok(())
+}
+
+/// Get the names of completed tasks whose results don't match their current schema.
+///
+/// This is used when `rerun_on_schema_mismatch = true` to identify tasks that
+/// need to be reset to Pending during resume.
+///
+/// # Arguments
+///
+/// * `task_states` - Current task states from storage
+/// * `dag` - Current DAG definition with output schemas
+///
+/// # Returns
+///
+/// A vector of task names that have schema mismatches and need to be re-run.
+pub fn get_schema_mismatch_tasks(task_states: &[TaskState], dag: &Dag) -> Vec<String> {
+    let mut mismatched_tasks = Vec::new();
+
+    for completed_task in task_states
+        .iter()
+        .filter(|t| t.status == TaskStatus::Completed && !t.is_rollback)
+    {
+        // Find the corresponding task in the current DAG
+        let Some(dag_task) = dag
+            .tasks
+            .values()
+            .find(|t| t.name == completed_task.task_name)
+        else {
+            continue;
+        };
+
+        // If the task has a schema defined, check if the result matches
+        if let Some(ref schema) = dag_task.output_schema {
+            if let Some(ref result) = completed_task.result {
+                if schema.validate(result).is_err() {
+                    mismatched_tasks.push(completed_task.task_name.clone());
+                }
+            }
+        }
+    }
+
+    mismatched_tasks
 }
 
 /// Collection name for DAG executions in storage.
@@ -256,6 +304,7 @@ pub async fn initialize_execution<B: StorageBackend>(
             rollback_task: task.rollback_task.clone(),
             is_idempotent: task.is_idempotent,
             is_rollback: task.is_rollback,
+            always_rerun: task.always_rerun,
             payload: task.payload.clone(),
             result: None,
             error: None,
@@ -734,6 +783,7 @@ mod tests {
                 rollback_task: task.rollback_task.clone(),
                 is_idempotent: task.is_idempotent,
                 is_rollback: task.is_rollback,
+                always_rerun: task.always_rerun,
                 payload: task.payload.clone(),
                 result: None,
                 error: None,

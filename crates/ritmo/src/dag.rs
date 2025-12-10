@@ -75,6 +75,9 @@ pub struct TaskNode {
     /// Whether this task is a rollback task.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_rollback: bool,
+    /// Whether this task should always re-run on resume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_rerun: bool,
 }
 
 impl TaskGraph {
@@ -154,6 +157,15 @@ pub struct Task {
     /// - Are created using the `#[rollback_task]` macro
     pub is_rollback: bool,
 
+    /// Whether this task should always re-run on resume.
+    ///
+    /// When `true`, this task will be reset to `Pending` during resume even if
+    /// it completed successfully. Use this for tasks that must always fetch
+    /// fresh data (e.g., configuration, tokens, external state).
+    ///
+    /// Default is `false` - completed tasks are preserved on resume.
+    pub always_rerun: bool,
+
     /// The executor function.
     executor: TaskExecutor,
 }
@@ -180,6 +192,7 @@ impl Task {
             output_schema: None,
             is_idempotent: false,
             is_rollback: false,
+            always_rerun: false,
             executor: Box::new(executor),
         }
     }
@@ -199,6 +212,12 @@ impl Task {
     /// Set whether this task is a rollback task.
     pub fn with_rollback(mut self, is_rollback: bool) -> Self {
         self.is_rollback = is_rollback;
+        self
+    }
+
+    /// Set whether this task should always re-run on resume.
+    pub fn with_always_rerun(mut self, always_rerun: bool) -> Self {
+        self.always_rerun = always_rerun;
         self
     }
 
@@ -222,6 +241,14 @@ pub struct Dag {
     /// Maximum retry attempts for the entire DAG.
     pub max_attempts: u32,
 
+    /// Whether to automatically re-run tasks whose output schema has changed on resume.
+    ///
+    /// When `true`, during resume validation, tasks with completed results that don't
+    /// match their current output schema will be reset to `Pending` and re-run.
+    ///
+    /// Default is `false` - schema mismatches cause validation errors.
+    pub rerun_on_schema_mismatch: bool,
+
     /// Counter for generating unique task IDs.
     next_task_id: u64,
 }
@@ -234,6 +261,7 @@ impl Dag {
             version: String::new(),
             tasks: HashMap::new(),
             max_attempts: 1,
+            rerun_on_schema_mismatch: false,
             next_task_id: 1,
         }
     }
@@ -247,6 +275,12 @@ impl Dag {
     /// Set maximum retry attempts for the DAG.
     pub fn with_max_attempts(mut self, max_attempts: u32) -> Self {
         self.max_attempts = max_attempts;
+        self
+    }
+
+    /// Set whether to re-run tasks on schema mismatch during resume.
+    pub fn with_rerun_on_schema_mismatch(mut self, rerun: bool) -> Self {
+        self.rerun_on_schema_mismatch = rerun;
         self
     }
 
@@ -410,6 +444,7 @@ impl Dag {
                     rollback_task: task.rollback_task.clone(),
                     is_idempotent: task.is_idempotent,
                     is_rollback: task.is_rollback,
+                    always_rerun: task.always_rerun,
                 }
             })
             .collect();
@@ -1010,6 +1045,7 @@ mod tests {
                     rollback_task: Some("rollback".to_string()),
                     is_idempotent: false,
                     is_rollback: false,
+                    always_rerun: false,
                 },
                 TaskNode {
                     name: "rollback".to_string(),
@@ -1017,6 +1053,7 @@ mod tests {
                     rollback_task: None,
                     is_idempotent: true,
                     is_rollback: true,
+                    always_rerun: false,
                 },
             ],
         };
