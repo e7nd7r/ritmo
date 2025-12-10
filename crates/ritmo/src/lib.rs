@@ -38,6 +38,7 @@ pub mod storage;
 pub mod task_registry;
 #[cfg(test)]
 pub mod test_utils;
+pub mod trigger;
 pub mod types;
 
 pub use dag::*;
@@ -45,6 +46,7 @@ pub use error::*;
 pub use events::*;
 pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType};
 pub use task_registry::*;
+pub use trigger::{Trigger, TriggerContext, TriggerError};
 pub use types::*;
 
 // Re-export registry types at crate root for convenience
