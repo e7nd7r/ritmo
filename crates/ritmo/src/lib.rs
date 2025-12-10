@@ -29,6 +29,7 @@
 //! ```
 
 pub mod dag;
+pub mod dispatcher;
 pub mod error;
 pub mod events;
 pub mod registry;
@@ -42,6 +43,7 @@ pub mod trigger;
 pub mod types;
 
 pub use dag::*;
+pub use dispatcher::{DispatchError, Dispatcher, ExecutionId, TriggerEvent};
 pub use error::*;
 pub use events::*;
 pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType};

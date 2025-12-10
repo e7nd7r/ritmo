@@ -29,6 +29,9 @@ inventory = "0.3"
 # Async futures
 futures = "0.3"
 
+# Compile-time assertions
+static_assertions = "1.1"
+
 # Async runtime
 tokio = { workspace = true, features = ["time", "sync"] }
 
