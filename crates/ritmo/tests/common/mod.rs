@@ -3,6 +3,10 @@
 //! This module provides reusable macros and utilities for testing
 //! StorageBackend implementations.
 
+// Allow dead code - this module provides shared test infrastructure
+// that may not be used by all test files.
+#![allow(dead_code)]
+
 use serde::{Deserialize, Serialize};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
