@@ -606,7 +606,7 @@ mod schema_validation {
 
     /// Helper to create an OutputSchema with required string fields.
     fn schema_with_required_fields(fields: &[&str]) -> OutputSchema {
-        let field_map: std::collections::HashMap<String, SchemaField> = fields
+        let field_map: std::collections::BTreeMap<String, SchemaField> = fields
             .iter()
             .map(|&f| (f.to_string(), SchemaField::required(SchemaType::String)))
             .collect();
@@ -615,7 +615,7 @@ mod schema_validation {
 
     /// Helper to create an OutputSchema with typed fields.
     fn schema_with_typed_fields(fields: &[(&str, SchemaType)]) -> OutputSchema {
-        let field_map: std::collections::HashMap<String, SchemaField> = fields
+        let field_map: std::collections::BTreeMap<String, SchemaField> = fields
             .iter()
             .map(|(name, schema_type)| {
                 (name.to_string(), SchemaField::required(schema_type.clone()))

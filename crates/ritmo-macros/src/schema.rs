@@ -143,10 +143,10 @@ impl Schema {
 
         quote! {
             || {
-                use std::collections::HashMap;
+                use std::collections::BTreeMap;
                 use pergamini_orchestrator::{OutputSchema, SchemaType, SchemaField};
 
-                let mut fields: HashMap<String, SchemaField> = HashMap::new();
+                let mut fields: BTreeMap<String, SchemaField> = BTreeMap::new();
                 #fields_tokens
                 Some(OutputSchema::new(SchemaType::Object(fields)))
             }
@@ -211,7 +211,7 @@ fn generate_type_tokens(typ: &SchemaTypeDef) -> TokenStream {
 
             quote! {
                 {
-                    let mut nested_fields: HashMap<String, SchemaField> = HashMap::new();
+                    let mut nested_fields: BTreeMap<String, SchemaField> = BTreeMap::new();
                     #(#field_insertions)*
                     SchemaType::Object(nested_fields)
                 }

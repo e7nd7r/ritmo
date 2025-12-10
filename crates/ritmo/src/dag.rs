@@ -78,6 +78,9 @@ pub struct TaskNode {
     /// Whether this task should always re-run on resume.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_rerun: bool,
+    /// Output schema for validating task results on resume.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<OutputSchema>,
 }
 
 impl TaskGraph {
@@ -445,6 +448,7 @@ impl Dag {
                     is_idempotent: task.is_idempotent,
                     is_rollback: task.is_rollback,
                     always_rerun: task.always_rerun,
+                    output_schema: task.output_schema.clone(),
                 }
             })
             .collect();
@@ -1034,6 +1038,80 @@ mod tests {
     }
 
     #[test]
+    fn test_task_graph_with_output_schema() {
+        use crate::{SchemaField, SchemaType};
+        use std::collections::BTreeMap;
+
+        let mut dag = Dag::new("schema_test").with_version("1.0");
+
+        // Create schema: { db_url: string, port: number, tags: [string], config?: object }
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "db_url".to_string(),
+            SchemaField::required(SchemaType::String),
+        );
+        fields.insert(
+            "port".to_string(),
+            SchemaField::required(SchemaType::Number),
+        );
+        fields.insert(
+            "tags".to_string(),
+            SchemaField::required(SchemaType::Array(Box::new(SchemaType::String))),
+        );
+        fields.insert(
+            "config".to_string(),
+            SchemaField::optional(SchemaType::AnyObject),
+        );
+
+        let schema = OutputSchema::new(SchemaType::Object(fields));
+
+        let task_with_schema = Task::new(
+            "provision_db",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_output_schema(Some(schema.clone()))
+        .with_idempotent(true);
+
+        let task_without_schema = Task::new(
+            "cleanup",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_idempotent(true);
+
+        dag.add_task(task_with_schema);
+        dag.add_task(task_without_schema);
+
+        let graph = dag.task_graph();
+
+        // Verify task with schema has output_schema
+        let provision_node = graph.get_task("provision_db").unwrap();
+        assert!(provision_node.output_schema.is_some());
+        assert_eq!(provision_node.output_schema.as_ref().unwrap(), &schema);
+
+        // Verify task without schema has None
+        let cleanup_node = graph.get_task("cleanup").unwrap();
+        assert!(cleanup_node.output_schema.is_none());
+
+        // Verify serialization includes output_schema
+        let yaml = serde_yaml::to_string(&graph).unwrap();
+        assert!(yaml.contains("output_schema:"));
+        assert!(yaml.contains("db_url"));
+        assert!(yaml.contains("port"));
+        assert!(yaml.contains("tags"));
+        assert!(yaml.contains("config"));
+
+        // Verify roundtrip preserves schema
+        let parsed: TaskGraph = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed, graph);
+    }
+
+    #[test]
     fn test_task_node_methods() {
         let graph = TaskGraph {
             dag_name: "test".to_string(),
@@ -1046,6 +1124,7 @@ mod tests {
                     is_idempotent: false,
                     is_rollback: false,
                     always_rerun: false,
+                    output_schema: None,
                 },
                 TaskNode {
                     name: "rollback".to_string(),
@@ -1054,6 +1133,7 @@ mod tests {
                     is_idempotent: true,
                     is_rollback: true,
                     always_rerun: false,
+                    output_schema: None,
                 },
             ],
         };

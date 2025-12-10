@@ -39,13 +39,16 @@
 //! | `array` | `AnyArray` | `[1, "mixed", true]` |
 //! | `field?` | optional | field can be missing or null |
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Supported schema types for task output validation.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+///
+/// Uses `BTreeMap` for `Object` variant to ensure deterministic serialization
+/// order, which is important for snapshot testing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum SchemaType {
     /// JSON string
     String,
@@ -57,8 +60,8 @@ pub enum SchemaType {
     Null,
     /// Typed array: `[T]` where T is another SchemaType
     Array(Box<SchemaType>),
-    /// Typed object with named fields
-    Object(HashMap<String, SchemaField>),
+    /// Typed object with named fields (sorted by key for deterministic serialization)
+    Object(BTreeMap<String, SchemaField>),
     /// Any JSON object (untyped)
     #[default]
     AnyObject,
@@ -67,7 +70,7 @@ pub enum SchemaType {
 }
 
 /// A field in an object schema.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SchemaField {
     /// The type of this field
     pub schema_type: SchemaType,
@@ -97,7 +100,7 @@ impl SchemaField {
 ///
 /// Used to validate that task results conform to the expected structure
 /// when resuming a DAG with a newer minor version.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct OutputSchema {
     /// Root schema (typically an Object with fields)
     pub root: SchemaType,
@@ -348,7 +351,7 @@ mod tests {
 
     #[test]
     fn test_validate_nested_object() {
-        let mut metadata_fields = HashMap::new();
+        let mut metadata_fields = BTreeMap::new();
         metadata_fields.insert(
             "created_by".to_string(),
             SchemaField::required(SchemaType::String),
@@ -390,7 +393,7 @@ mod tests {
 
     #[test]
     fn test_validate_array_of_objects() {
-        let mut item_fields = HashMap::new();
+        let mut item_fields = BTreeMap::new();
         item_fields.insert(
             "host".to_string(),
             SchemaField::required(SchemaType::String),
@@ -420,7 +423,7 @@ mod tests {
 
     #[test]
     fn test_validate_complex_schema() {
-        let mut metadata_fields = HashMap::new();
+        let mut metadata_fields = BTreeMap::new();
         metadata_fields.insert(
             "created_by".to_string(),
             SchemaField::required(SchemaType::String),

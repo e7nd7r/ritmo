@@ -1,0 +1,56 @@
+---
+source: libs/orchestrator/tests/dag_output_schema.rs
+expression: graph
+---
+dag_name: schema_test
+dag_version: "1.0"
+tasks:
+  - name: cleanup
+    depends_on:
+      - run_migrations
+    is_idempotent: true
+  - name: create_database
+    depends_on: []
+    is_idempotent: true
+    output_schema:
+      root:
+        Object:
+          db_name:
+            schema_type: String
+            optional: false
+          db_url:
+            schema_type: String
+            optional: false
+          port:
+            schema_type: Number
+            optional: false
+  - name: run_migrations
+    depends_on:
+      - create_database
+    is_idempotent: true
+    output_schema:
+      root:
+        Object:
+          metadata:
+            schema_type:
+              Object:
+                created_by:
+                  schema_type: String
+                  optional: false
+                version:
+                  schema_type: Number
+                  optional: false
+            optional: false
+          notes:
+            schema_type: String
+            optional: true
+          records_processed:
+            schema_type: Number
+            optional: false
+          success:
+            schema_type: Boolean
+            optional: false
+          tags:
+            schema_type:
+              Array: String
+            optional: false

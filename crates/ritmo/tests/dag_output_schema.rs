@@ -204,3 +204,35 @@ fn test_dag_builds_with_schema_tasks() {
     assert_eq!(dag.name, "schema_test");
     assert_eq!(dag.tasks.len(), 3);
 }
+
+#[test]
+fn snapshot_dag_with_output_schemas() {
+    let dag_instance = SchemaTestDag {
+        tenant_id: "test-tenant".to_string(),
+    };
+
+    let dag = dag_instance.into_dag();
+    let graph = dag.task_graph();
+
+    // Verify output_schema is captured in TaskNode
+    let create_db = graph.get_task("create_database").unwrap();
+    assert!(
+        create_db.output_schema.is_some(),
+        "create_database should have output_schema in snapshot"
+    );
+
+    let run_mig = graph.get_task("run_migrations").unwrap();
+    assert!(
+        run_mig.output_schema.is_some(),
+        "run_migrations should have output_schema in snapshot"
+    );
+
+    let cleanup_task = graph.get_task("cleanup").unwrap();
+    assert!(
+        cleanup_task.output_schema.is_none(),
+        "cleanup should not have output_schema in snapshot"
+    );
+
+    // Generate snapshot to verify output_schema serialization
+    insta::assert_yaml_snapshot!("schema_test_dag_v1", graph);
+}
