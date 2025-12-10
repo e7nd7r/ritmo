@@ -43,7 +43,9 @@ pub mod trigger;
 pub mod types;
 
 pub use dag::*;
-pub use dispatcher::{DispatchError, Dispatcher, ExecutionId, TriggerEvent};
+pub use dispatcher::{
+    ChannelDispatch, DispatchError, DispatchTransport, Dispatcher, ExecutionId, TriggerEvent,
+};
 pub use error::*;
 pub use events::*;
 pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType};

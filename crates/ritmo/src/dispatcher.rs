@@ -28,10 +28,20 @@
 //! └──────────────────────────────────────────────────────────┘
 //! ```
 //!
+//! # Transport Abstraction
+//!
+//! The dispatcher is generic over [`DispatchTransport`], allowing different
+//! transport mechanisms:
+//!
+//! - [`ChannelDispatch`]: In-process communication via tokio channels
+//! - Future: `GrpcDispatch`, `RedisDispatch` for cross-process communication
+//!
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::{Dispatcher, Trigger, TriggerContext, TriggerError};
+//! use pergamini_orchestrator::{
+//!     Dispatcher, ChannelDispatch, Trigger, TriggerContext, TriggerError
+//! };
 //! use serde::{Deserialize, Serialize};
 //!
 //! #[derive(Deserialize)]
@@ -63,9 +73,13 @@
 //!     }
 //! }
 //!
+//! // Create dispatcher with channel transport (in-process)
+//! let (transport, rx) = ChannelDispatch::channel(100);
+//! let dispatcher = Dispatcher::new(transport);
+//!
 //! // In your HTTP handler:
 //! async fn create_account(
-//!     dispatcher: Dispatcher,
+//!     dispatcher: Dispatcher<ChannelDispatch>,
 //!     req: CreateAccountRequest,
 //! ) -> Result<ExecutionId, DispatchError> {
 //!     dispatcher.dispatch::<CreateAccountTrigger>(req).await
@@ -74,6 +88,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -151,7 +166,11 @@ pub enum DispatchError {
     #[error("failed to serialize trigger input: {0}")]
     Serialization(#[from] serde_json::Error),
 
-    /// The scheduler channel is closed.
+    /// The transport failed to send the event.
+    #[error("transport error: {0}")]
+    Transport(String),
+
+    /// The scheduler channel is closed (for channel-based transports).
     #[error("scheduler channel closed")]
     ChannelClosed,
 
@@ -174,55 +193,90 @@ impl DispatchError {
             reason: reason.into(),
         }
     }
+
+    /// Create a transport error with the given message.
+    pub fn transport(message: impl Into<String>) -> Self {
+        Self::Transport(message.into())
+    }
 }
 
-/// Dispatcher for sending trigger events to the scheduler.
+// ============================================================================
+// DispatchTransport Trait
+// ============================================================================
+
+/// Transport trait for sending trigger events to the scheduler.
 ///
-/// The dispatcher is the application-facing component that bridges external
-/// sources (HTTP handlers, Kafka consumers, cron jobs) to the scheduler's
-/// trigger channel.
+/// This trait abstracts the communication mechanism between the dispatcher
+/// and the scheduler, allowing for different transport implementations:
 ///
-/// # Thread Safety
+/// - In-process: [`ChannelDispatch`] using tokio channels
+/// - Cross-process: gRPC, Redis, etc. (future implementations)
 ///
-/// `Dispatcher` is `Clone + Send + Sync`, making it safe to share across
-/// threads and async tasks. Cloning is cheap (just an `Arc` clone).
+/// # Implementing a Custom Transport
+///
+/// ```ignore
+/// use pergamini_orchestrator::{DispatchTransport, TriggerEvent, DispatchError};
+///
+/// #[derive(Clone)]
+/// struct MyTransport { /* ... */ }
+///
+/// #[async_trait::async_trait]
+/// impl DispatchTransport for MyTransport {
+///     async fn send(&self, event: TriggerEvent) -> Result<(), DispatchError> {
+///         // Send the event to the scheduler
+///         // For cross-process, you'd serialize and send over the network
+///         Ok(())
+///     }
+/// }
+/// ```
+#[async_trait]
+pub trait DispatchTransport: Clone + Send + Sync + 'static {
+    /// Send a trigger event to the scheduler.
+    ///
+    /// The event contains a `response_tx` channel for the scheduler to send
+    /// back an acknowledgment. For cross-process transports, this may need
+    /// to be handled differently (e.g., separate response channel, polling).
+    async fn send(&self, event: TriggerEvent) -> Result<(), DispatchError>;
+}
+
+// ============================================================================
+// ChannelDispatch (In-Process Transport)
+// ============================================================================
+
+/// In-process dispatch transport using tokio channels.
+///
+/// This is the default transport for single-binary deployments where the
+/// API and scheduler run in the same process.
 ///
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::{Dispatcher, Trigger};
+/// use pergamini_orchestrator::{Dispatcher, ChannelDispatch};
 ///
-/// async fn handle_request(dispatcher: Dispatcher, input: MyInput) {
-///     match dispatcher.dispatch::<MyTrigger>(input).await {
-///         Ok(execution_id) => println!("Started execution: {}", execution_id),
-///         Err(e) => eprintln!("Failed to dispatch: {}", e),
-///     }
-/// }
+/// // Create the channel pair
+/// let (transport, receiver) = ChannelDispatch::channel(100);
+///
+/// // Create the dispatcher
+/// let dispatcher = Dispatcher::new(transport);
+///
+/// // Pass the receiver to the scheduler
+/// // scheduler.set_trigger_receiver(receiver);
 /// ```
 #[derive(Clone)]
-pub struct Dispatcher {
-    inner: Arc<DispatcherInner>,
+pub struct ChannelDispatch {
+    tx: mpsc::Sender<TriggerEvent>,
 }
 
-struct DispatcherInner {
-    /// Channel to send trigger events to the scheduler.
-    trigger_tx: mpsc::Sender<TriggerEvent>,
-}
-
-impl Dispatcher {
-    /// Create a new dispatcher with the given channel sender.
-    ///
-    /// The receiver end should be held by the scheduler.
-    pub fn new(trigger_tx: mpsc::Sender<TriggerEvent>) -> Self {
-        Self {
-            inner: Arc::new(DispatcherInner { trigger_tx }),
-        }
+impl ChannelDispatch {
+    /// Create a new channel dispatch with the given sender.
+    pub fn new(tx: mpsc::Sender<TriggerEvent>) -> Self {
+        Self { tx }
     }
 
-    /// Create a dispatcher and its corresponding receiver channel.
+    /// Create a channel dispatch and its corresponding receiver.
     ///
-    /// Returns a tuple of `(Dispatcher, Receiver)`. The receiver should be
-    /// passed to the scheduler.
+    /// Returns a tuple of `(ChannelDispatch, Receiver)`. The receiver should
+    /// be passed to the scheduler.
     ///
     /// # Arguments
     ///
@@ -232,22 +286,84 @@ impl Dispatcher {
         let (tx, rx) = mpsc::channel(buffer_size);
         (Self::new(tx), rx)
     }
+}
+
+#[async_trait]
+impl DispatchTransport for ChannelDispatch {
+    async fn send(&self, event: TriggerEvent) -> Result<(), DispatchError> {
+        self.tx
+            .send(event)
+            .await
+            .map_err(|_| DispatchError::ChannelClosed)
+    }
+}
+
+// ============================================================================
+// Dispatcher
+// ============================================================================
+
+/// Dispatcher for sending trigger events to the scheduler.
+///
+/// The dispatcher is the application-facing component that bridges external
+/// sources (HTTP handlers, Kafka consumers, cron jobs) to the scheduler's
+/// trigger channel.
+///
+/// # Type Parameters
+///
+/// * `T` - The transport implementation (e.g., [`ChannelDispatch`])
+///
+/// # Thread Safety
+///
+/// `Dispatcher` is `Clone + Send + Sync`, making it safe to share across
+/// threads and async tasks. Cloning is cheap (just an `Arc` clone).
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::{Dispatcher, ChannelDispatch, Trigger};
+///
+/// async fn handle_request<T: DispatchTransport>(
+///     dispatcher: Dispatcher<T>,
+///     input: MyInput,
+/// ) {
+///     match dispatcher.dispatch::<MyTrigger>(input).await {
+///         Ok(execution_id) => println!("Started execution: {}", execution_id),
+///         Err(e) => eprintln!("Failed to dispatch: {}", e),
+///     }
+/// }
+/// ```
+#[derive(Clone)]
+pub struct Dispatcher<T: DispatchTransport> {
+    inner: Arc<DispatcherInner<T>>,
+}
+
+struct DispatcherInner<T: DispatchTransport> {
+    transport: T,
+}
+
+impl<T: DispatchTransport> Dispatcher<T> {
+    /// Create a new dispatcher with the given transport.
+    pub fn new(transport: T) -> Self {
+        Self {
+            inner: Arc::new(DispatcherInner { transport }),
+        }
+    }
 
     /// Dispatch a trigger with the given input.
     ///
     /// This method:
     /// 1. Serializes the input to JSON
     /// 2. Generates an execution ID
-    /// 3. Sends the trigger event to the scheduler
+    /// 3. Sends the trigger event via the transport
     /// 4. Waits for the scheduler to acknowledge receipt
     ///
     /// # Type Parameters
     ///
-    /// * `T` - The trigger type implementing [`Trigger`]
+    /// * `Tr` - The trigger type implementing [`Trigger`]
     ///
     /// # Arguments
     ///
-    /// * `input` - The trigger input (must match `T::Input`)
+    /// * `input` - The trigger input (must match `Tr::Input`)
     ///
     /// # Returns
     ///
@@ -259,9 +375,12 @@ impl Dispatcher {
     /// - [`DispatchError::Serialization`] - Failed to serialize input
     /// - [`DispatchError::ChannelClosed`] - Scheduler is not running
     /// - [`DispatchError::Rejected`] - Scheduler rejected the trigger
-    pub async fn dispatch<T: Trigger>(&self, input: T::Input) -> Result<ExecutionId, DispatchError>
+    pub async fn dispatch<Tr: Trigger>(
+        &self,
+        input: Tr::Input,
+    ) -> Result<ExecutionId, DispatchError>
     where
-        T::Input: Serialize,
+        Tr::Input: Serialize,
     {
         // Serialize the input
         let input_json = serde_json::to_value(&input)?;
@@ -275,17 +394,13 @@ impl Dispatcher {
         // Create the event
         let event = TriggerEvent {
             execution_id,
-            trigger_name: T::name(),
+            trigger_name: Tr::name(),
             input: input_json,
             response_tx,
         };
 
-        // Send to scheduler
-        self.inner
-            .trigger_tx
-            .send(event)
-            .await
-            .map_err(|_| DispatchError::ChannelClosed)?;
+        // Send via transport
+        self.inner.transport.send(event).await?;
 
         // Wait for acknowledgment
         match response_rx.await {
@@ -305,12 +420,12 @@ impl Dispatcher {
     ///
     /// Returns a tuple of `(ExecutionId, oneshot::Receiver)`. The receiver
     /// can be used to wait for the scheduler's response later.
-    pub async fn dispatch_async<T: Trigger>(
+    pub async fn dispatch_async<Tr: Trigger>(
         &self,
-        input: T::Input,
+        input: Tr::Input,
     ) -> Result<(ExecutionId, oneshot::Receiver<Result<(), String>>), DispatchError>
     where
-        T::Input: Serialize,
+        Tr::Input: Serialize,
     {
         // Serialize the input
         let input_json = serde_json::to_value(&input)?;
@@ -324,24 +439,21 @@ impl Dispatcher {
         // Create the event
         let event = TriggerEvent {
             execution_id,
-            trigger_name: T::name(),
+            trigger_name: Tr::name(),
             input: input_json,
             response_tx,
         };
 
-        // Send to scheduler
-        self.inner
-            .trigger_tx
-            .send(event)
-            .await
-            .map_err(|_| DispatchError::ChannelClosed)?;
+        // Send via transport
+        self.inner.transport.send(event).await?;
 
         Ok((execution_id, response_rx))
     }
 }
 
-// Ensure Dispatcher is Send + Sync
-static_assertions::assert_impl_all!(Dispatcher: Send, Sync, Clone);
+// Ensure types are Send + Sync
+static_assertions::assert_impl_all!(Dispatcher<ChannelDispatch>: Send, Sync, Clone);
+static_assertions::assert_impl_all!(ChannelDispatch: Send, Sync, Clone);
 
 #[cfg(test)]
 mod tests {
@@ -362,7 +474,7 @@ mod tests {
 
     struct TestTrigger;
 
-    #[async_trait::async_trait]
+    #[async_trait]
     impl Trigger for TestTrigger {
         type Input = TestInput;
         type Output = TestOutput;
@@ -404,8 +516,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_channel_dispatch_send() {
+        let (transport, mut rx) = ChannelDispatch::channel(10);
+
+        let execution_id = ExecutionId::new();
+        let (response_tx, _response_rx) = oneshot::channel();
+
+        let event = TriggerEvent {
+            execution_id,
+            trigger_name: "test",
+            input: serde_json::json!({"key": "value"}),
+            response_tx,
+        };
+
+        // Send should succeed
+        let result = transport.send(event).await;
+        assert!(result.is_ok());
+
+        // Should receive the event
+        let received = rx.recv().await;
+        assert!(received.is_some());
+        assert_eq!(received.unwrap().trigger_name, "test");
+    }
+
+    #[tokio::test]
+    async fn test_channel_dispatch_closed() {
+        let (transport, rx) = ChannelDispatch::channel(10);
+        drop(rx); // Close the channel
+
+        let (response_tx, _response_rx) = oneshot::channel();
+        let event = TriggerEvent {
+            execution_id: ExecutionId::new(),
+            trigger_name: "test",
+            input: serde_json::json!({}),
+            response_tx,
+        };
+
+        let result = transport.send(event).await;
+        assert!(matches!(result, Err(DispatchError::ChannelClosed)));
+    }
+
+    #[tokio::test]
     async fn test_dispatcher_dispatch_success() {
-        let (dispatcher, mut rx) = Dispatcher::channel(10);
+        let (transport, mut rx) = ChannelDispatch::channel(10);
+        let dispatcher = Dispatcher::new(transport);
 
         // Spawn a task to handle the event
         let handle = tokio::spawn(async move {
@@ -432,7 +586,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_dispatcher_dispatch_rejected() {
-        let (dispatcher, mut rx) = Dispatcher::channel(10);
+        let (transport, mut rx) = ChannelDispatch::channel(10);
+        let dispatcher = Dispatcher::new(transport);
 
         // Spawn a task to reject the event
         let handle = tokio::spawn(async move {
@@ -454,7 +609,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_dispatcher_channel_closed() {
-        let (dispatcher, rx) = Dispatcher::channel(10);
+        let (transport, rx) = ChannelDispatch::channel(10);
+        let dispatcher = Dispatcher::new(transport);
 
         // Drop the receiver
         drop(rx);
@@ -469,7 +625,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_dispatcher_dispatch_async() {
-        let (dispatcher, mut rx) = Dispatcher::channel(10);
+        let (transport, mut rx) = ChannelDispatch::channel(10);
+        let dispatcher = Dispatcher::new(transport);
 
         // Dispatch without waiting
         let input = TestInput {
@@ -492,10 +649,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_dispatcher_clone() {
-        let (dispatcher, _rx) = Dispatcher::channel(10);
+        let (transport, _rx) = ChannelDispatch::channel(10);
+        let dispatcher = Dispatcher::new(transport);
         let dispatcher2 = dispatcher.clone();
 
-        // Both should work (though channel is closed due to dropped rx)
+        // Both should share the same inner
         assert!(Arc::ptr_eq(&dispatcher.inner, &dispatcher2.inner));
     }
 
@@ -506,6 +664,9 @@ mod tests {
 
         let err = DispatchError::rejected("no DAG found");
         assert_eq!(format!("{}", err), "trigger rejected: no DAG found");
+
+        let err = DispatchError::transport("connection failed");
+        assert_eq!(format!("{}", err), "transport error: connection failed");
     }
 
     #[test]
@@ -520,5 +681,50 @@ mod tests {
 
         assert_eq!(event.trigger_name, "test");
         assert_eq!(event.input["key"], "value");
+    }
+
+    // Test custom transport implementation
+    #[derive(Clone)]
+    struct MockTransport {
+        should_fail: bool,
+    }
+
+    #[async_trait]
+    impl DispatchTransport for MockTransport {
+        async fn send(&self, event: TriggerEvent) -> Result<(), DispatchError> {
+            if self.should_fail {
+                Err(DispatchError::transport("mock failure"))
+            } else {
+                // Simulate successful send with immediate ack
+                event.response_tx.send(Ok(())).ok();
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_custom_transport_success() {
+        let transport = MockTransport { should_fail: false };
+        let dispatcher = Dispatcher::new(transport);
+
+        let input = TestInput {
+            name: "test".to_string(),
+        };
+        let result = dispatcher.dispatch::<TestTrigger>(input).await;
+
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_custom_transport_failure() {
+        let transport = MockTransport { should_fail: true };
+        let dispatcher = Dispatcher::new(transport);
+
+        let input = TestInput {
+            name: "test".to_string(),
+        };
+        let result = dispatcher.dispatch::<TestTrigger>(input).await;
+
+        assert!(matches!(result, Err(DispatchError::Transport(_))));
     }
 }
