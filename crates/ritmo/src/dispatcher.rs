@@ -201,6 +201,73 @@ impl DispatchError {
 }
 
 // ============================================================================
+// TriggerReceiver Trait
+// ============================================================================
+
+/// Trait for receiving trigger events on the scheduler side.
+///
+/// This is the counterpart to [`DispatchTransport`]. While the dispatcher
+/// uses `DispatchTransport` to send trigger events, the scheduler uses
+/// `TriggerReceiver` to receive them.
+///
+/// # Implementations
+///
+/// - [`ChannelTriggerReceiver`]: In-process communication via tokio channels
+/// - [`NoTriggerReceiver`]: No-op receiver for schedulers that don't need triggers
+/// - Future: `GrpcTriggerReceiver`, `RedisTriggerReceiver` for cross-process
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::{TriggerReceiver, ChannelDispatch};
+///
+/// // Create channel pair
+/// let (transport, receiver) = ChannelDispatch::channel(100);
+///
+/// // Use receiver in scheduler
+/// let scheduler = Scheduler::with_backend(backend)
+///     .with_trigger_receiver(receiver);
+/// ```
+#[async_trait]
+pub trait TriggerReceiver: Send + 'static {
+    /// Receive the next trigger event.
+    ///
+    /// Returns `Some(event)` when an event is available, or `None` when
+    /// the sender side has been dropped (channel closed).
+    async fn recv(&mut self) -> Option<TriggerEvent>;
+}
+
+// ============================================================================
+// NoTriggerReceiver (Default No-Op Receiver)
+// ============================================================================
+
+/// A no-op trigger receiver that never receives any events.
+///
+/// This is the default type parameter for [`Scheduler`] when no trigger
+/// receiver is configured. It allows creating a scheduler that doesn't
+/// listen to dispatch events.
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::{Scheduler, storage::InMemoryBackend};
+///
+/// // Scheduler without trigger receiver (default)
+/// let scheduler = Scheduler::with_backend(InMemoryBackend::new());
+/// // Type is Scheduler<InMemoryBackend, NoTriggerReceiver>
+/// ```
+#[derive(Debug, Default)]
+pub struct NoTriggerReceiver;
+
+#[async_trait]
+impl TriggerReceiver for NoTriggerReceiver {
+    async fn recv(&mut self) -> Option<TriggerEvent> {
+        // Never receives anything - returns None immediately to signal "closed"
+        None
+    }
+}
+
+// ============================================================================
 // DispatchTransport Trait
 // ============================================================================
 
@@ -275,16 +342,52 @@ impl ChannelDispatch {
 
     /// Create a channel dispatch and its corresponding receiver.
     ///
-    /// Returns a tuple of `(ChannelDispatch, Receiver)`. The receiver should
-    /// be passed to the scheduler.
+    /// Returns a tuple of `(ChannelDispatch, ChannelTriggerReceiver)`.
+    /// The receiver should be passed to the scheduler.
     ///
     /// # Arguments
     ///
     /// * `buffer_size` - Size of the channel buffer. Use a larger buffer for
     ///   high-throughput scenarios.
-    pub fn channel(buffer_size: usize) -> (Self, mpsc::Receiver<TriggerEvent>) {
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let (transport, receiver) = ChannelDispatch::channel(100);
+    /// let dispatcher = Dispatcher::new(transport);
+    /// let scheduler = Scheduler::with_backend(backend)
+    ///     .with_trigger_receiver(receiver);
+    /// ```
+    pub fn channel(buffer_size: usize) -> (Self, ChannelTriggerReceiver) {
         let (tx, rx) = mpsc::channel(buffer_size);
-        (Self::new(tx), rx)
+        (Self::new(tx), ChannelTriggerReceiver::new(rx))
+    }
+}
+
+// ============================================================================
+// ChannelTriggerReceiver (In-Process Receiver)
+// ============================================================================
+
+/// In-process trigger receiver using tokio channels.
+///
+/// This is the receiving counterpart to [`ChannelDispatch`]. Use
+/// [`ChannelDispatch::channel()`] to create a matching pair.
+#[derive(Debug)]
+pub struct ChannelTriggerReceiver {
+    rx: mpsc::Receiver<TriggerEvent>,
+}
+
+impl ChannelTriggerReceiver {
+    /// Create a new channel trigger receiver with the given receiver.
+    pub fn new(rx: mpsc::Receiver<TriggerEvent>) -> Self {
+        Self { rx }
+    }
+}
+
+#[async_trait]
+impl TriggerReceiver for ChannelTriggerReceiver {
+    async fn recv(&mut self) -> Option<TriggerEvent> {
+        self.rx.recv().await
     }
 }
 

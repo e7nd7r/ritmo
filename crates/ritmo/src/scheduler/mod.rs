@@ -83,11 +83,10 @@ pub use state::{
     ActiveExecution, DagExecution, DagStatus, ParseStatusError, TaskState, TaskStatus,
 };
 
-use std::marker::PhantomData;
-
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::dispatcher::{NoTriggerReceiver, TriggerReceiver};
 use crate::events::Event;
 use crate::storage::StorageBackend;
 
@@ -139,8 +138,39 @@ pub type ExecutionId = Uuid;
 /// let scheduler = Scheduler::with_backend(InMemoryBackend::new())
 ///     .with_config(config);
 /// ```
+/// Orchestrates DAG execution with dependency resolution and state management.
+///
+/// The Scheduler is generic over:
+/// - `B`: The storage backend for persistence
+/// - `R`: The trigger receiver for incoming dispatch events
+///
+/// # Type Parameters
+///
+/// * `B` - The storage backend type implementing [`StorageBackend`]
+/// * `R` - The trigger receiver type implementing [`TriggerReceiver`]
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::{
+///     scheduler::Scheduler,
+///     storage::InMemoryBackend,
+///     ChannelDispatch, ChannelTriggerReceiver, Dispatcher,
+/// };
+///
+/// // Create channel pair
+/// let (transport, trigger_rx) = ChannelDispatch::channel(100);
+///
+/// // Create dispatcher (for application use)
+/// let dispatcher = Dispatcher::new(transport);
+///
+/// // Create scheduler with trigger receiver
+/// let scheduler: Scheduler<_, ChannelTriggerReceiver> =
+///     Scheduler::with_backend(InMemoryBackend::new())
+///         .with_trigger_receiver(trigger_rx);
+/// ```
 #[derive(Debug)]
-pub struct Scheduler<B: StorageBackend> {
+pub struct Scheduler<B: StorageBackend, R: TriggerReceiver = NoTriggerReceiver> {
     /// Storage backend for persistence.
     backend: B,
 
@@ -153,11 +183,17 @@ pub struct Scheduler<B: StorageBackend> {
     /// This allows flexible consumption: CLI output, gRPC streaming, etc.
     message_tx: Option<mpsc::Sender<Event>>,
 
-    /// Phantom data for future extensions (e.g., executor type).
-    _phantom: PhantomData<()>,
+    /// Receiver for trigger events from the dispatcher.
+    ///
+    /// The dispatcher sends trigger events through this receiver when
+    /// external sources (HTTP handlers, Kafka consumers, etc.) dispatch
+    /// triggers. The scheduler processes these events to start DAG executions.
+    ///
+    /// Defaults to [`NoTriggerReceiver`] which never receives any events.
+    trigger_rx: R,
 }
 
-impl<B: StorageBackend> Scheduler<B> {
+impl<B: StorageBackend> Scheduler<B, NoTriggerReceiver> {
     /// Create a new Scheduler with the given backend and configuration.
     ///
     /// # Arguments
@@ -177,7 +213,7 @@ impl<B: StorageBackend> Scheduler<B> {
             backend,
             config,
             message_tx: None,
-            _phantom: PhantomData,
+            trigger_rx: NoTriggerReceiver,
         }
     }
 
@@ -195,7 +231,9 @@ impl<B: StorageBackend> Scheduler<B> {
     pub fn with_backend(backend: B) -> Self {
         Self::new(backend, SchedulerConfig::default())
     }
+}
 
+impl<B: StorageBackend, R: TriggerReceiver> Scheduler<B, R> {
     // ========================================================================
     // Lite Builder Methods
     // ========================================================================
@@ -250,6 +288,48 @@ impl<B: StorageBackend> Scheduler<B> {
         self
     }
 
+    /// Set the trigger receiver for incoming dispatch events (builder pattern).
+    ///
+    /// This method transforms the scheduler to use the specified trigger receiver.
+    /// The scheduler listens to this receiver for [`TriggerEvent`] messages
+    /// from the dispatcher. When a trigger is received, the scheduler:
+    /// 1. Matches the trigger to a registered DAG
+    /// 2. Starts a new DAG execution
+    /// 3. Sends acknowledgment back via the event's response channel
+    ///
+    /// Use [`ChannelDispatch::channel()`](crate::ChannelDispatch::channel) to
+    /// create a matching sender/receiver pair:
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use pergamini_orchestrator::{
+    ///     scheduler::Scheduler,
+    ///     storage::InMemoryBackend,
+    ///     ChannelDispatch, Dispatcher,
+    /// };
+    ///
+    /// // Create channel pair
+    /// let (transport, trigger_rx) = ChannelDispatch::channel(100);
+    ///
+    /// // Create dispatcher (for application use)
+    /// let dispatcher = Dispatcher::new(transport);
+    ///
+    /// // Create scheduler with trigger receiver (type inferred)
+    /// let scheduler = Scheduler::with_backend(InMemoryBackend::new())
+    ///     .with_trigger_receiver(trigger_rx);
+    ///
+    /// // Now dispatcher.dispatch::<MyTrigger>(input) will send to scheduler
+    /// ```
+    pub fn with_trigger_receiver<R2: TriggerReceiver>(self, rx: R2) -> Scheduler<B, R2> {
+        Scheduler {
+            backend: self.backend,
+            config: self.config,
+            message_tx: self.message_tx,
+            trigger_rx: rx,
+        }
+    }
+
     // ========================================================================
     // Accessors
     // ========================================================================
@@ -272,6 +352,14 @@ impl<B: StorageBackend> Scheduler<B> {
     /// Check if a message sender is configured.
     pub fn has_message_sender(&self) -> bool {
         self.message_tx.is_some()
+    }
+
+    /// Get a mutable reference to the trigger receiver.
+    ///
+    /// This is useful when the scheduler needs to poll the receiver
+    /// in its event loop.
+    pub fn trigger_receiver_mut(&mut self) -> &mut R {
+        &mut self.trigger_rx
     }
 
     // ========================================================================

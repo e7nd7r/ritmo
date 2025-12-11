@@ -46,7 +46,8 @@ pub mod types;
 
 pub use dag::*;
 pub use dispatcher::{
-    ChannelDispatch, DispatchError, DispatchTransport, Dispatcher, ExecutionId, TriggerEvent,
+    ChannelDispatch, ChannelTriggerReceiver, DispatchError, DispatchTransport, Dispatcher,
+    ExecutionId, NoTriggerReceiver, TriggerEvent, TriggerReceiver,
 };
 pub use error::*;
 pub use events::*;
