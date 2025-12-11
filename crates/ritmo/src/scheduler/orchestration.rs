@@ -702,6 +702,252 @@ pub fn is_rollback_complete(
     })
 }
 
+// ============================================================================
+// Task input assembly
+// ============================================================================
+
+/// Error type for input assembly failures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputAssemblyError {
+    /// A dependency task has not completed yet.
+    DependencyNotCompleted {
+        task_name: String,
+        dependency_name: String,
+    },
+    /// A dependency task completed but has no result.
+    DependencyMissingResult {
+        task_name: String,
+        dependency_name: String,
+    },
+    /// Task not found in DAG.
+    TaskNotFound { task_id: TaskId },
+}
+
+impl std::fmt::Display for InputAssemblyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InputAssemblyError::DependencyNotCompleted {
+                task_name,
+                dependency_name,
+            } => {
+                write!(
+                    f,
+                    "task '{}' dependency '{}' has not completed",
+                    task_name, dependency_name
+                )
+            }
+            InputAssemblyError::DependencyMissingResult {
+                task_name,
+                dependency_name,
+            } => {
+                write!(
+                    f,
+                    "task '{}' dependency '{}' completed but has no result",
+                    task_name, dependency_name
+                )
+            }
+            InputAssemblyError::TaskNotFound { task_id } => {
+                write!(f, "task with id {:?} not found in DAG", task_id)
+            }
+        }
+    }
+}
+
+impl std::error::Error for InputAssemblyError {}
+
+/// Context information passed to root tasks.
+///
+/// This is included in the `_ctx` field of root task input.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TaskExecutionContext {
+    /// Unique identifier for this DAG execution.
+    pub execution_id: Uuid,
+    /// Current attempt number (1-indexed).
+    pub attempt: u32,
+    /// Maximum allowed attempts.
+    pub max_attempts: u32,
+}
+
+/// Assemble the input JSON for a task.
+///
+/// This function constructs the input that will be passed to a task's executor
+/// based on whether it's a root task or has dependencies. All tasks receive
+/// execution context (`_ctx`).
+///
+/// # Root Task Input Structure
+///
+/// Root tasks (no dependencies) receive:
+/// ```json
+/// {
+///   "_trigger_<name>": { ... },  // Trigger output (one trigger per execution)
+///   "_dag": { ... },              // DAG-level fields from payload
+///   "_ctx": {                     // Execution context
+///     "execution_id": "...",
+///     "attempt": 1,
+///     "max_attempts": 3
+///   }
+/// }
+/// ```
+///
+/// Note: While a DAG can be registered with multiple triggers, each execution
+/// is started by exactly one trigger, so there will be at most one `_trigger_*` field.
+///
+/// # Non-Root Task Input Structure
+///
+/// Tasks with dependencies receive:
+/// ```json
+/// {
+///   "dependency_task_name": { ... },  // Output from completed dependency
+///   "another_dependency": { ... },    // Output from another dependency
+///   "_ctx": { ... }                   // Execution context (all tasks receive this)
+/// }
+/// ```
+///
+/// # Arguments
+///
+/// * `dag` - The DAG definition
+/// * `task_id` - The task to assemble input for
+/// * `task_states` - Current state of all tasks (for dependency outputs)
+/// * `execution` - The DAG execution (for payload and context)
+///
+/// # Returns
+///
+/// The assembled input JSON, or an error if dependencies are not satisfied.
+pub fn assemble_task_input(
+    dag: &Dag,
+    task_id: TaskId,
+    task_states: &[TaskState],
+    execution: &DagExecution,
+) -> Result<serde_json::Value, InputAssemblyError> {
+    let task = dag
+        .tasks
+        .get(&task_id)
+        .ok_or(InputAssemblyError::TaskNotFound { task_id })?;
+
+    // Check if this is a root task (no dependencies)
+    if task.depends_on.is_empty() {
+        assemble_root_task_input(task, execution)
+    } else {
+        assemble_dependent_task_input(dag, task, task_states, execution)
+    }
+}
+
+/// Assemble input for a root task (no dependencies).
+///
+/// Root tasks receive the trigger output, DAG fields, and execution context.
+fn assemble_root_task_input(
+    task: &crate::dag::Task,
+    execution: &DagExecution,
+) -> Result<serde_json::Value, InputAssemblyError> {
+    let mut input = serde_json::Map::new();
+
+    // Extract components from the execution payload
+    if let Some(payload_obj) = execution.payload.as_object() {
+        // Copy trigger output fields (_trigger_*)
+        for (key, value) in payload_obj {
+            if key.starts_with("_trigger_") {
+                input.insert(key.clone(), value.clone());
+            }
+        }
+
+        // Copy _dag if present
+        if let Some(dag_fields) = payload_obj.get("_dag") {
+            input.insert("_dag".to_string(), dag_fields.clone());
+        }
+    }
+
+    // Add execution context
+    let ctx = TaskExecutionContext {
+        execution_id: execution.id,
+        attempt: execution.attempt,
+        max_attempts: execution.max_attempts,
+    };
+    input.insert(
+        "_ctx".to_string(),
+        serde_json::to_value(ctx).unwrap_or_default(),
+    );
+
+    // Also include task-specific payload if it has meaningful content
+    if !task.payload.is_null() && task.payload != serde_json::json!({}) {
+        if let Some(task_payload) = task.payload.as_object() {
+            for (key, value) in task_payload {
+                // Don't overwrite special fields
+                if !key.starts_with('_') && !input.contains_key(key) {
+                    input.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+
+    Ok(serde_json::Value::Object(input))
+}
+
+/// Assemble input for a task with dependencies.
+///
+/// The input is constructed by collecting outputs from all completed dependencies,
+/// keyed by the dependency task's name, plus the execution context.
+fn assemble_dependent_task_input(
+    dag: &Dag,
+    task: &crate::dag::Task,
+    task_states: &[TaskState],
+    execution: &DagExecution,
+) -> Result<serde_json::Value, InputAssemblyError> {
+    let mut input = serde_json::Map::new();
+
+    // Build a map of task_id -> task_state for quick lookup
+    let state_by_id: std::collections::HashMap<TaskId, &TaskState> =
+        task_states.iter().map(|s| (s.task_id, s)).collect();
+
+    for dep_id in &task.depends_on {
+        // Get the dependency task definition to get its name
+        let dep_task = dag
+            .tasks
+            .get(dep_id)
+            .ok_or(InputAssemblyError::TaskNotFound { task_id: *dep_id })?;
+
+        // Get the dependency's state
+        let dep_state =
+            state_by_id
+                .get(dep_id)
+                .ok_or_else(|| InputAssemblyError::DependencyNotCompleted {
+                    task_name: task.name.clone(),
+                    dependency_name: dep_task.name.clone(),
+                })?;
+
+        // Verify dependency is completed
+        if dep_state.status != TaskStatus::Completed {
+            return Err(InputAssemblyError::DependencyNotCompleted {
+                task_name: task.name.clone(),
+                dependency_name: dep_task.name.clone(),
+            });
+        }
+
+        // Get the dependency's result
+        let result = dep_state.result.clone().ok_or_else(|| {
+            InputAssemblyError::DependencyMissingResult {
+                task_name: task.name.clone(),
+                dependency_name: dep_task.name.clone(),
+            }
+        })?;
+
+        // Add to input keyed by dependency task name
+        input.insert(dep_task.name.clone(), result);
+    }
+
+    // All tasks receive execution context
+    let ctx = TaskExecutionContext {
+        execution_id: execution.id,
+        attempt: execution.attempt,
+        max_attempts: execution.max_attempts,
+    };
+    input.insert(
+        "_ctx".to_string(),
+        serde_json::to_value(ctx).unwrap_or_default(),
+    );
+
+    Ok(serde_json::Value::Object(input))
+}
+
 /// Reset task states for a retry attempt.
 ///
 /// This function:
@@ -2398,6 +2644,338 @@ mod tests {
             new_tasks: vec![],
         };
         assert!(!incompatible.is_compatible());
+    }
+
+    // ========================================================================
+    // Input assembly tests
+    // ========================================================================
+
+    use super::{assemble_task_input, InputAssemblyError, TaskExecutionContext};
+
+    /// Create an execution with a given payload
+    fn create_execution_with_payload(payload: serde_json::Value) -> DagExecution {
+        DagExecution {
+            id: Uuid::now_v7(),
+            dag_name: "test".to_string(),
+            dag_version: "1.0".to_string(),
+            status: DagStatus::Running,
+            task_count: 3,
+            tasks_completed: 0,
+            tasks_failed: 0,
+            attempt: 1,
+            max_attempts: 3,
+            payload,
+            created_at: Utc::now(),
+            started_at: Some(Utc::now()),
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn test_assemble_root_task_input_basic() {
+        let dag = create_simple_dag();
+        let execution = create_execution_with_payload(json!({
+            "_trigger_create_account": {"account_name": "test-account"},
+            "_dag": {"tenant_id": "tenant-123"}
+        }));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        // Get the root task (A)
+        let root_task_id = get_task_id(&dag, "A");
+        let input = assemble_task_input(&dag, root_task_id, &task_states, &execution).unwrap();
+
+        // Verify trigger output is included
+        assert_eq!(
+            input["_trigger_create_account"]["account_name"],
+            "test-account"
+        );
+
+        // Verify DAG fields are included
+        assert_eq!(input["_dag"]["tenant_id"], "tenant-123");
+
+        // Verify context is included
+        assert!(input["_ctx"]["execution_id"].is_string());
+        assert_eq!(input["_ctx"]["attempt"], 1);
+        assert_eq!(input["_ctx"]["max_attempts"], 3);
+    }
+
+    #[test]
+    fn test_assemble_root_task_input_empty_payload() {
+        let dag = create_simple_dag();
+        let execution = create_execution_with_payload(json!({}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        let root_task_id = get_task_id(&dag, "A");
+        let input = assemble_task_input(&dag, root_task_id, &task_states, &execution).unwrap();
+
+        // Should still have context
+        assert!(input["_ctx"]["execution_id"].is_string());
+        assert_eq!(input["_ctx"]["attempt"], 1);
+
+        // No trigger or dag fields
+        assert!(input.get("_trigger_create_account").is_none());
+        assert!(input.get("_dag").is_none());
+    }
+
+    #[test]
+    fn test_assemble_dependent_task_input_single_dependency() {
+        let dag = create_simple_dag(); // A -> B, A -> C
+        let execution = create_execution_with_payload(json!({}));
+        let mut task_states = create_test_task_states(&dag, execution.id);
+
+        // Complete task A with a result
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        for state in task_states.iter_mut() {
+            if state.task_name == "A" {
+                state.result = Some(json!({"db_url": "postgres://...", "port": 5432}));
+            }
+        }
+
+        // Get task B (depends on A)
+        let task_b_id = get_task_id(&dag, "B");
+        let input = assemble_task_input(&dag, task_b_id, &task_states, &execution).unwrap();
+
+        // Input should contain A's output keyed by task name
+        assert_eq!(input["A"]["db_url"], "postgres://...");
+        assert_eq!(input["A"]["port"], 5432);
+
+        // All tasks (including dependent) should receive _ctx
+        assert!(input["_ctx"]["execution_id"].is_string());
+        assert_eq!(input["_ctx"]["attempt"], 1);
+        assert_eq!(input["_ctx"]["max_attempts"], 3);
+    }
+
+    #[test]
+    fn test_assemble_dependent_task_input_multiple_dependencies() {
+        let dag = create_diamond_dag(); // A -> B, A -> C, B -> D, C -> D
+        let execution = create_execution_with_payload(json!({}));
+        let mut task_states = create_test_task_states(&dag, execution.id);
+
+        // Complete A, B, C with results
+        for state in task_states.iter_mut() {
+            match state.task_name.as_str() {
+                "A" => {
+                    state.status = TaskStatus::Completed;
+                    state.result = Some(json!({"from_a": true}));
+                }
+                "B" => {
+                    state.status = TaskStatus::Completed;
+                    state.result = Some(json!({"from_b": "value_b"}));
+                }
+                "C" => {
+                    state.status = TaskStatus::Completed;
+                    state.result = Some(json!({"from_c": 42}));
+                }
+                _ => {}
+            }
+        }
+
+        // Get task D (depends on B and C)
+        let task_d_id = get_task_id(&dag, "D");
+        let input = assemble_task_input(&dag, task_d_id, &task_states, &execution).unwrap();
+
+        // Input should contain both B and C's outputs
+        assert_eq!(input["B"]["from_b"], "value_b");
+        assert_eq!(input["C"]["from_c"], 42);
+
+        // Should NOT contain A's output (D doesn't directly depend on A)
+        assert!(input.get("A").is_none());
+    }
+
+    #[test]
+    fn test_assemble_task_input_dependency_not_completed() {
+        let dag = create_simple_dag();
+        let execution = create_execution_with_payload(json!({}));
+        let task_states = create_test_task_states(&dag, execution.id);
+        // A is still Pending
+
+        // Get task B (depends on A)
+        let task_b_id = get_task_id(&dag, "B");
+        let result = assemble_task_input(&dag, task_b_id, &task_states, &execution);
+
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            InputAssemblyError::DependencyNotCompleted {
+                task_name,
+                dependency_name,
+            } => {
+                assert_eq!(task_name, "B");
+                assert_eq!(dependency_name, "A");
+            }
+            e => panic!("Expected DependencyNotCompleted, got {:?}", e),
+        }
+    }
+
+    #[test]
+    fn test_assemble_task_input_dependency_missing_result() {
+        let dag = create_simple_dag();
+        let execution = create_execution_with_payload(json!({}));
+        let mut task_states = create_test_task_states(&dag, execution.id);
+
+        // Mark A as completed but without a result
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        // Note: result stays None
+
+        let task_b_id = get_task_id(&dag, "B");
+        let result = assemble_task_input(&dag, task_b_id, &task_states, &execution);
+
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            InputAssemblyError::DependencyMissingResult {
+                task_name,
+                dependency_name,
+            } => {
+                assert_eq!(task_name, "B");
+                assert_eq!(dependency_name, "A");
+            }
+            e => panic!("Expected DependencyMissingResult, got {:?}", e),
+        }
+    }
+
+    #[test]
+    fn test_assemble_task_input_task_not_found() {
+        let dag = create_simple_dag();
+        let execution = create_execution_with_payload(json!({}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        // Use an invalid task ID
+        let invalid_id = TaskId(99999);
+        let result = assemble_task_input(&dag, invalid_id, &task_states, &execution);
+
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            InputAssemblyError::TaskNotFound { task_id } => {
+                assert_eq!(task_id, invalid_id);
+            }
+            e => panic!("Expected TaskNotFound, got {:?}", e),
+        }
+    }
+
+    #[test]
+    fn test_assemble_task_input_chain_dag() {
+        // Test with a chain: A -> B -> C -> D -> E
+        let dag = create_chain_dag();
+        let execution = create_execution_with_payload(json!({
+            "_trigger_start": {"initial": "data"},
+            "_dag": {"workflow_id": "w1"}
+        }));
+        let mut task_states = create_test_task_states(&dag, execution.id);
+
+        // A is root - should get trigger + dag + ctx
+        let task_a_id = get_task_id(&dag, "A");
+        let input_a = assemble_task_input(&dag, task_a_id, &task_states, &execution).unwrap();
+        assert_eq!(input_a["_trigger_start"]["initial"], "data");
+        assert_eq!(input_a["_dag"]["workflow_id"], "w1");
+        assert!(input_a["_ctx"]["execution_id"].is_string());
+
+        // Complete A
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        for state in task_states.iter_mut() {
+            if state.task_name == "A" {
+                state.result = Some(json!({"step_a": "done"}));
+            }
+        }
+
+        // B depends on A - should get A's output
+        let task_b_id = get_task_id(&dag, "B");
+        let input_b = assemble_task_input(&dag, task_b_id, &task_states, &execution).unwrap();
+        assert_eq!(input_b["A"]["step_a"], "done");
+
+        // Complete B
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Completed);
+        for state in task_states.iter_mut() {
+            if state.task_name == "B" {
+                state.result = Some(json!({"step_b": "processed"}));
+            }
+        }
+
+        // C depends on B - should get B's output only
+        let task_c_id = get_task_id(&dag, "C");
+        let input_c = assemble_task_input(&dag, task_c_id, &task_states, &execution).unwrap();
+        assert_eq!(input_c["B"]["step_b"], "processed");
+        assert!(input_c.get("A").is_none()); // C doesn't directly depend on A
+    }
+
+    #[test]
+    fn test_assemble_task_input_fanin_all_dependencies() {
+        // Fan-in: A, B, C, D, E all flow into F
+        let dag = create_fanin_dag();
+        let execution = create_execution_with_payload(json!({}));
+        let mut task_states = create_test_task_states(&dag, execution.id);
+
+        // Complete all root tasks with different results
+        for state in task_states.iter_mut() {
+            match state.task_name.as_str() {
+                "A" => {
+                    state.status = TaskStatus::Completed;
+                    state.result = Some(json!({"source": "A"}));
+                }
+                "B" => {
+                    state.status = TaskStatus::Completed;
+                    state.result = Some(json!({"source": "B"}));
+                }
+                "C" => {
+                    state.status = TaskStatus::Completed;
+                    state.result = Some(json!({"source": "C"}));
+                }
+                "D" => {
+                    state.status = TaskStatus::Completed;
+                    state.result = Some(json!({"source": "D"}));
+                }
+                "E" => {
+                    state.status = TaskStatus::Completed;
+                    state.result = Some(json!({"source": "E"}));
+                }
+                _ => {}
+            }
+        }
+
+        // F depends on A, B, C, D, E
+        let task_f_id = get_task_id(&dag, "F");
+        let input_f = assemble_task_input(&dag, task_f_id, &task_states, &execution).unwrap();
+
+        // All 5 dependencies should be in the input
+        assert_eq!(input_f["A"]["source"], "A");
+        assert_eq!(input_f["B"]["source"], "B");
+        assert_eq!(input_f["C"]["source"], "C");
+        assert_eq!(input_f["D"]["source"], "D");
+        assert_eq!(input_f["E"]["source"], "E");
+    }
+
+    #[test]
+    fn test_task_execution_context_serialization() {
+        let ctx = TaskExecutionContext {
+            execution_id: Uuid::nil(),
+            attempt: 2,
+            max_attempts: 5,
+        };
+
+        let json = serde_json::to_value(&ctx).unwrap();
+        assert_eq!(json["attempt"], 2);
+        assert_eq!(json["max_attempts"], 5);
+        assert!(json["execution_id"].is_string());
+    }
+
+    #[test]
+    fn test_input_assembly_error_display() {
+        let err1 = InputAssemblyError::DependencyNotCompleted {
+            task_name: "B".to_string(),
+            dependency_name: "A".to_string(),
+        };
+        assert!(err1.to_string().contains("B"));
+        assert!(err1.to_string().contains("A"));
+        assert!(err1.to_string().contains("not completed"));
+
+        let err2 = InputAssemblyError::DependencyMissingResult {
+            task_name: "C".to_string(),
+            dependency_name: "B".to_string(),
+        };
+        assert!(err2.to_string().contains("no result"));
+
+        let err3 = InputAssemblyError::TaskNotFound {
+            task_id: TaskId(42),
+        };
+        assert!(err3.to_string().contains("42"));
     }
 
     // ========================================================================

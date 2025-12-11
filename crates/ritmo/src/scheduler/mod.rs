@@ -653,14 +653,83 @@ impl<B: StorageBackend, R: TriggerReceiver> Scheduler<B, R> {
     /// }
     /// ```
     pub async fn tick(&self, _execution_id: &ExecutionId) -> DagResult<bool> {
-        // TODO: Full implementation requires Executor integration
-        // 1. Load execution from storage
-        // 2. Check if terminal state
-        // 3. Find ready tasks (uses find_ready_tasks from orchestration)
-        // 4. Execute ready tasks (up to max_parallelism)
-        // 5. Update task states
-        // 6. Update execution progress
-        // 7. Return true if work was done
+        // TODO: Full implementation requires Executor integration (DES-005)
+        //
+        // Implementation outline:
+        //
+        // 1. Load execution and DAG from storage/registry
+        //    let execution = self.get_execution(execution_id).await?
+        //        .ok_or(SchedulerError::ExecutionNotFound(*execution_id))?;
+        //    let dag = get_global_registry()
+        //        .get(&execution.dag_name, &execution.dag_version.parse()?)
+        //        .ok_or(SchedulerError::DagNotFound(...))?;
+        //
+        // 2. Check if execution is in a terminal state
+        //    if execution.status.is_terminal() {
+        //        return Ok(false); // No work to do
+        //    }
+        //
+        // 3. Transition from Pending to Running on first tick
+        //    if execution.status == DagStatus::Pending {
+        //        update_execution_status(&self.backend, &execution, DagStatus::Running).await?;
+        //    }
+        //
+        // 4. Load task states and find ready tasks
+        //    let task_states = load_task_states(&self.backend, execution_id).await?;
+        //    let ready_task_ids = find_ready_tasks(&dag, &task_states);
+        //
+        // 5. If no ready tasks and not all complete, check for failure/stuck state
+        //    if ready_task_ids.is_empty() {
+        //        let status = check_execution_status(&dag, &task_states);
+        //        // Handle Completed, Failed, or stuck scenarios
+        //        return Ok(false);
+        //    }
+        //
+        // 6. Limit to max_parallelism tasks
+        //    let tasks_to_run: Vec<_> = ready_task_ids
+        //        .into_iter()
+        //        .take(self.config.max_parallelism)
+        //        .collect();
+        //
+        // 7. For each ready task:
+        //    for task_id in tasks_to_run {
+        //        // a. Mark task as Running
+        //        mark_task_running(&self.backend, execution_id, task_id).await?;
+        //
+        //        // b. Assemble task input from trigger output + dependencies (DES007-17)
+        //        let input = orchestration::assemble_task_input(
+        //            &dag,
+        //            task_id,
+        //            &task_states,
+        //            &execution,
+        //        )?;
+        //
+        //        // c. Execute task via Executor trait (DES-005)
+        //        //    The executor returns TaskResult which contains:
+        //        //    - Success with output JSON (to store in task_state.result)
+        //        //    - Failure with error message
+        //        let result = executor.execute(&dag, task_id, input).await;
+        //
+        //        // d. Update task state based on result
+        //        match result {
+        //            Ok(output) => {
+        //                mark_task_completed(&self.backend, execution_id, task_id, output).await?;
+        //            }
+        //            Err(error) => {
+        //                mark_task_failed(&self.backend, execution_id, task_id, &error).await?;
+        //                // Check if DAG should retry or rollback
+        //                let action = handle_dag_failure(&dag, &task_states, &self.config);
+        //                // ... handle retry/rollback
+        //            }
+        //        }
+        //    }
+        //
+        // 8. Update execution progress
+        //    update_execution_progress(&self.backend, execution_id, &dag).await?;
+        //
+        // 9. Return true if we did any work
+        //    Ok(!tasks_to_run.is_empty())
+
         Ok(false)
     }
 
