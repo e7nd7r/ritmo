@@ -182,6 +182,31 @@ pub trait TaskOutput: serde::Serialize {
     fn output_schema() -> OutputSchema;
 }
 
+/// Trait for types that can be used as trigger outputs.
+///
+/// This trait is semantically identical to [`TaskOutput`] but is used for
+/// trigger output types. It enables schema validation for trigger outputs
+/// that are fed to root tasks.
+///
+/// # Deriving
+///
+/// Use the `#[derive(TriggerOutput)]` macro for automatic implementation:
+///
+/// ```ignore
+/// #[derive(Serialize, TriggerOutput)]
+/// struct CreateAccountOutput {
+///     account_id: Uuid,
+///     name: String,
+///     region: String,
+/// }
+/// ```
+///
+/// The type mappings are identical to [`TaskOutput`].
+pub trait TriggerOutput: serde::Serialize {
+    /// Returns the output schema for this type.
+    fn output_schema() -> OutputSchema;
+}
+
 /// Errors that can occur during schema validation.
 #[derive(Debug, Clone, Error, PartialEq)]
 pub enum SchemaError {
@@ -754,6 +779,102 @@ mod tests {
 
             // Empty object should work
             assert!(schema.validate(&json!({"data": {}})).is_ok());
+        }
+    }
+
+    // ========================================================================
+    // TriggerOutput derive macro tests
+    // ========================================================================
+
+    mod trigger_output_tests {
+        // Create an alias so the derive macro's generated code works inside the crate
+        extern crate self as pergamini_orchestrator;
+
+        use super::*;
+        use crate::TriggerOutput as TriggerOutputDerive;
+        use serde::Serialize;
+
+        #[derive(Serialize, TriggerOutputDerive)]
+        struct CreateAccountOutput {
+            account_id: String,
+            name: String,
+            region: String,
+        }
+
+        #[test]
+        fn test_derive_trigger_output() {
+            let schema = CreateAccountOutput::output_schema();
+
+            assert!(schema
+                .validate(&json!({
+                    "account_id": "acc_123",
+                    "name": "Test Account",
+                    "region": "us-east-1"
+                }))
+                .is_ok());
+
+            // Missing required field
+            assert!(schema
+                .validate(&json!({
+                    "account_id": "acc_123",
+                    "name": "Test Account"
+                }))
+                .is_err());
+        }
+
+        #[derive(Serialize, TriggerOutputDerive)]
+        struct PaymentTriggerOutput {
+            payment_id: String,
+            amount: u64,
+            currency: String,
+            metadata: Option<serde_json::Value>,
+        }
+
+        #[test]
+        fn test_derive_trigger_output_with_optional() {
+            let schema = PaymentTriggerOutput::output_schema();
+
+            // With metadata
+            assert!(schema
+                .validate(&json!({
+                    "payment_id": "pay_123",
+                    "amount": 1000,
+                    "currency": "USD",
+                    "metadata": {"source": "api"}
+                }))
+                .is_ok());
+
+            // Without metadata
+            assert!(schema
+                .validate(&json!({
+                    "payment_id": "pay_123",
+                    "amount": 1000,
+                    "currency": "USD"
+                }))
+                .is_ok());
+        }
+
+        #[derive(Serialize, TriggerOutputDerive)]
+        struct NestedTriggerChild {
+            id: String,
+        }
+
+        #[derive(Serialize, TriggerOutputDerive)]
+        struct NestedTriggerParent {
+            name: String,
+            child: NestedTriggerChild,
+        }
+
+        #[test]
+        fn test_derive_trigger_output_nested() {
+            let schema = NestedTriggerParent::output_schema();
+
+            assert!(schema
+                .validate(&json!({
+                    "name": "parent",
+                    "child": {"id": "child_1"}
+                }))
+                .is_ok());
         }
     }
 }

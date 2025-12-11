@@ -51,7 +51,7 @@ pub use dispatcher::{
 pub use error::*;
 pub use events::*;
 pub use extractors::{Dep, FromDeps, FromTaskContext, Input, InputError};
-pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType, TaskOutput};
+pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType, TaskOutput, TriggerOutput};
 pub use task_context::TaskContext;
 pub use task_registry::*;
 pub use trigger::{Trigger, TriggerContext, TriggerError};
@@ -71,6 +71,7 @@ pub use pergamini_orchestrator_macros::dag;
 pub use pergamini_orchestrator_macros::rollback_task;
 pub use pergamini_orchestrator_macros::task;
 pub use pergamini_orchestrator_macros::TaskOutput;
+pub use pergamini_orchestrator_macros::TriggerOutput;
 
 /// Marker trait for rollback tasks.
 ///
