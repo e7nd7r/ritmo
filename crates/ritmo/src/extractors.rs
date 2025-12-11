@@ -486,6 +486,428 @@ mod tests {
     }
 
     // ========================================================================
+    // Input<T> extractor - Extended tests (DES007-19)
+    // ========================================================================
+
+    #[test]
+    fn test_input_extraction_nested_structs() {
+        // Test deeply nested struct extraction
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct InnerConfig {
+            host: String,
+            port: u32,
+        }
+
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct DbOutput {
+            config: InnerConfig,
+            max_connections: u32,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            create_database: DbOutput,
+        }
+
+        let ctx = create_test_context(json!({
+            "create_database": {
+                "config": {
+                    "host": "localhost",
+                    "port": 5432
+                },
+                "max_connections": 100
+            }
+        }));
+
+        let Input(input) = Input::<TaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.create_database.config.host, "localhost");
+        assert_eq!(input.create_database.config.port, 5432);
+        assert_eq!(input.create_database.max_connections, 100);
+    }
+
+    #[test]
+    fn test_input_extraction_optional_fields() {
+        // Test with Option<T> fields that are present
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            required_field: String,
+            optional_field: Option<String>,
+            optional_number: Option<u32>,
+        }
+
+        let ctx = create_test_context(json!({
+            "required_field": "hello",
+            "optional_field": "world",
+            "optional_number": 42
+        }));
+
+        let Input(input) = Input::<TaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.required_field, "hello");
+        assert_eq!(input.optional_field, Some("world".to_string()));
+        assert_eq!(input.optional_number, Some(42));
+    }
+
+    #[test]
+    fn test_input_extraction_optional_fields_missing() {
+        // Test with Option<T> fields that are absent
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            required_field: String,
+            optional_field: Option<String>,
+            optional_number: Option<u32>,
+        }
+
+        let ctx = create_test_context(json!({
+            "required_field": "hello"
+        }));
+
+        let Input(input) = Input::<TaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.required_field, "hello");
+        assert_eq!(input.optional_field, None);
+        assert_eq!(input.optional_number, None);
+    }
+
+    #[test]
+    fn test_input_extraction_optional_fields_null() {
+        // Test with Option<T> fields that are explicitly null
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            required_field: String,
+            optional_field: Option<String>,
+        }
+
+        let ctx = create_test_context(json!({
+            "required_field": "hello",
+            "optional_field": null
+        }));
+
+        let Input(input) = Input::<TaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.required_field, "hello");
+        assert_eq!(input.optional_field, None);
+    }
+
+    #[test]
+    fn test_input_error_includes_field_path() {
+        // Test that error messages include the field path for nested errors
+        #[allow(dead_code)]
+        #[derive(Debug, Deserialize)]
+        struct Inner {
+            required_field: String,
+        }
+
+        #[allow(dead_code)]
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            nested: Inner,
+        }
+
+        let ctx = create_test_context(json!({
+            "nested": {
+                "wrong_field": "value"
+            }
+        }));
+
+        let result = Input::<TaskInput>::from_context(&ctx);
+        assert!(result.is_err());
+
+        let err_msg = result.unwrap_err().to_string();
+        // Error should mention the missing field
+        assert!(
+            err_msg.contains("required_field") || err_msg.contains("missing field"),
+            "Error message should include field name: {}",
+            err_msg
+        );
+    }
+
+    #[test]
+    fn test_input_error_nested_type_mismatch() {
+        // Test error on nested type mismatch
+        #[allow(dead_code)]
+        #[derive(Debug, Deserialize)]
+        struct Inner {
+            count: u32,
+        }
+
+        #[allow(dead_code)]
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            data: Inner,
+        }
+
+        let ctx = create_test_context(json!({
+            "data": {
+                "count": "not a number"
+            }
+        }));
+
+        let result = Input::<TaskInput>::from_context(&ctx);
+        assert!(result.is_err());
+
+        let err_msg = result.unwrap_err().to_string();
+        // Error should indicate type mismatch
+        assert!(
+            err_msg.contains("invalid type") || err_msg.contains("expected"),
+            "Error message should indicate type mismatch: {}",
+            err_msg
+        );
+    }
+
+    #[test]
+    fn test_input_extraction_root_task_structure() {
+        // Root tasks receive _trigger_*, _dag, and _ctx fields
+        #[derive(Debug, Deserialize)]
+        struct TriggerOutput {
+            tenant_id: String,
+            plan: String,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct DagFields {
+            dag_field: String,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct ExecutionContext {
+            execution_id: String,
+            attempt: u32,
+            max_attempts: u32,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct RootTaskInput {
+            #[serde(rename = "_trigger_create_tenant")]
+            trigger: TriggerOutput,
+            #[serde(rename = "_dag")]
+            dag: DagFields,
+            #[serde(rename = "_ctx")]
+            ctx: ExecutionContext,
+        }
+
+        let ctx = create_test_context(json!({
+            "_trigger_create_tenant": {
+                "tenant_id": "tenant-123",
+                "plan": "premium"
+            },
+            "_dag": {
+                "dag_field": "value"
+            },
+            "_ctx": {
+                "execution_id": "exec-456",
+                "attempt": 1,
+                "max_attempts": 3
+            }
+        }));
+
+        let Input(input) = Input::<RootTaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.trigger.tenant_id, "tenant-123");
+        assert_eq!(input.trigger.plan, "premium");
+        assert_eq!(input.dag.dag_field, "value");
+        assert_eq!(input.ctx.execution_id, "exec-456");
+        assert_eq!(input.ctx.attempt, 1);
+        assert_eq!(input.ctx.max_attempts, 3);
+    }
+
+    #[test]
+    fn test_input_extraction_multiple_dependencies() {
+        // Dependent tasks receive outputs from multiple dependencies
+        #[derive(Debug, Deserialize)]
+        struct DbOutput {
+            db_url: String,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct CacheOutput {
+            cache_host: String,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct ConfigOutput {
+            max_connections: u32,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct ExecutionContext {
+            execution_id: String,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct MultiDepInput {
+            create_database: DbOutput,
+            create_cache: CacheOutput,
+            load_config: ConfigOutput,
+            #[serde(rename = "_ctx")]
+            ctx: ExecutionContext,
+        }
+
+        let ctx = create_test_context(json!({
+            "create_database": {
+                "db_url": "postgres://localhost:5432"
+            },
+            "create_cache": {
+                "cache_host": "redis://localhost:6379"
+            },
+            "load_config": {
+                "max_connections": 50
+            },
+            "_ctx": {
+                "execution_id": "exec-789"
+            }
+        }));
+
+        let Input(input) = Input::<MultiDepInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.create_database.db_url, "postgres://localhost:5432");
+        assert_eq!(input.create_cache.cache_host, "redis://localhost:6379");
+        assert_eq!(input.load_config.max_connections, 50);
+        assert_eq!(input.ctx.execution_id, "exec-789");
+    }
+
+    #[test]
+    fn test_input_extraction_with_arrays() {
+        // Test extraction with array fields
+        #[derive(Debug, Deserialize)]
+        struct TaskOutput {
+            items: Vec<String>,
+            counts: Vec<u32>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            dependency: TaskOutput,
+        }
+
+        let ctx = create_test_context(json!({
+            "dependency": {
+                "items": ["a", "b", "c"],
+                "counts": [1, 2, 3]
+            }
+        }));
+
+        let Input(input) = Input::<TaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.dependency.items, vec!["a", "b", "c"]);
+        assert_eq!(input.dependency.counts, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn test_input_extraction_with_hashmap() {
+        // Test extraction with HashMap fields
+        use std::collections::HashMap;
+
+        #[derive(Debug, Deserialize)]
+        struct TaskOutput {
+            metadata: HashMap<String, String>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            dependency: TaskOutput,
+        }
+
+        let ctx = create_test_context(json!({
+            "dependency": {
+                "metadata": {
+                    "key1": "value1",
+                    "key2": "value2"
+                }
+            }
+        }));
+
+        let Input(input) = Input::<TaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(
+            input.dependency.metadata.get("key1"),
+            Some(&"value1".to_string())
+        );
+        assert_eq!(
+            input.dependency.metadata.get("key2"),
+            Some(&"value2".to_string())
+        );
+    }
+
+    #[test]
+    fn test_input_extraction_empty_object() {
+        // Test extraction when input is empty object
+        #[derive(Debug, Deserialize)]
+        struct EmptyInput {}
+
+        let ctx = create_test_context(json!({}));
+
+        let result = Input::<EmptyInput>::from_context(&ctx);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_input_extraction_with_default() {
+        // Test extraction with #[serde(default)] fields
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            name: String,
+            #[serde(default)]
+            count: u32,
+            #[serde(default)]
+            enabled: bool,
+        }
+
+        let ctx = create_test_context(json!({
+            "name": "test"
+        }));
+
+        let Input(input) = Input::<TaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.name, "test");
+        assert_eq!(input.count, 0); // default for u32
+        assert!(!input.enabled); // default for bool
+    }
+
+    #[test]
+    fn test_input_extraction_with_flatten() {
+        // Test extraction with #[serde(flatten)]
+        #[derive(Debug, Deserialize)]
+        struct CommonFields {
+            id: String,
+            name: String,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            #[serde(flatten)]
+            common: CommonFields,
+            extra: String,
+        }
+
+        let ctx = create_test_context(json!({
+            "id": "123",
+            "name": "test",
+            "extra": "extra_value"
+        }));
+
+        let Input(input) = Input::<TaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.common.id, "123");
+        assert_eq!(input.common.name, "test");
+        assert_eq!(input.extra, "extra_value");
+    }
+
+    #[test]
+    fn test_input_extraction_raw_json_value() {
+        // Test extraction of raw serde_json::Value for dynamic schemas
+        #[derive(Debug, Deserialize)]
+        struct TaskInput {
+            known_field: String,
+            dynamic_data: serde_json::Value,
+        }
+
+        let ctx = create_test_context(json!({
+            "known_field": "hello",
+            "dynamic_data": {
+                "any": "structure",
+                "works": ["here", 123, true]
+            }
+        }));
+
+        let Input(input) = Input::<TaskInput>::from_context(&ctx).unwrap();
+        assert_eq!(input.known_field, "hello");
+        assert_eq!(input.dynamic_data["any"], "structure");
+        assert!(input.dynamic_data["works"].is_array());
+    }
+
+    // ========================================================================
     // Dep<T> extractor tests
     // ========================================================================
 
