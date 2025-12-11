@@ -1,0 +1,804 @@
+//! Integration tests for full DAG flow from trigger to completion.
+//!
+//! Tests the complete flow: trigger dispatch → scheduling → task states → dependency resolution.
+//! Uses real macros (#[dag], #[task]) for triggered DAGs, and test_utils for dependency tests.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use pergamini_orchestrator::dag::{Dag, Task};
+use pergamini_orchestrator::scheduler::{
+    get_schema_mismatch_tasks, DagStatus, Scheduler, TaskStatus, DAG_EXECUTIONS_COLLECTION,
+    TASK_STATES_COLLECTION,
+};
+use pergamini_orchestrator::schema::{OutputSchema, SchemaField, SchemaType};
+use pergamini_orchestrator::storage::{InMemoryBackend, StorageBackend};
+use pergamini_orchestrator::types::RetryConfig;
+use pergamini_orchestrator::{
+    dag, task, ChannelDispatch, Dispatcher, EventSender, ExecutionId, TaskResult, Trigger,
+    TriggerContext, TriggerError, TriggerEvent, TriggerReceiver,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::oneshot;
+
+// ============================================================================
+// Minimal Trigger Definitions (for triggered DAG tests)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ProvisionInput {
+    tenant_id: String,
+    plan: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ProvisionOutput {
+    tenant_id: String,
+    plan: String,
+    execution_id: uuid::Uuid,
+}
+
+struct ProvisionTrigger;
+
+#[async_trait::async_trait]
+impl Trigger for ProvisionTrigger {
+    type Input = ProvisionInput;
+    type Output = ProvisionOutput;
+
+    async fn execute(
+        input: Self::Input,
+        ctx: TriggerContext,
+    ) -> Result<Self::Output, TriggerError> {
+        Ok(ProvisionOutput {
+            tenant_id: input.tenant_id,
+            plan: input.plan,
+            execution_id: ctx.execution_id,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UpgradeInput {
+    tenant_id: String,
+    new_plan: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UpgradeOutput {
+    tenant_id: String,
+    plan: String,
+    execution_id: uuid::Uuid,
+}
+
+struct UpgradeTrigger;
+
+#[async_trait::async_trait]
+impl Trigger for UpgradeTrigger {
+    type Input = UpgradeInput;
+    type Output = UpgradeOutput;
+
+    async fn execute(
+        input: Self::Input,
+        ctx: TriggerContext,
+    ) -> Result<Self::Output, TriggerError> {
+        Ok(UpgradeOutput {
+            tenant_id: input.tenant_id,
+            plan: input.new_plan,
+            execution_id: ctx.execution_id,
+        })
+    }
+}
+
+// ============================================================================
+// Triggered DAGs (using macros)
+// ============================================================================
+
+/// Simple linear DAG: root → leaf
+#[dag(name = "triggered_linear", version = "1.0", triggers = [ProvisionTrigger])]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TriggeredLinearDag {
+    pub tenant_id: String,
+    pub plan: String,
+    pub execution_id: uuid::Uuid,
+}
+
+#[task(dag = TriggeredLinearDag, idempotent = true)]
+async fn root_task(
+    _ctx: &TriggeredLinearDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"step": "root_complete"}))
+}
+
+#[task(dag = TriggeredLinearDag, depends_on = [root_task], idempotent = true)]
+async fn leaf_task(
+    _ctx: &TriggeredLinearDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"step": "leaf_complete"}))
+}
+
+/// Multi-dependency DAG: C depends on A and B
+#[dag(name = "triggered_multi_dep", version = "1.0", triggers = [ProvisionTrigger])]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TriggeredMultiDepDag {
+    pub tenant_id: String,
+    pub plan: String,
+    pub execution_id: uuid::Uuid,
+}
+
+#[task(dag = TriggeredMultiDepDag, idempotent = true)]
+async fn dep_task_a(
+    _ctx: &TriggeredMultiDepDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"from": "A"}))
+}
+
+#[task(dag = TriggeredMultiDepDag, idempotent = true)]
+async fn dep_task_b(
+    _ctx: &TriggeredMultiDepDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"from": "B"}))
+}
+
+#[task(dag = TriggeredMultiDepDag, depends_on = [dep_task_a, dep_task_b], idempotent = true)]
+async fn dep_task_c(
+    _ctx: &TriggeredMultiDepDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"from": "C"}))
+}
+
+/// DAG with multiple triggers
+#[dag(name = "multi_trigger", version = "1.0", triggers = [ProvisionTrigger, UpgradeTrigger])]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MultiTriggerDag {
+    pub tenant_id: String,
+    pub plan: String,
+    pub execution_id: uuid::Uuid,
+}
+
+#[task(dag = MultiTriggerDag, idempotent = true)]
+async fn multi_trigger_task(
+    _ctx: &MultiTriggerDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"done": true}))
+}
+
+// ============================================================================
+// Tests: Simple DAG Flow (trigger → root → leaf)
+// ============================================================================
+
+#[tokio::test]
+async fn test_simple_dag_trigger_to_scheduling() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let execution_id = ExecutionId::new();
+    let (response_tx, response_rx) = oneshot::channel();
+
+    let event = TriggerEvent {
+        execution_id,
+        dag_name: "triggered_linear".to_string(),
+        trigger_name: "ProvisionTrigger".to_string(),
+        input: json!({"tenant_id": "t-001", "plan": "enterprise"}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+
+    let response = response_rx.await.expect("should receive response");
+    assert!(response.is_ok(), "trigger should succeed: {:?}", response);
+
+    let execution = scheduler
+        .get_execution(&execution_id.as_uuid())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(execution.dag_name, "triggered_linear");
+    assert_eq!(execution.status, DagStatus::Pending);
+    assert_eq!(execution.task_count, 2);
+}
+
+#[tokio::test]
+async fn test_simple_dag_task_states_initialized() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let execution_id = ExecutionId::new();
+    let (response_tx, response_rx) = oneshot::channel();
+
+    let event = TriggerEvent {
+        execution_id,
+        dag_name: "triggered_linear".to_string(),
+        trigger_name: "ProvisionTrigger".to_string(),
+        input: json!({"tenant_id": "t-002", "plan": "starter"}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+    response_rx.await.unwrap().unwrap();
+
+    let task_states = scheduler
+        .get_task_states(&execution_id.as_uuid())
+        .await
+        .unwrap();
+
+    assert_eq!(task_states.len(), 2);
+    assert!(task_states.iter().all(|t| t.status == TaskStatus::Pending));
+
+    let names: Vec<&str> = task_states.iter().map(|t| t.task_name.as_str()).collect();
+    assert!(names.contains(&"root_task"));
+    assert!(names.contains(&"leaf_task"));
+}
+
+#[tokio::test]
+async fn test_simple_dag_dependency_resolution() {
+    let dag = TriggeredLinearDag {
+        tenant_id: "test".into(),
+        plan: "test".into(),
+        execution_id: uuid::Uuid::nil(),
+    }
+    .into_dag();
+
+    // Initially only root_task should be ready
+    let ready = dag.ready_tasks(&HashSet::new());
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].name, "root_task");
+
+    // After root completes, leaf should be ready
+    let root_id = dag
+        .tasks
+        .values()
+        .find(|t| t.name == "root_task")
+        .unwrap()
+        .id;
+    let mut completed = HashSet::new();
+    completed.insert(root_id);
+
+    let ready = dag.ready_tasks(&completed);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].name, "leaf_task");
+}
+
+// ============================================================================
+// Tests: Multi-Dependency (C depends on A and B)
+// ============================================================================
+
+#[tokio::test]
+async fn test_multi_dep_dag_scheduling() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let execution_id = ExecutionId::new();
+    let (response_tx, response_rx) = oneshot::channel();
+
+    let event = TriggerEvent {
+        execution_id,
+        dag_name: "triggered_multi_dep".to_string(),
+        trigger_name: "ProvisionTrigger".to_string(),
+        input: json!({"tenant_id": "multi", "plan": "pro"}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+    response_rx.await.unwrap().unwrap();
+
+    let execution = scheduler
+        .get_execution(&execution_id.as_uuid())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(execution.task_count, 3);
+}
+
+#[tokio::test]
+async fn test_multi_dep_resolution() {
+    let dag = TriggeredMultiDepDag {
+        tenant_id: "test".into(),
+        plan: "test".into(),
+        execution_id: uuid::Uuid::nil(),
+    }
+    .into_dag();
+
+    // A and B should be ready initially (no deps)
+    let ready = dag.ready_tasks(&HashSet::new());
+    let ready_names: Vec<&str> = ready.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(ready.len(), 2);
+    assert!(ready_names.contains(&"dep_task_a"));
+    assert!(ready_names.contains(&"dep_task_b"));
+
+    // After only A completes, C should NOT be ready
+    let id_a = dag
+        .tasks
+        .values()
+        .find(|t| t.name == "dep_task_a")
+        .unwrap()
+        .id;
+    let mut completed = HashSet::new();
+    completed.insert(id_a);
+
+    let ready = dag.ready_tasks(&completed);
+    let ready_names: Vec<&str> = ready.iter().map(|t| t.name.as_str()).collect();
+    assert!(ready_names.contains(&"dep_task_b"));
+    assert!(!ready_names.contains(&"dep_task_c"));
+
+    // After both A and B complete, C should be ready
+    let id_b = dag
+        .tasks
+        .values()
+        .find(|t| t.name == "dep_task_b")
+        .unwrap()
+        .id;
+    completed.insert(id_b);
+
+    let ready = dag.ready_tasks(&completed);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].name, "dep_task_c");
+}
+
+// ============================================================================
+// Tests: Multiple Triggers (same DAG, different triggers)
+// ============================================================================
+
+#[tokio::test]
+async fn test_multiple_triggers_provision() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let execution_id = ExecutionId::new();
+    let (response_tx, response_rx) = oneshot::channel();
+
+    let event = TriggerEvent {
+        execution_id,
+        dag_name: "multi_trigger".to_string(),
+        trigger_name: "ProvisionTrigger".to_string(),
+        input: json!({"tenant_id": "new", "plan": "enterprise"}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+    response_rx.await.unwrap().unwrap();
+
+    let execution = scheduler
+        .get_execution(&execution_id.as_uuid())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(execution.dag_name, "multi_trigger");
+}
+
+#[tokio::test]
+async fn test_multiple_triggers_upgrade() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let execution_id = ExecutionId::new();
+    let (response_tx, response_rx) = oneshot::channel();
+
+    let event = TriggerEvent {
+        execution_id,
+        dag_name: "multi_trigger".to_string(),
+        trigger_name: "UpgradeTrigger".to_string(),
+        input: json!({"tenant_id": "existing", "new_plan": "enterprise"}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+    response_rx.await.unwrap().unwrap();
+
+    let execution = scheduler
+        .get_execution(&execution_id.as_uuid())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(execution.dag_name, "multi_trigger");
+}
+
+#[tokio::test]
+async fn test_wrong_trigger_for_dag() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let (response_tx, response_rx) = oneshot::channel();
+
+    // UpgradeTrigger is not registered for triggered_linear
+    let event = TriggerEvent {
+        execution_id: ExecutionId::new(),
+        dag_name: "triggered_linear".to_string(),
+        trigger_name: "UpgradeTrigger".to_string(),
+        input: json!({"tenant_id": "x", "new_plan": "y"}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+
+    let response = response_rx.await.unwrap();
+    assert!(response.is_err());
+    assert!(response.unwrap_err().contains("not registered"));
+}
+
+#[tokio::test]
+async fn test_concurrent_different_triggers() {
+    let (transport, mut rx) = ChannelDispatch::channel(100);
+    let dispatcher = Dispatcher::new(transport);
+    let backend = InMemoryBackend::new();
+    let scheduler = Arc::new(Scheduler::with_backend(backend));
+
+    let (id1, rx1) = dispatcher
+        .dispatch_async::<ProvisionTrigger>(
+            "multi_trigger",
+            ProvisionInput {
+                tenant_id: "t1".into(),
+                plan: "starter".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let (id2, rx2) = dispatcher
+        .dispatch_async::<UpgradeTrigger>(
+            "multi_trigger",
+            UpgradeInput {
+                tenant_id: "t2".into(),
+                new_plan: "pro".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    // Process both events
+    for _ in 0..2 {
+        if let Some(event) = rx.recv().await {
+            scheduler.handle_trigger_event(event).await;
+        }
+    }
+
+    rx1.await.unwrap().unwrap();
+    rx2.await.unwrap().unwrap();
+
+    assert!(scheduler
+        .get_execution(&id1.as_uuid())
+        .await
+        .unwrap()
+        .is_some());
+    assert!(scheduler
+        .get_execution(&id2.as_uuid())
+        .await
+        .unwrap()
+        .is_some());
+}
+
+// ============================================================================
+// Tests: Input Validation
+// ============================================================================
+
+#[tokio::test]
+async fn test_trigger_input_missing_field() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let (response_tx, response_rx) = oneshot::channel();
+
+    // Missing "plan" field
+    let event = TriggerEvent {
+        execution_id: ExecutionId::new(),
+        dag_name: "triggered_linear".to_string(),
+        trigger_name: "ProvisionTrigger".to_string(),
+        input: json!({"tenant_id": "test"}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+
+    let response = response_rx.await.unwrap();
+    assert!(response.is_err());
+    assert!(response.unwrap_err().contains("trigger execution failed"));
+}
+
+#[tokio::test]
+async fn test_trigger_input_wrong_type() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let (response_tx, response_rx) = oneshot::channel();
+
+    // "plan" should be string, not number
+    let event = TriggerEvent {
+        execution_id: ExecutionId::new(),
+        dag_name: "triggered_linear".to_string(),
+        trigger_name: "ProvisionTrigger".to_string(),
+        input: json!({"tenant_id": "test", "plan": 123}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+
+    let response = response_rx.await.unwrap();
+    assert!(response.is_err());
+}
+
+// ============================================================================
+// Tests: Recovery (using test_utils DAGs for schema tests)
+// ============================================================================
+
+#[tokio::test]
+async fn test_find_incomplete_after_trigger() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let execution_id = ExecutionId::new();
+    let (response_tx, response_rx) = oneshot::channel();
+
+    let event = TriggerEvent {
+        execution_id,
+        dag_name: "triggered_linear".to_string(),
+        trigger_name: "ProvisionTrigger".to_string(),
+        input: json!({"tenant_id": "resume", "plan": "pro"}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+    response_rx.await.unwrap().unwrap();
+
+    // Set to Running
+    let mut execution = scheduler
+        .get_execution(&execution_id.as_uuid())
+        .await
+        .unwrap()
+        .unwrap();
+    execution.status = DagStatus::Running;
+    scheduler
+        .backend()
+        .set(
+            DAG_EXECUTIONS_COLLECTION,
+            &execution.id.to_string(),
+            &execution,
+        )
+        .await
+        .unwrap();
+
+    let incomplete = scheduler.find_incomplete().await.unwrap();
+    assert_eq!(incomplete.len(), 1);
+    assert_eq!(incomplete[0].id, execution_id.as_uuid());
+}
+
+#[tokio::test]
+async fn test_schema_mismatch_detection() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    // Create DAG with output schema
+    let mut dag = pergamini_orchestrator::dag::Dag::new("schema_test").with_version("1.0");
+
+    let mut task = pergamini_orchestrator::dag::Task::new(
+        "my_task",
+        json!({}),
+        pergamini_orchestrator::types::RetryConfig::default(),
+        None,
+        |_events: EventSender| Box::pin(async { Ok(json!({})) }),
+    );
+
+    let field_map = [(
+        "required_field".to_string(),
+        SchemaField::required(SchemaType::String),
+    )]
+    .into_iter()
+    .collect();
+    task.output_schema = Some(OutputSchema::new(SchemaType::Object(field_map)));
+    dag.add_task(task);
+
+    let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+    // Mark task completed with old result (missing required_field)
+    let mut task_states = scheduler.get_task_states(&execution_id).await.unwrap();
+    task_states[0].status = TaskStatus::Completed;
+    task_states[0].result = Some(json!({"old_field": "value"}));
+    scheduler
+        .backend()
+        .set(
+            TASK_STATES_COLLECTION,
+            &task_states[0].storage_key(),
+            &task_states[0],
+        )
+        .await
+        .unwrap();
+
+    let task_states = scheduler.get_task_states(&execution_id).await.unwrap();
+    let mismatched = get_schema_mismatch_tasks(&task_states, &dag);
+
+    assert_eq!(mismatched.len(), 1);
+    assert_eq!(mismatched[0], "my_task");
+}
+
+#[tokio::test]
+async fn test_resume_resets_schema_mismatches() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let mut dag = pergamini_orchestrator::dag::Dag::new("rerun_test")
+        .with_version("1.0")
+        .with_rerun_on_schema_mismatch(true);
+
+    let mut task = pergamini_orchestrator::dag::Task::new(
+        "rerun_task",
+        json!({}),
+        pergamini_orchestrator::types::RetryConfig::default(),
+        None,
+        |_events: EventSender| Box::pin(async { Ok(json!({})) }),
+    );
+
+    let field_map = [(
+        "new_field".to_string(),
+        SchemaField::required(SchemaType::String),
+    )]
+    .into_iter()
+    .collect();
+    task.output_schema = Some(OutputSchema::new(SchemaType::Object(field_map)));
+    dag.add_task(task);
+
+    let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+    // Mark completed with mismatched result
+    let mut task_states = scheduler.get_task_states(&execution_id).await.unwrap();
+    task_states[0].status = TaskStatus::Completed;
+    task_states[0].result = Some(json!({"wrong_field": "x"}));
+    scheduler
+        .backend()
+        .set(
+            TASK_STATES_COLLECTION,
+            &task_states[0].storage_key(),
+            &task_states[0],
+        )
+        .await
+        .unwrap();
+
+    // Set execution to Running
+    let mut execution = scheduler
+        .get_execution(&execution_id)
+        .await
+        .unwrap()
+        .unwrap();
+    execution.status = DagStatus::Running;
+    scheduler
+        .backend()
+        .set(
+            DAG_EXECUTIONS_COLLECTION,
+            &execution.id.to_string(),
+            &execution,
+        )
+        .await
+        .unwrap();
+
+    // Resume with dag
+    let _ = scheduler.resume_with_dag(&execution_id, &dag).await;
+
+    // Task should be reset to Pending
+    let task_states = scheduler.get_task_states(&execution_id).await.unwrap();
+    assert_eq!(task_states[0].status, TaskStatus::Pending);
+}
+
+// ============================================================================
+// Helper Functions (replicate test_utils locally)
+// ============================================================================
+
+fn dummy_executor(
+    _events: EventSender,
+) -> futures::future::BoxFuture<'static, TaskResult<serde_json::Value>> {
+    Box::pin(async { Ok(json!({})) })
+}
+
+fn create_diamond_dag() -> Dag {
+    let mut dag = Dag::new("diamond").with_version("1.0");
+
+    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_d = Task::new("D", json!({}), RetryConfig::default(), None, dummy_executor);
+
+    let id_a = dag.add_task(task_a);
+    let id_b = dag.add_task(task_b);
+    let id_c = dag.add_task(task_c);
+    let id_d = dag.add_task(task_d);
+
+    dag.add_dependency(id_b, id_a);
+    dag.add_dependency(id_c, id_a);
+    dag.add_dependency(id_d, id_b);
+    dag.add_dependency(id_d, id_c);
+
+    dag
+}
+
+fn create_simple_dag() -> Dag {
+    let mut dag = Dag::new("simple").with_version("1.0");
+
+    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+
+    let id_a = dag.add_task(task_a);
+    let id_b = dag.add_task(task_b);
+    let id_c = dag.add_task(task_c);
+
+    dag.add_dependency(id_b, id_a);
+    dag.add_dependency(id_c, id_a);
+
+    dag
+}
+
+fn get_task_id(dag: &Dag, name: &str) -> pergamini_orchestrator::types::TaskId {
+    dag.tasks
+        .values()
+        .find(|t| t.name == name)
+        .unwrap_or_else(|| panic!("Task '{}' not found", name))
+        .id
+}
+
+// ============================================================================
+// Tests: Dependency Resolution with programmatic DAGs
+// ============================================================================
+
+#[tokio::test]
+async fn test_diamond_dag_resolution() {
+    let dag = create_diamond_dag();
+
+    // Initially only A should be ready
+    let ready = dag.ready_tasks(&HashSet::new());
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].name, "A");
+
+    // After A, both B and C ready
+    let id_a = get_task_id(&dag, "A");
+    let mut completed = HashSet::new();
+    completed.insert(id_a);
+
+    let ready = dag.ready_tasks(&completed);
+    assert_eq!(ready.len(), 2);
+    let names: Vec<&str> = ready.iter().map(|t| t.name.as_str()).collect();
+    assert!(names.contains(&"B"));
+    assert!(names.contains(&"C"));
+
+    // After A and B, only C ready (D needs both B and C)
+    let id_b = get_task_id(&dag, "B");
+    completed.insert(id_b);
+
+    let ready = dag.ready_tasks(&completed);
+    let names: Vec<&str> = ready.iter().map(|t| t.name.as_str()).collect();
+    assert!(names.contains(&"C"));
+    assert!(!names.contains(&"D"));
+
+    // After A, B, C → D ready
+    let id_c = get_task_id(&dag, "C");
+    completed.insert(id_c);
+
+    let ready = dag.ready_tasks(&completed);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].name, "D");
+}
+
+#[tokio::test]
+async fn test_simple_dag_scheduling() {
+    let backend = InMemoryBackend::new();
+    let scheduler = Scheduler::with_backend(backend);
+
+    let dag = create_simple_dag();
+    let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+    let execution = scheduler
+        .get_execution(&execution_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(execution.dag_name, "simple");
+    assert_eq!(execution.task_count, 3);
+
+    let task_states = scheduler.get_task_states(&execution_id).await.unwrap();
+    assert_eq!(task_states.len(), 3);
+    assert!(task_states.iter().all(|t| t.status == TaskStatus::Pending));
+}
