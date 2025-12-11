@@ -249,6 +249,124 @@ where
     }
 }
 
+// ============================================================================
+// FromDeps implementations for common types
+// ============================================================================
+
+/// `Option<T>` implementation for soft failure.
+///
+/// If extraction of `T` fails, returns `Ok(None)` instead of an error.
+/// This is useful for optional dependencies that may or may not be available.
+///
+/// # Example
+///
+/// ```ignore
+/// // Optional cache dependency - task works with or without it
+/// #[task(dag = MyDag)]
+/// async fn my_task(
+///     ctx: TaskContext<MyDag>,
+///     cache: Option<Dep<CachePool>>,
+/// ) -> TaskResult<Output> {
+///     if let Some(Dep(cache)) = cache {
+///         // Use cache if available
+///     }
+///     // Continue without cache...
+/// }
+/// ```
+#[async_trait]
+impl<S, T> FromDeps<S> for Option<T>
+where
+    S: Send + Sync,
+    T: FromDeps<S>,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_deps(state: &S) -> Result<Self, Self::Rejection> {
+        match T::from_deps(state).await {
+            Ok(value) => Ok(Some(value)),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+/// Tuple implementation for extracting two dependencies.
+///
+/// Both dependencies are extracted concurrently using `tokio::join!`.
+/// If either extraction fails, the error from the first failing extractor is returned.
+///
+/// # Example
+///
+/// ```ignore
+/// #[task(dag = MyDag)]
+/// async fn my_task(
+///     ctx: TaskContext<MyDag>,
+///     (Dep(db), Dep(cloud)): (Dep<DbPool>, Dep<CloudProvider>),
+/// ) -> TaskResult<Output> {
+///     // Use both dependencies...
+/// }
+/// ```
+#[async_trait]
+impl<S, T1, T2> FromDeps<S> for (T1, T2)
+where
+    S: Send + Sync,
+    T1: FromDeps<S>,
+    T2: FromDeps<S>,
+    T1::Rejection: Send,
+    T2::Rejection: Send,
+{
+    type Rejection = crate::TaskError;
+
+    async fn from_deps(state: &S) -> Result<Self, Self::Rejection> {
+        let (r1, r2) = tokio::join!(T1::from_deps(state), T2::from_deps(state));
+
+        Ok((r1.map_err(Into::into)?, r2.map_err(Into::into)?))
+    }
+}
+
+/// Tuple implementation for extracting three dependencies.
+///
+/// All dependencies are extracted concurrently using `tokio::join!`.
+/// If any extraction fails, the error from the first failing extractor is returned.
+///
+/// # Example
+///
+/// ```ignore
+/// #[task(dag = MyDag)]
+/// async fn my_task(
+///     ctx: TaskContext<MyDag>,
+///     (Dep(db), Dep(cloud), Dep(cache)): (Dep<DbPool>, Dep<CloudProvider>, Dep<Cache>),
+/// ) -> TaskResult<Output> {
+///     // Use all three dependencies...
+/// }
+/// ```
+#[async_trait]
+impl<S, T1, T2, T3> FromDeps<S> for (T1, T2, T3)
+where
+    S: Send + Sync,
+    T1: FromDeps<S>,
+    T2: FromDeps<S>,
+    T3: FromDeps<S>,
+    T1::Rejection: Send,
+    T2::Rejection: Send,
+    T3::Rejection: Send,
+{
+    type Rejection = crate::TaskError;
+
+    async fn from_deps(state: &S) -> Result<Self, Self::Rejection> {
+        let (r1, r2, r3) = tokio::join!(
+            T1::from_deps(state),
+            T2::from_deps(state),
+            T3::from_deps(state)
+        );
+
+        Ok((
+            r1.map_err(Into::into)?,
+            r2.map_err(Into::into)?,
+            r3.map_err(Into::into)?,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +593,198 @@ mod tests {
                 let Dep(db) = Dep::<DbPool>::from_deps(&state).await.unwrap();
                 assert_eq!(db.connection_string, "postgres://localhost");
             }
+        }
+    }
+
+    // ========================================================================
+    // Option<T> FromDeps tests
+    // ========================================================================
+
+    mod option_tests {
+        use super::*;
+
+        #[derive(Clone)]
+        struct AvailableDep {
+            value: String,
+        }
+
+        struct StateWithDep {
+            dep: AvailableDep,
+        }
+
+        impl AsRef<AvailableDep> for StateWithDep {
+            fn as_ref(&self) -> &AvailableDep {
+                &self.dep
+            }
+        }
+
+        #[tokio::test]
+        async fn test_option_some_when_available() {
+            let state = StateWithDep {
+                dep: AvailableDep {
+                    value: "hello".to_string(),
+                },
+            };
+
+            let result: Option<Dep<AvailableDep>> = Option::from_deps(&state).await.unwrap();
+
+            assert!(result.is_some());
+            let Dep(dep) = result.unwrap();
+            assert_eq!(dep.value, "hello");
+        }
+
+        #[tokio::test]
+        async fn test_option_nested_option() {
+            // Option<Option<T>> should work
+            let state = StateWithDep {
+                dep: AvailableDep {
+                    value: "nested".to_string(),
+                },
+            };
+
+            let result: Option<Option<Dep<AvailableDep>>> =
+                Option::from_deps(&state).await.unwrap();
+
+            assert!(result.is_some());
+            let inner = result.unwrap();
+            assert!(inner.is_some());
+        }
+    }
+
+    // ========================================================================
+    // Tuple FromDeps tests
+    // ========================================================================
+
+    mod tuple_tests {
+        use super::*;
+
+        #[derive(Clone, Debug, PartialEq)]
+        struct DbPool {
+            name: String,
+        }
+
+        #[derive(Clone, Debug, PartialEq)]
+        struct CachePool {
+            name: String,
+        }
+
+        #[derive(Clone, Debug, PartialEq)]
+        struct CloudProvider {
+            name: String,
+        }
+
+        struct FullState {
+            db: DbPool,
+            cache: CachePool,
+            cloud: CloudProvider,
+        }
+
+        impl AsRef<DbPool> for FullState {
+            fn as_ref(&self) -> &DbPool {
+                &self.db
+            }
+        }
+
+        impl AsRef<CachePool> for FullState {
+            fn as_ref(&self) -> &CachePool {
+                &self.cache
+            }
+        }
+
+        impl AsRef<CloudProvider> for FullState {
+            fn as_ref(&self) -> &CloudProvider {
+                &self.cloud
+            }
+        }
+
+        #[tokio::test]
+        async fn test_tuple_2_extraction() {
+            let state = FullState {
+                db: DbPool {
+                    name: "db".to_string(),
+                },
+                cache: CachePool {
+                    name: "cache".to_string(),
+                },
+                cloud: CloudProvider {
+                    name: "cloud".to_string(),
+                },
+            };
+
+            let (Dep(db), Dep(cache)): (Dep<DbPool>, Dep<CachePool>) =
+                FromDeps::from_deps(&state).await.unwrap();
+
+            assert_eq!(db.name, "db");
+            assert_eq!(cache.name, "cache");
+        }
+
+        #[tokio::test]
+        async fn test_tuple_3_extraction() {
+            let state = FullState {
+                db: DbPool {
+                    name: "db".to_string(),
+                },
+                cache: CachePool {
+                    name: "cache".to_string(),
+                },
+                cloud: CloudProvider {
+                    name: "cloud".to_string(),
+                },
+            };
+
+            let (Dep(db), Dep(cache), Dep(cloud)): (
+                Dep<DbPool>,
+                Dep<CachePool>,
+                Dep<CloudProvider>,
+            ) = FromDeps::from_deps(&state).await.unwrap();
+
+            assert_eq!(db.name, "db");
+            assert_eq!(cache.name, "cache");
+            assert_eq!(cloud.name, "cloud");
+        }
+
+        #[tokio::test]
+        async fn test_tuple_with_option() {
+            // Tuple containing Option should work
+            let state = FullState {
+                db: DbPool {
+                    name: "db".to_string(),
+                },
+                cache: CachePool {
+                    name: "cache".to_string(),
+                },
+                cloud: CloudProvider {
+                    name: "cloud".to_string(),
+                },
+            };
+
+            let (Dep(db), maybe_cache): (Dep<DbPool>, Option<Dep<CachePool>>) =
+                FromDeps::from_deps(&state).await.unwrap();
+
+            assert_eq!(db.name, "db");
+            assert!(maybe_cache.is_some());
+            assert_eq!(maybe_cache.unwrap().0.name, "cache");
+        }
+
+        #[tokio::test]
+        async fn test_tuple_same_type_twice() {
+            // Can extract the same type multiple times (useful for aliased dependencies)
+            let state = FullState {
+                db: DbPool {
+                    name: "db".to_string(),
+                },
+                cache: CachePool {
+                    name: "cache".to_string(),
+                },
+                cloud: CloudProvider {
+                    name: "cloud".to_string(),
+                },
+            };
+
+            let (Dep(db1), Dep(db2)): (Dep<DbPool>, Dep<DbPool>) =
+                FromDeps::from_deps(&state).await.unwrap();
+
+            assert_eq!(db1, db2);
         }
     }
 }
