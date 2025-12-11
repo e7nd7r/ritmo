@@ -342,14 +342,13 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
                 is_rollback: true,
                 always_rerun: false,
                 retry_config: #retry_config_tokens,
-                factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
-                          events: pergamini_orchestrator::EventSender|
-                         -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
+                factory: |__input: pergamini_orchestrator::TaskExecutionInput|
+                    -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
                     Box::pin(async move {
-                        let ctx = ctx
-                            .downcast_ref::<#dag_type>()
+                        let __dag = __input.dag_context
+                            .downcast::<#dag_type>()
                             .expect(concat!("Invalid DAG context type for rollback task ", #task_name));
-                        #fn_name(ctx, events).await
+                        #fn_name(&__dag, __input.events).await
                     })
                 },
                 payload_factory: #payload_factory_tokens,

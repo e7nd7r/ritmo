@@ -199,7 +199,7 @@ pub struct AcknowledgedEvent {
 ///
 /// Tasks receive an `EventSender` to emit messages during execution.
 /// Each message blocks until acknowledged by the control plane.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct EventSender {
     execution_id: Uuid,
     dag_name: String,

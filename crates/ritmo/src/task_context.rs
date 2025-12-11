@@ -80,10 +80,10 @@ pub struct TaskContext<D> {
 impl<D> TaskContext<D> {
     /// Create a new task context.
     ///
-    /// This is called internally by the scheduler/executor.
+    /// This is called internally by the scheduler/executor and by the
+    /// macro-generated factory code.
     #[allow(clippy::too_many_arguments)]
-    #[allow(dead_code)] // Used by scheduler once integrated
-    pub(crate) fn new(
+    pub fn new(
         execution_id: Uuid,
         dag_name: impl Into<String>,
         dag_version: impl Into<String>,

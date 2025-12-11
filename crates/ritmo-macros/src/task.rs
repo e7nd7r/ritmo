@@ -4,10 +4,241 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{Ident, ItemFn, LitBool, LitInt, LitStr, Path, Token};
+use syn::{
+    FnArg, GenericArgument, Ident, ItemFn, LitBool, LitInt, LitStr, Pat, Path, PathArguments,
+    Token, Type,
+};
 
 use crate::payload::{extract_payload_attrs, PayloadFields};
 use crate::schema::Schema;
+
+/// Parsed function parameters for the new task signature.
+#[derive(Debug)]
+struct ParsedTaskParams {
+    /// The DAG type extracted from TaskContext<D>.
+    dag_type: Path,
+    /// Input extractors (Input<T> parameters).
+    input_extractors: Vec<ExtractorParam>,
+    /// Dep extractors (Dep<T> parameters) - requires worker state.
+    #[allow(dead_code)]
+    dep_extractors: Vec<ExtractorParam>,
+}
+
+/// A parsed extractor parameter.
+#[derive(Debug)]
+struct ExtractorParam {
+    /// The binding pattern (e.g., `input` from `Input(input)`).
+    binding: Ident,
+    /// The inner type (e.g., `MyInput` from `Input<MyInput>`).
+    inner_type: Type,
+}
+
+/// Parse the new task function signature.
+///
+/// Expected format:
+/// ```ignore
+/// async fn my_task(
+///     ctx: TaskContext<MyDag>,
+///     Input(input): Input<MyInput>,
+///     Dep(db): Dep<DbPool>,
+/// ) -> TaskResult<MyOutput>
+/// ```
+fn parse_task_params(input: &ItemFn) -> syn::Result<ParsedTaskParams> {
+    let mut params_iter = input.sig.inputs.iter();
+
+    // First parameter must be TaskContext<D>
+    let first_param = params_iter.next().ok_or_else(|| {
+        syn::Error::new_spanned(
+            &input.sig,
+            "task function must have at least one parameter: TaskContext<D>",
+        )
+    })?;
+
+    let dag_type = extract_dag_type_from_task_context(first_param)?;
+
+    // Parse remaining parameters as extractors
+    let mut input_extractors = Vec::new();
+    let mut dep_extractors = Vec::new();
+
+    for param in params_iter {
+        if let FnArg::Typed(pat_type) = param {
+            // Check the type to determine extractor kind
+            if let Type::Path(type_path) = pat_type.ty.as_ref() {
+                if let Some(segment) = type_path.path.segments.last() {
+                    let type_name = segment.ident.to_string();
+
+                    match type_name.as_str() {
+                        "Input" => {
+                            let extractor = parse_extractor_param(pat_type, "Input")?;
+                            input_extractors.push(extractor);
+                        }
+                        "Dep" => {
+                            let extractor = parse_extractor_param(pat_type, "Dep")?;
+                            dep_extractors.push(extractor);
+                        }
+                        _ => {
+                            return Err(syn::Error::new_spanned(
+                                param,
+                                format!(
+                                    "unknown extractor type `{}`. Expected `Input<T>` or `Dep<T>`",
+                                    type_name
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(ParsedTaskParams {
+        dag_type,
+        input_extractors,
+        dep_extractors,
+    })
+}
+
+/// Extract the DAG type from a TaskContext<D> parameter.
+fn extract_dag_type_from_task_context(param: &FnArg) -> syn::Result<Path> {
+    let FnArg::Typed(pat_type) = param else {
+        return Err(syn::Error::new_spanned(
+            param,
+            "expected typed parameter, not self",
+        ));
+    };
+
+    let Type::Path(type_path) = pat_type.ty.as_ref() else {
+        return Err(syn::Error::new_spanned(
+            &pat_type.ty,
+            "expected TaskContext<D> type",
+        ));
+    };
+
+    let segment =
+        type_path.path.segments.last().ok_or_else(|| {
+            syn::Error::new_spanned(&type_path.path, "expected TaskContext<D> type")
+        })?;
+
+    if segment.ident != "TaskContext" {
+        return Err(syn::Error::new_spanned(
+            segment,
+            format!(
+                "first parameter must be TaskContext<D>, found `{}`",
+                segment.ident
+            ),
+        ));
+    }
+
+    // Extract the generic argument D
+    let PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return Err(syn::Error::new_spanned(
+            segment,
+            "TaskContext must have a type parameter: TaskContext<MyDag>",
+        ));
+    };
+
+    let GenericArgument::Type(Type::Path(dag_type_path)) = args.args.first().ok_or_else(|| {
+        syn::Error::new_spanned(
+            args,
+            "TaskContext must have a type parameter: TaskContext<MyDag>",
+        )
+    })?
+    else {
+        return Err(syn::Error::new_spanned(
+            args,
+            "TaskContext type parameter must be a path",
+        ));
+    };
+
+    Ok(dag_type_path.path.clone())
+}
+
+/// Parse an extractor parameter like `Input(input): Input<MyInput>`.
+fn parse_extractor_param(
+    pat_type: &syn::PatType,
+    extractor_name: &str,
+) -> syn::Result<ExtractorParam> {
+    // Extract the binding from the pattern (e.g., `input` from `Input(input)`)
+    let binding = match pat_type.pat.as_ref() {
+        Pat::TupleStruct(tuple_struct) => {
+            // Pattern like `Input(input)`
+            if tuple_struct.elems.len() != 1 {
+                return Err(syn::Error::new_spanned(
+                    &tuple_struct.elems,
+                    format!("{} extractor must have exactly one binding", extractor_name),
+                ));
+            }
+            match tuple_struct.elems.first().unwrap() {
+                Pat::Ident(pat_ident) => pat_ident.ident.clone(),
+                other => {
+                    return Err(syn::Error::new_spanned(
+                        other,
+                        format!("{} binding must be an identifier", extractor_name),
+                    ));
+                }
+            }
+        }
+        Pat::Ident(pat_ident) => {
+            // Simple pattern like just `input: Input<MyInput>` (without destructuring)
+            pat_ident.ident.clone()
+        }
+        other => {
+            return Err(syn::Error::new_spanned(
+                other,
+                format!(
+                    "expected {}(binding) pattern or simple identifier",
+                    extractor_name
+                ),
+            ));
+        }
+    };
+
+    // Extract the inner type from Input<T> or Dep<T>
+    let Type::Path(type_path) = pat_type.ty.as_ref() else {
+        return Err(syn::Error::new_spanned(
+            &pat_type.ty,
+            format!("expected {}<T> type", extractor_name),
+        ));
+    };
+
+    let segment = type_path.path.segments.last().ok_or_else(|| {
+        syn::Error::new_spanned(
+            &type_path.path,
+            format!("expected {}<T> type", extractor_name),
+        )
+    })?;
+
+    let PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return Err(syn::Error::new_spanned(
+            segment,
+            format!(
+                "{} must have a type parameter: {}<T>",
+                extractor_name, extractor_name
+            ),
+        ));
+    };
+
+    let GenericArgument::Type(inner_type) = args.args.first().ok_or_else(|| {
+        syn::Error::new_spanned(
+            args,
+            format!(
+                "{} must have a type parameter: {}<T>",
+                extractor_name, extractor_name
+            ),
+        )
+    })?
+    else {
+        return Err(syn::Error::new_spanned(
+            args,
+            format!("{} type parameter must be a type", extractor_name),
+        ));
+    };
+
+    Ok(ExtractorParam {
+        binding,
+        inner_type: inner_type.clone(),
+    })
+}
 
 /// Parsed arguments for the `#[task]` macro.
 #[derive(Debug)]
@@ -467,6 +698,28 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
         quote! {}
     };
 
+    // Parse task parameters to detect signature style and extractors
+    let parsed_params = parse_task_params(&input);
+
+    // Generate factory based on signature style
+    let factory_tokens = if let Ok(params) = parsed_params {
+        // New signature: TaskContext<D> + extractors
+        generate_new_style_factory(&params, fn_name, &task_name)
+    } else {
+        // Old signature: &DAG + EventSender (backward compatibility)
+        quote! {
+            |__input: pergamini_orchestrator::TaskExecutionInput|
+                -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
+                Box::pin(async move {
+                    let __dag = __input.dag_context
+                        .downcast::<#dag_type>()
+                        .expect(concat!("Invalid DAG context type for task ", #task_name));
+                    #fn_name(&__dag, __input.events).await
+                })
+            }
+        }
+    };
+
     // Generate the registration
     let expanded = quote! {
         #clean_fn
@@ -486,16 +739,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
                 is_rollback: false,
                 always_rerun: #always_rerun,
                 retry_config: #retry_config_tokens,
-                factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
-                          events: pergamini_orchestrator::EventSender|
-                         -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
-                    Box::pin(async move {
-                        let ctx = ctx
-                            .downcast_ref::<#dag_type>()
-                            .expect(concat!("Invalid DAG context type for task ", #task_name));
-                        #fn_name(ctx, events).await
-                    })
-                },
+                factory: #factory_tokens,
                 payload_factory: #payload_factory_tokens,
                 output_schema: #output_schema_tokens,
             }
@@ -503,6 +747,74 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
     };
 
     Ok(expanded)
+}
+
+/// Generate factory code for the new TaskContext<D> signature style.
+fn generate_new_style_factory(
+    params: &ParsedTaskParams,
+    fn_name: &syn::Ident,
+    task_name: &str,
+) -> TokenStream {
+    let dag_type = &params.dag_type;
+
+    // Generate extraction code for Input<T> parameters
+    let input_extractions: Vec<TokenStream> = params
+        .input_extractors
+        .iter()
+        .map(|extractor| {
+            let binding = &extractor.binding;
+            let inner_type = &extractor.inner_type;
+            quote! {
+                let #binding = {
+                    let __extracted = <pergamini_orchestrator::Input<#inner_type>
+                        as pergamini_orchestrator::FromTaskContext<#dag_type>>::from_context(&__ctx)?;
+                    __extracted.into_inner()
+                };
+            }
+        })
+        .collect();
+
+    // Build the function call arguments
+    let fn_args: Vec<TokenStream> = std::iter::once(quote! { __ctx })
+        .chain(params.input_extractors.iter().map(|e| {
+            let binding = &e.binding;
+            let inner_type = &e.inner_type;
+            quote! { pergamini_orchestrator::Input::<#inner_type>(#binding) }
+        }))
+        .collect();
+
+    quote! {
+        |__input: pergamini_orchestrator::TaskExecutionInput|
+            -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
+            Box::pin(async move {
+                let __dag = __input.dag_context
+                    .downcast::<#dag_type>()
+                    .expect(concat!("Invalid DAG context type for task ", #task_name));
+
+                let __ctx = pergamini_orchestrator::TaskContext::new(
+                    __input.execution_id,
+                    __input.dag_name,
+                    __input.dag_version,
+                    __input.task_name,
+                    __input.attempt,
+                    __input.max_attempts,
+                    __dag,
+                    __input.events,
+                    __input.input,
+                );
+
+                // Extract Input<T> parameters
+                #(#input_extractions)*
+
+                // Call the task function
+                let __result = #fn_name(#(#fn_args),*).await?;
+
+                // Serialize output to JSON
+                Ok(serde_json::to_value(__result)
+                    .expect(concat!("Failed to serialize output for task ", #task_name)))
+            })
+        }
+    }
 }
 
 /// Expand the `#[task]` macro with explicit payload fields (for testing).
@@ -568,7 +880,7 @@ pub fn expand_task_with_payload(
     // Build always_rerun tokens (default is false)
     let always_rerun = args.always_rerun.map(|lit| lit.value()).unwrap_or(false);
 
-    // Generate the registration
+    // Generate the registration (old signature for backward compatibility in tests)
     let expanded = quote! {
         #input
 
@@ -583,14 +895,13 @@ pub fn expand_task_with_payload(
                 is_rollback: false,
                 always_rerun: #always_rerun,
                 retry_config: #retry_config_tokens,
-                factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
-                          events: pergamini_orchestrator::EventSender|
-                         -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
+                factory: |__input: pergamini_orchestrator::TaskExecutionInput|
+                    -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
                     Box::pin(async move {
-                        let ctx = ctx
-                            .downcast_ref::<#dag_type>()
+                        let __dag = __input.dag_context
+                            .downcast::<#dag_type>()
                             .expect(concat!("Invalid DAG context type for task ", #task_name));
-                        #fn_name(ctx, events).await
+                        #fn_name(&__dag, __input.events).await
                     })
                 },
                 payload_factory: #payload_factory_tokens,
