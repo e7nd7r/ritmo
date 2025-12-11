@@ -73,10 +73,11 @@ pub use config::{DagRetryConfig, SchedulerConfig};
 pub use error::{DagOutcome, DagResult, SchedulerError};
 pub use orchestration::{
     check_execution_status, find_next_rollback_task, find_ready_tasks, find_rollback_tasks,
-    get_schema_mismatch_tasks, handle_dag_failure, initialize_execution, is_rollback_complete,
-    load_task_states, mark_task_completed, mark_task_failed, mark_task_running, prepare_for_retry,
-    reset_for_retry, update_execution_progress, update_execution_status, update_task_state,
-    validate_compatibility, validate_result_schemas, CompatibilityResult, FailureAction,
+    get_input_schema_mismatch_tasks, get_schema_mismatch_tasks, handle_dag_failure,
+    initialize_execution, is_rollback_complete, load_task_states, mark_task_completed,
+    mark_task_failed, mark_task_running, prepare_for_retry, reset_for_retry,
+    update_execution_progress, update_execution_status, update_task_state, validate_compatibility,
+    validate_input_schemas, validate_result_schemas, CompatibilityResult, FailureAction,
     DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
 };
 pub use state::{
@@ -704,7 +705,14 @@ impl<B: StorageBackend, R: TriggerReceiver> Scheduler<B, R> {
         //            &execution,
         //        )?;
         //
-        //        // c. Execute task via Executor trait (DES-005)
+        //        // c. Validate input against task's input schema (DES007-18)
+        //        if let Some(ref schema) = dag.tasks.get(&task_id).and_then(|t| t.input_schema.as_ref()) {
+        //            schema.validate(&input).map_err(|e| {
+        //                SchedulerError::incompatible_input_schema(&task.name, e.to_string())
+        //            })?;
+        //        }
+        //
+        //        // d. Execute task via Executor trait (DES-005)
         //        //    The executor returns TaskResult which contains:
         //        //    - Success with output JSON (to store in task_state.result)
         //        //    - Failure with error message
@@ -915,7 +923,17 @@ impl<B: StorageBackend, R: TriggerReceiver> Scheduler<B, R> {
             let task_states = self.get_task_states(execution_id).await?;
             let mismatched = get_schema_mismatch_tasks(&task_states, dag);
             self.reset_tasks_by_name(execution_id, &mismatched).await?;
+
+            // TODO(DES007-18): Also check input schema mismatches
+            // let execution = self.get_execution(execution_id).await?.unwrap();
+            // let input_mismatched = get_input_schema_mismatch_tasks(&task_states, dag, &execution);
+            // self.reset_upstream_tasks(execution_id, &input_mismatched).await?;
         }
+
+        // TODO(DES007-18): If rerun_on_schema_mismatch is false, validate input schemas
+        // let task_states = self.get_task_states(execution_id).await?;
+        // let execution = self.get_execution(execution_id).await?.unwrap();
+        // validate_input_schemas(&task_states, dag, &execution)?;
 
         // 4. Continue execution
         self.run_to_completion(execution_id).await

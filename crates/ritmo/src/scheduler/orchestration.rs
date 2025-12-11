@@ -244,6 +244,165 @@ pub fn get_schema_mismatch_tasks(task_states: &[TaskState], dag: &Dag) -> Vec<St
     mismatched_tasks
 }
 
+/// Validate that assembled inputs match their expected schemas for pending tasks.
+///
+/// This validates that tasks waiting to execute will receive valid input based on:
+/// - Root tasks: trigger output, DAG fields, and execution context
+/// - Dependent tasks: outputs from completed dependencies and execution context
+///
+/// If `rerun_on_schema_mismatch = true`, this function returns `Ok(())` without
+/// performing validation. Use [`get_input_schema_mismatch_tasks`] to identify
+/// tasks that need upstream re-runs.
+///
+/// # Arguments
+///
+/// * `task_states` - Current task states from storage
+/// * `dag` - Current DAG definition with input schemas
+/// * `execution` - Current DAG execution (for trigger output and context)
+///
+/// # Returns
+///
+/// * `Ok(())` if all pending tasks have valid inputs (or none have schemas)
+/// * `Err(IncompatibleInputSchema)` if validation fails
+///
+/// # Example
+///
+/// ```ignore
+/// // After loading execution state
+/// let task_states = load_task_states(&backend, &execution_id).await?;
+/// let execution = get_execution(&backend, &execution_id).await?.unwrap();
+///
+/// // Validate input schemas before resuming
+/// validate_input_schemas(&task_states, &dag, &execution)?;
+/// ```
+pub fn validate_input_schemas(
+    task_states: &[TaskState],
+    dag: &Dag,
+    execution: &DagExecution,
+) -> Result<(), SchedulerError> {
+    // If rerun_on_schema_mismatch is enabled, we don't fail on mismatches
+    // The caller should use get_input_schema_mismatch_tasks() to handle them
+    if dag.rerun_on_schema_mismatch {
+        return Ok(());
+    }
+
+    // Validate input schemas for pending forward tasks (tasks that will be executed)
+    for task in dag.tasks.values().filter(|t| !t.is_rollback) {
+        // Only validate tasks that have an input schema
+        let Some(ref input_schema) = task.input_schema else {
+            continue;
+        };
+
+        // Check if this task is still pending (needs to execute)
+        let is_pending = task_states
+            .iter()
+            .any(|ts| ts.task_name == task.name && ts.status == TaskStatus::Pending);
+
+        if !is_pending {
+            continue;
+        }
+
+        // For dependent tasks, we can only validate if all dependencies are completed
+        // (otherwise we can't assemble the input yet)
+        let all_deps_completed = task.depends_on.iter().all(|dep_id| {
+            if let Some(dep_task) = dag.tasks.get(dep_id) {
+                task_states
+                    .iter()
+                    .any(|ts| ts.task_name == dep_task.name && ts.status == TaskStatus::Completed)
+            } else {
+                false
+            }
+        });
+
+        // For root tasks, we can always validate (they use trigger output)
+        // For dependent tasks, only validate if deps are complete
+        if !task.depends_on.is_empty() && !all_deps_completed {
+            continue;
+        }
+
+        // Assemble the input for this task
+        let input = match assemble_task_input(dag, task.id, task_states, execution) {
+            Ok(input) => input,
+            Err(_) => {
+                // If we can't assemble input, skip validation
+                // (will fail at execution time with a more specific error)
+                continue;
+            }
+        };
+
+        // Validate against the schema
+        input_schema
+            .validate(&input)
+            .map_err(|e| SchedulerError::incompatible_input_schema(&task.name, e.to_string()))?;
+    }
+
+    Ok(())
+}
+
+/// Get the names of pending tasks whose expected inputs don't match their schema.
+///
+/// This is used when `rerun_on_schema_mismatch = true` to identify upstream tasks
+/// that need to be reset to produce compatible outputs.
+///
+/// # Arguments
+///
+/// * `task_states` - Current task states from storage
+/// * `dag` - Current DAG definition with input schemas
+/// * `execution` - Current DAG execution (for trigger output and context)
+///
+/// # Returns
+///
+/// A vector of task names whose inputs have schema mismatches.
+pub fn get_input_schema_mismatch_tasks(
+    task_states: &[TaskState],
+    dag: &Dag,
+    execution: &DagExecution,
+) -> Vec<String> {
+    let mut mismatched_tasks = Vec::new();
+
+    for task in dag.tasks.values().filter(|t| !t.is_rollback) {
+        let Some(ref input_schema) = task.input_schema else {
+            continue;
+        };
+
+        // Check if this task is still pending
+        let is_pending = task_states
+            .iter()
+            .any(|ts| ts.task_name == task.name && ts.status == TaskStatus::Pending);
+
+        if !is_pending {
+            continue;
+        }
+
+        // For dependent tasks, check if all dependencies are completed
+        let all_deps_completed = task.depends_on.iter().all(|dep_id| {
+            if let Some(dep_task) = dag.tasks.get(dep_id) {
+                task_states
+                    .iter()
+                    .any(|ts| ts.task_name == dep_task.name && ts.status == TaskStatus::Completed)
+            } else {
+                false
+            }
+        });
+
+        if !task.depends_on.is_empty() && !all_deps_completed {
+            continue;
+        }
+
+        // Assemble and validate
+        let input = match assemble_task_input(dag, task.id, task_states, execution) {
+            Ok(input) => input,
+            Err(_) => continue,
+        };
+
+        if input_schema.validate(&input).is_err() {
+            mismatched_tasks.push(task.name.clone());
+        }
+    }
+
+    mismatched_tasks
+}
+
 /// Collection name for DAG executions in storage.
 pub const DAG_EXECUTIONS_COLLECTION: &str = "dag_executions";
 
@@ -3263,5 +3422,368 @@ mod tests {
 
         let result = validate_result_schemas(&task_states, &dag);
         assert!(result.is_ok());
+    }
+
+    // ========================================================================
+    // Input Schema Validation Tests
+    // ========================================================================
+
+    use super::{get_input_schema_mismatch_tasks, validate_input_schemas};
+
+    /// Helper to create a task with an input schema
+    fn create_task_with_input_schema(name: &'static str, schema: Option<OutputSchema>) -> Task {
+        Task::new(
+            name,
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_input_schema(schema)
+    }
+
+    /// Helper to create an execution with trigger output in payload
+    fn create_execution_with_trigger(
+        trigger_name: &str,
+        trigger_output: serde_json::Value,
+    ) -> DagExecution {
+        let mut payload = serde_json::Map::new();
+        payload.insert(format!("_trigger_{}", trigger_name), trigger_output);
+        payload.insert("_dag".to_string(), json!({"dag_field": "value"}));
+
+        DagExecution {
+            id: Uuid::now_v7(),
+            dag_name: "test".to_string(),
+            dag_version: "1.0".to_string(),
+            status: DagStatus::Running,
+            task_count: 1,
+            tasks_completed: 0,
+            tasks_failed: 0,
+            attempt: 1,
+            max_attempts: 3,
+            payload: serde_json::Value::Object(payload),
+            created_at: Utc::now(),
+            started_at: Some(Utc::now()),
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn test_validate_input_schemas_no_schema() {
+        // Task without input schema should always pass validation
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_input_schema("A", None);
+        dag.add_task(task);
+
+        let execution = create_execution_with_trigger("test", json!({"value": 123}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        let result = validate_input_schemas(&task_states, &dag, &execution);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_input_schemas_root_task_valid() {
+        // Root task with input schema, trigger output matches schema
+        let schema = OutputSchema::object([
+            (
+                "_trigger_test",
+                SchemaField::required(SchemaType::AnyObject),
+            ),
+            ("_dag", SchemaField::required(SchemaType::AnyObject)),
+            ("_ctx", SchemaField::required(SchemaType::AnyObject)),
+        ]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_input_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution = create_execution_with_trigger("test", json!({"value": 123}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        let result = validate_input_schemas(&task_states, &dag, &execution);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_input_schemas_root_task_invalid() {
+        // Root task with schema expecting a field that doesn't exist
+        let schema =
+            OutputSchema::object([("missing_field", SchemaField::required(SchemaType::String))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_input_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution = create_execution_with_trigger("test", json!({"value": 123}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        let result = validate_input_schemas(&task_states, &dag, &execution);
+        assert!(result.is_err());
+
+        match result.unwrap_err() {
+            SchedulerError::IncompatibleInputSchema { task, error } => {
+                assert_eq!(task, "A");
+                assert!(error.contains("missing_field") || error.contains("Missing"));
+            }
+            e => panic!("Expected IncompatibleInputSchema, got {:?}", e),
+        }
+    }
+
+    #[test]
+    fn test_validate_input_schemas_dependent_task_valid() {
+        // Dependent task with schema, dependency output matches
+        let schema = OutputSchema::object([
+            ("A", SchemaField::required(SchemaType::AnyObject)),
+            ("_ctx", SchemaField::required(SchemaType::AnyObject)),
+        ]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task_a = create_task_with_input_schema("A", None);
+        let task_b = create_task_with_input_schema("B", Some(schema));
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        dag.add_dependency(id_b, id_a);
+
+        let execution = create_execution_with_trigger("test", json!({}));
+        let mut task_states = create_test_task_states(&dag, execution.id);
+
+        // Complete task A with valid output
+        for state in task_states.iter_mut() {
+            if state.task_name == "A" {
+                state.status = TaskStatus::Completed;
+                state.result = Some(json!({"field": "value"}));
+            }
+        }
+
+        let result = validate_input_schemas(&task_states, &dag, &execution);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_input_schemas_dependent_task_invalid() {
+        // Dependent task expects a field that won't exist in its input
+        // B expects "missing_dep" but only has "A" (from dependency output)
+        let schema = OutputSchema::object([
+            ("A", SchemaField::required(SchemaType::AnyObject)),
+            ("missing_dep", SchemaField::required(SchemaType::String)),
+            ("_ctx", SchemaField::required(SchemaType::AnyObject)),
+        ]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task_a = create_task_with_input_schema("A", None);
+        let task_b = create_task_with_input_schema("B", Some(schema));
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        dag.add_dependency(id_b, id_a);
+
+        let execution = create_execution_with_trigger("test", json!({}));
+        let mut task_states = create_test_task_states(&dag, execution.id);
+
+        // Complete task A with valid output
+        for state in task_states.iter_mut() {
+            if state.task_name == "A" {
+                state.status = TaskStatus::Completed;
+                state.result = Some(json!({"field": "value"}));
+            }
+        }
+
+        // B will receive {"A": {...}, "_ctx": {...}} but expects "missing_dep"
+        let result = validate_input_schemas(&task_states, &dag, &execution);
+        assert!(result.is_err());
+
+        match result.unwrap_err() {
+            SchedulerError::IncompatibleInputSchema { task, error } => {
+                assert_eq!(task, "B");
+                assert!(error.contains("missing_dep") || error.contains("Missing"));
+            }
+            e => panic!("Expected IncompatibleInputSchema, got {:?}", e),
+        }
+    }
+
+    #[test]
+    fn test_validate_input_schemas_skips_completed_tasks() {
+        // Completed tasks should not be validated
+        let schema = OutputSchema::object([(
+            "impossible_field",
+            SchemaField::required(SchemaType::String),
+        )]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_input_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution = create_execution_with_trigger("test", json!({}));
+        let mut task_states = create_test_task_states(&dag, execution.id);
+
+        // Mark A as completed - its input schema shouldn't be validated
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        task_states[0].result = Some(json!({"result": "done"}));
+
+        let result = validate_input_schemas(&task_states, &dag, &execution);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_input_schemas_skips_deps_not_complete() {
+        // If dependencies aren't complete, we can't validate the dependent task's input
+        let schema = OutputSchema::object([("A", SchemaField::required(SchemaType::AnyObject))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task_a = create_task_with_input_schema("A", None);
+        let task_b = create_task_with_input_schema("B", Some(schema));
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        dag.add_dependency(id_b, id_a);
+
+        let execution = create_execution_with_trigger("test", json!({}));
+        let task_states = create_test_task_states(&dag, execution.id);
+        // A is still pending, so B's input can't be assembled yet
+
+        // Should pass - B skipped because A isn't complete
+        let result = validate_input_schemas(&task_states, &dag, &execution);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_input_schemas_rerun_on_mismatch_skips() {
+        // When rerun_on_schema_mismatch = true, validation is skipped
+        let schema = OutputSchema::object([(
+            "impossible_field",
+            SchemaField::required(SchemaType::String),
+        )]);
+
+        let mut dag = Dag::new("test")
+            .with_version("1.0")
+            .with_rerun_on_schema_mismatch(true);
+        let task = create_task_with_input_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution = create_execution_with_trigger("test", json!({}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        // Should pass even though schema would fail - rerun mode skips validation
+        let result = validate_input_schemas(&task_states, &dag, &execution);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_input_schemas_rollback_tasks_skipped() {
+        // Rollback tasks should not be validated
+        let schema = OutputSchema::object([(
+            "impossible_field",
+            SchemaField::required(SchemaType::String),
+        )]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        // Add forward task
+        let task_a = create_task_with_input_schema("A", None);
+        dag.add_task(task_a);
+
+        // Add rollback task with impossible schema
+        let rollback = Task::new(
+            "A_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true)
+        .with_idempotent(true)
+        .with_input_schema(Some(schema));
+        dag.add_task(rollback);
+
+        let execution = create_execution_with_trigger("test", json!({}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        // Should pass because rollback tasks are skipped
+        let result = validate_input_schemas(&task_states, &dag, &execution);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_get_input_schema_mismatch_tasks_empty() {
+        // No tasks with input schemas = no mismatches
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_input_schema("A", None);
+        dag.add_task(task);
+
+        let execution = create_execution_with_trigger("test", json!({}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        let mismatched = get_input_schema_mismatch_tasks(&task_states, &dag, &execution);
+        assert!(mismatched.is_empty());
+    }
+
+    #[test]
+    fn test_get_input_schema_mismatch_tasks_finds_mismatches() {
+        // Task with schema that won't match the trigger output
+        let schema =
+            OutputSchema::object([("missing_field", SchemaField::required(SchemaType::String))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_input_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution = create_execution_with_trigger("test", json!({"value": 123}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        let mismatched = get_input_schema_mismatch_tasks(&task_states, &dag, &execution);
+        assert_eq!(mismatched, vec!["A"]);
+    }
+
+    #[test]
+    fn test_get_input_schema_mismatch_tasks_ignores_valid() {
+        // Task with schema that matches
+        let schema = OutputSchema::object([
+            (
+                "_trigger_test",
+                SchemaField::required(SchemaType::AnyObject),
+            ),
+            ("_dag", SchemaField::required(SchemaType::AnyObject)),
+            ("_ctx", SchemaField::required(SchemaType::AnyObject)),
+        ]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task = create_task_with_input_schema("A", Some(schema));
+        dag.add_task(task);
+
+        let execution = create_execution_with_trigger("test", json!({"value": 123}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        let mismatched = get_input_schema_mismatch_tasks(&task_states, &dag, &execution);
+        assert!(mismatched.is_empty());
+    }
+
+    #[test]
+    fn test_get_input_schema_mismatch_tasks_multiple() {
+        // Multiple tasks, some valid, some invalid
+        let valid_schema = OutputSchema::object([
+            (
+                "_trigger_test",
+                SchemaField::required(SchemaType::AnyObject),
+            ),
+            ("_dag", SchemaField::required(SchemaType::AnyObject)),
+            ("_ctx", SchemaField::required(SchemaType::AnyObject)),
+        ]);
+        let invalid_schema =
+            OutputSchema::object([("missing", SchemaField::required(SchemaType::String))]);
+
+        let mut dag = Dag::new("test").with_version("1.0");
+        let task_a = create_task_with_input_schema("A", Some(valid_schema));
+        let task_b = create_task_with_input_schema("B", Some(invalid_schema.clone()));
+        let task_c = create_task_with_input_schema("C", Some(invalid_schema));
+        dag.add_task(task_a);
+        dag.add_task(task_b);
+        dag.add_task(task_c);
+
+        let execution = create_execution_with_trigger("test", json!({}));
+        let task_states = create_test_task_states(&dag, execution.id);
+
+        let mismatched = get_input_schema_mismatch_tasks(&task_states, &dag, &execution);
+        assert_eq!(mismatched.len(), 2);
+        assert!(mismatched.contains(&"B".to_string()));
+        assert!(mismatched.contains(&"C".to_string()));
     }
 }

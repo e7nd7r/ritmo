@@ -148,6 +148,12 @@ pub struct Task {
     /// Output schema for validating task results on resume.
     pub output_schema: Option<OutputSchema>,
 
+    /// Input schema for validating task inputs on resume.
+    ///
+    /// When set, the scheduler validates that the assembled input (from trigger
+    /// output or dependency results) matches this schema before executing the task.
+    pub input_schema: Option<OutputSchema>,
+
     /// Whether this task is idempotent (can be safely re-run).
     ///
     /// Idempotent tasks can be re-executed without side effects if they've
@@ -200,6 +206,7 @@ impl Task {
             retry_config,
             rollback_task: rollback_task.map(String::from),
             output_schema: None,
+            input_schema: None,
             is_idempotent: false,
             is_rollback: false,
             always_rerun: false,
@@ -210,6 +217,12 @@ impl Task {
     /// Set the output schema for this task.
     pub fn with_output_schema(mut self, schema: Option<OutputSchema>) -> Self {
         self.output_schema = schema;
+        self
+    }
+
+    /// Set the input schema for this task.
+    pub fn with_input_schema(mut self, schema: Option<OutputSchema>) -> Self {
+        self.input_schema = schema;
         self
     }
 

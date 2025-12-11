@@ -73,6 +73,18 @@ pub enum SchedulerError {
         error: String,
     },
 
+    /// Input schema validation failed.
+    ///
+    /// This occurs when the assembled input for a task (from trigger output
+    /// or dependency results) doesn't match the task's expected input schema.
+    #[error("input schema validation failed for task '{task}': {error}")]
+    IncompatibleInputSchema {
+        /// Task whose input failed schema validation.
+        task: String,
+        /// Schema validation error message.
+        error: String,
+    },
+
     /// Event channel was closed unexpectedly.
     #[error("event channel closed")]
     EventChannelClosed,
@@ -128,9 +140,17 @@ impl SchedulerError {
         }
     }
 
-    /// Create a schema incompatibility error.
+    /// Create a result schema incompatibility error.
     pub fn incompatible_schema(task: impl Into<String>, error: impl Into<String>) -> Self {
         Self::IncompatibleResultSchema {
+            task: task.into(),
+            error: error.into(),
+        }
+    }
+
+    /// Create an input schema incompatibility error.
+    pub fn incompatible_input_schema(task: impl Into<String>, error: impl Into<String>) -> Self {
+        Self::IncompatibleInputSchema {
             task: task.into(),
             error: error.into(),
         }
