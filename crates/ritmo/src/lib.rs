@@ -32,6 +32,7 @@ pub mod dag;
 pub mod dispatcher;
 pub mod error;
 pub mod events;
+pub mod extractors;
 pub mod registry;
 pub mod scheduler;
 pub mod schema;
@@ -49,6 +50,7 @@ pub use dispatcher::{
 };
 pub use error::*;
 pub use events::*;
+pub use extractors::{FromTaskContext, Input, InputError};
 pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType};
 pub use task_context::TaskContext;
 pub use task_registry::*;
