@@ -508,6 +508,103 @@ pub async fn initialize_execution<B: StorageBackend>(
     Ok(execution)
 }
 
+/// Initialize a new DAG execution with a specific execution ID.
+///
+/// This variant allows the caller to provide the execution ID, which is useful
+/// when the ID is generated externally (e.g., by the dispatcher for correlation).
+///
+/// # Arguments
+///
+/// * `backend` - Storage backend
+/// * `dag` - The DAG to execute
+/// * `config` - Scheduler configuration
+/// * `execution_id` - The execution ID to use
+///
+/// # Returns
+///
+/// The created `DagExecution` record.
+pub async fn initialize_execution_with_id<B: StorageBackend>(
+    backend: &B,
+    dag: &Dag,
+    config: &SchedulerConfig,
+    execution_id: Uuid,
+) -> Result<DagExecution, SchedulerError> {
+    let now = Utc::now();
+
+    let execution = DagExecution {
+        id: execution_id,
+        dag_name: dag.name.clone(),
+        dag_version: dag.version.clone(),
+        status: DagStatus::Pending,
+        task_count: dag.tasks.len(),
+        tasks_completed: 0,
+        tasks_failed: 0,
+        attempt: 1,
+        max_attempts: config.dag_retry.max_attempts.max(dag.max_attempts),
+        payload: serde_json::json!({}),
+        created_at: now,
+        started_at: None,
+        completed_at: None,
+    };
+
+    // Create task states for each task in the DAG
+    let task_states: Vec<TaskState> = dag
+        .tasks
+        .values()
+        .map(|task| TaskState {
+            id: Uuid::now_v7(),
+            dag_execution_id: execution_id,
+            task_id: task.id,
+            task_name: task.name.clone(),
+            status: TaskStatus::Pending,
+            rollback_task: task.rollback_task.clone(),
+            is_idempotent: task.is_idempotent,
+            is_rollback: task.is_rollback,
+            always_rerun: task.always_rerun,
+            payload: task.payload.clone(),
+            result: None,
+            error: None,
+            attempt: 0,
+            max_attempts: task.retry_config.max_attempts,
+            created_at: now,
+            started_at: None,
+            completed_at: None,
+        })
+        .collect();
+
+    // Store execution and all task states in a transaction
+    backend
+        .transaction(|mut tx| {
+            let execution = execution.clone();
+            let task_states = task_states.clone();
+
+            Box::pin(async move {
+                // Store the execution
+                tx.set(
+                    DAG_EXECUTIONS_COLLECTION,
+                    &execution.id.to_string(),
+                    &execution,
+                )
+                .await?;
+
+                // Store all task states
+                for task_state in &task_states {
+                    tx.set(
+                        TASK_STATES_COLLECTION,
+                        &task_state.storage_key(),
+                        task_state,
+                    )
+                    .await?;
+                }
+
+                Ok(())
+            })
+        })
+        .await?;
+
+    Ok(execution)
+}
+
 /// Load all task states for a DAG execution.
 ///
 /// # Arguments
