@@ -24,7 +24,10 @@ struct SchemaTestDag {
         port: number,
     }
 )]
-async fn create_database(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResult {
+async fn create_database(
+    _ctx: &SchemaTestDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
     Ok(json!({
         "db_url": "postgres://localhost/test",
         "db_name": "test_db",
@@ -48,7 +51,10 @@ async fn create_database(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResu
     },
     depends_on = [create_database]
 )]
-async fn run_migrations(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResult {
+async fn run_migrations(
+    _ctx: &SchemaTestDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
     Ok(json!({
         "success": true,
         "records_processed": 42,
@@ -63,7 +69,7 @@ async fn run_migrations(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResul
 
 // Task without output schema (default behavior)
 #[task(dag = SchemaTestDag, depends_on = [run_migrations], idempotent = true)]
-async fn cleanup(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResult {
+async fn cleanup(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResult<serde_json::Value> {
     Ok(json!({"cleaned": true}))
 }
 

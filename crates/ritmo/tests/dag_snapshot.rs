@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use pergamini_orchestrator::{Dag, EventSender, RetryConfig, Task, TaskResult};
 use serde_json::json;
 
-fn dummy_executor(_events: EventSender) -> BoxFuture<'static, TaskResult> {
+fn dummy_executor(_events: EventSender) -> BoxFuture<'static, TaskResult<serde_json::Value>> {
     Box::pin(async { Ok(json!({})) })
 }
 

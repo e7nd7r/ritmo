@@ -488,7 +488,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
                 retry_config: #retry_config_tokens,
                 factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
                           events: pergamini_orchestrator::EventSender|
-                         -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult> {
+                         -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
                     Box::pin(async move {
                         let ctx = ctx
                             .downcast_ref::<#dag_type>()
@@ -585,7 +585,7 @@ pub fn expand_task_with_payload(
                 retry_config: #retry_config_tokens,
                 factory: |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
                           events: pergamini_orchestrator::EventSender|
-                         -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult> {
+                         -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
                     Box::pin(async move {
                         let ctx = ctx
                             .downcast_ref::<#dag_type>()

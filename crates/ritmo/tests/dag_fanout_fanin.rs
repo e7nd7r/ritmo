@@ -32,22 +32,22 @@ mod fan_out {
     }
 
     #[task(dag = FanOutDag, idempotent = true)]
-    pub async fn task_a(_ctx: &FanOutDag, _events: EventSender) -> TaskResult {
+    pub async fn task_a(_ctx: &FanOutDag, _events: EventSender) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "a"}))
     }
 
     #[task(dag = FanOutDag, depends_on = [task_a], idempotent = true)]
-    pub async fn task_b(_ctx: &FanOutDag, _events: EventSender) -> TaskResult {
+    pub async fn task_b(_ctx: &FanOutDag, _events: EventSender) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "b"}))
     }
 
     #[task(dag = FanOutDag, depends_on = [task_a], idempotent = true)]
-    pub async fn task_c(_ctx: &FanOutDag, _events: EventSender) -> TaskResult {
+    pub async fn task_c(_ctx: &FanOutDag, _events: EventSender) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "c"}))
     }
 
     #[task(dag = FanOutDag, depends_on = [task_a], idempotent = true)]
-    pub async fn task_d(_ctx: &FanOutDag, _events: EventSender) -> TaskResult {
+    pub async fn task_d(_ctx: &FanOutDag, _events: EventSender) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "d"}))
     }
 
@@ -141,23 +141,23 @@ mod fan_in {
 
     // Three parallel root tasks
     #[task(dag = FanInDag, idempotent = true)]
-    pub async fn task_a(_ctx: &FanInDag, _events: EventSender) -> TaskResult {
+    pub async fn task_a(_ctx: &FanInDag, _events: EventSender) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "a"}))
     }
 
     #[task(dag = FanInDag, idempotent = true)]
-    pub async fn task_b(_ctx: &FanInDag, _events: EventSender) -> TaskResult {
+    pub async fn task_b(_ctx: &FanInDag, _events: EventSender) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "b"}))
     }
 
     #[task(dag = FanInDag, idempotent = true)]
-    pub async fn task_c(_ctx: &FanInDag, _events: EventSender) -> TaskResult {
+    pub async fn task_c(_ctx: &FanInDag, _events: EventSender) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "c"}))
     }
 
     // Converges all three
     #[task(dag = FanInDag, depends_on = [task_a, task_b, task_c], idempotent = true)]
-    pub async fn task_d(_ctx: &FanInDag, _events: EventSender) -> TaskResult {
+    pub async fn task_d(_ctx: &FanInDag, _events: EventSender) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "d"}))
     }
 

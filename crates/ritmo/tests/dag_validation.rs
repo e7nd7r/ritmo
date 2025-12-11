@@ -19,7 +19,8 @@ mod cycle_detection {
 
     fn dummy_executor(
         _events: pergamini_orchestrator::EventSender,
-    ) -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult> {
+    ) -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>>
+    {
         Box::pin(async { Ok(json!({})) })
     }
 
@@ -144,12 +145,18 @@ mod unknown_dependency {
         }
 
         #[task(dag = ValidDepsDag, idempotent = true)]
-        pub async fn first_task(_ctx: &ValidDepsDag, _events: EventSender) -> TaskResult {
+        pub async fn first_task(
+            _ctx: &ValidDepsDag,
+            _events: EventSender,
+        ) -> TaskResult<serde_json::Value> {
             Ok(json!({}))
         }
 
         #[task(dag = ValidDepsDag, depends_on = [first_task], idempotent = true)]
-        pub async fn second_task(_ctx: &ValidDepsDag, _events: EventSender) -> TaskResult {
+        pub async fn second_task(
+            _ctx: &ValidDepsDag,
+            _events: EventSender,
+        ) -> TaskResult<serde_json::Value> {
             Ok(json!({}))
         }
 
@@ -176,7 +183,8 @@ mod rollback_tasks {
 
     fn dummy_executor(
         _events: pergamini_orchestrator::EventSender,
-    ) -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult> {
+    ) -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>>
+    {
         Box::pin(async { Ok(json!({})) })
     }
 

@@ -114,8 +114,12 @@ impl TaskGraph {
 }
 
 /// Type alias for task executor functions.
-pub type TaskExecutor =
-    Box<dyn Fn(EventSender) -> BoxFuture<'static, TaskResult> + Send + Sync + 'static>;
+pub type TaskExecutor = Box<
+    dyn Fn(EventSender) -> BoxFuture<'static, TaskResult<serde_json::Value>>
+        + Send
+        + Sync
+        + 'static,
+>;
 
 /// A task in a DAG.
 pub struct Task {
@@ -183,7 +187,10 @@ impl Task {
         executor: F,
     ) -> Self
     where
-        F: Fn(EventSender) -> BoxFuture<'static, TaskResult> + Send + Sync + 'static,
+        F: Fn(EventSender) -> BoxFuture<'static, TaskResult<serde_json::Value>>
+            + Send
+            + Sync
+            + 'static,
     {
         Self {
             id: TaskId(0), // Will be set when added to DAG
@@ -225,7 +232,10 @@ impl Task {
     }
 
     /// Execute this task with the given event sender.
-    pub fn execute(&self, events: EventSender) -> BoxFuture<'static, TaskResult> {
+    pub fn execute(
+        &self,
+        events: EventSender,
+    ) -> BoxFuture<'static, TaskResult<serde_json::Value>> {
         (self.executor)(events)
     }
 }
@@ -505,7 +515,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn dummy_executor(_events: EventSender) -> BoxFuture<'static, TaskResult> {
+    fn dummy_executor(_events: EventSender) -> BoxFuture<'static, TaskResult<serde_json::Value>> {
         Box::pin(async { Ok(json!({})) })
     }
 

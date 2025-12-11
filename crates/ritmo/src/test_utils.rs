@@ -13,7 +13,9 @@ use crate::types::{RetryConfig, TaskId};
 use crate::EventSender;
 
 /// A dummy executor that always succeeds with an empty JSON object.
-pub fn dummy_executor(_events: EventSender) -> BoxFuture<'static, crate::TaskResult> {
+pub fn dummy_executor(
+    _events: EventSender,
+) -> BoxFuture<'static, crate::TaskResult<serde_json::Value>> {
     Box::pin(async { Ok(json!({})) })
 }
 

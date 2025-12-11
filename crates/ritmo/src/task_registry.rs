@@ -22,8 +22,10 @@ pub type OutputSchemaFactory = fn() -> Option<OutputSchema>;
 ///
 /// A factory takes the DAG context and an EventSender, and returns a
 /// boxed future that produces a TaskResult.
-pub type TaskFactory =
-    fn(Arc<dyn Any + Send + Sync>, EventSender) -> BoxFuture<'static, TaskResult>;
+pub type TaskFactory = fn(
+    Arc<dyn Any + Send + Sync>,
+    EventSender,
+) -> BoxFuture<'static, TaskResult<serde_json::Value>>;
 
 /// Type alias for payload factory functions.
 ///
@@ -308,7 +310,7 @@ macro_rules! task_factory {
     ($dag_type:ty, $task_fn:path) => {
         |ctx: std::sync::Arc<dyn std::any::Any + Send + Sync>,
          events: $crate::EventSender|
-         -> futures::future::BoxFuture<'static, $crate::TaskResult> {
+         -> futures::future::BoxFuture<'static, $crate::TaskResult<serde_json::Value>> {
             Box::pin(async move {
                 let ctx = ctx
                     .downcast_ref::<$dag_type>()
@@ -345,12 +347,14 @@ mod tests {
     }
 
     // Test task function
-    async fn test_task(_ctx: &TestDag, _events: EventSender) -> TaskResult {
+    async fn test_task(_ctx: &TestDag, _events: EventSender) -> TaskResult<serde_json::Value> {
         Ok(json!({"status": "done"}))
     }
 
-    fn make_test_factory(
-    ) -> fn(Arc<dyn Any + Send + Sync>, EventSender) -> BoxFuture<'static, TaskResult> {
+    fn make_test_factory() -> fn(
+        Arc<dyn Any + Send + Sync>,
+        EventSender,
+    ) -> BoxFuture<'static, TaskResult<serde_json::Value>> {
         |ctx, events| {
             Box::pin(async move {
                 let ctx = ctx.downcast_ref::<TestDag>().expect("Invalid context");

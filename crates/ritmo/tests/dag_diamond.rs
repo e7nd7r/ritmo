@@ -18,22 +18,22 @@ pub struct DiamondDag {
 }
 
 #[task(dag = DiamondDag, idempotent = true)]
-pub async fn task_a(_ctx: &DiamondDag, _events: EventSender) -> TaskResult {
+pub async fn task_a(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "a"}))
 }
 
 #[task(dag = DiamondDag, depends_on = [task_a], idempotent = true)]
-pub async fn task_b(_ctx: &DiamondDag, _events: EventSender) -> TaskResult {
+pub async fn task_b(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "b"}))
 }
 
 #[task(dag = DiamondDag, depends_on = [task_a], idempotent = true)]
-pub async fn task_c(_ctx: &DiamondDag, _events: EventSender) -> TaskResult {
+pub async fn task_c(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "c"}))
 }
 
 #[task(dag = DiamondDag, depends_on = [task_b, task_c], idempotent = true)]
-pub async fn task_d(_ctx: &DiamondDag, _events: EventSender) -> TaskResult {
+pub async fn task_d(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "d"}))
 }
 

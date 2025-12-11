@@ -12,18 +12,27 @@ pub struct RollbackDag {
 
 // Rollback task - must be defined before forward task references it
 #[rollback_task(dag = RollbackDag)]
-pub async fn delete_database(_ctx: &RollbackDag, _events: EventSender) -> TaskResult {
+pub async fn delete_database(
+    _ctx: &RollbackDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
     Ok(json!({"database": "deleted"}))
 }
 
 // Forward tasks
 #[task(dag = RollbackDag, rollback = delete_database)]
-pub async fn create_database(_ctx: &RollbackDag, _events: EventSender) -> TaskResult {
+pub async fn create_database(
+    _ctx: &RollbackDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
     Ok(json!({"database": "created"}))
 }
 
 #[task(dag = RollbackDag, depends_on = [create_database], idempotent = true)]
-pub async fn run_migrations(_ctx: &RollbackDag, _events: EventSender) -> TaskResult {
+pub async fn run_migrations(
+    _ctx: &RollbackDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
     Ok(json!({"migrations": "done"}))
 }
 

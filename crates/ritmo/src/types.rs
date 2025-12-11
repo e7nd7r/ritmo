@@ -8,9 +8,9 @@ use crate::error::TaskError;
 
 /// Result type for task functions.
 ///
-/// Tasks return a JSON value on success, which is merged with the task's
-/// initial payload on completion.
-pub type TaskResult = Result<serde_json::Value, TaskError>;
+/// Tasks return a typed output on success. The output type must implement
+/// `Serialize` so it can be stored as JSON.
+pub type TaskResult<T> = Result<T, TaskError>;
 
 /// Unique identifier for a task within a DAG.
 ///

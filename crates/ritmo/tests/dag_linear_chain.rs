@@ -12,17 +12,17 @@ pub struct ChainDag {
 }
 
 #[task(dag = ChainDag, idempotent = true)]
-pub async fn task_a(_ctx: &ChainDag, _events: EventSender) -> TaskResult {
+pub async fn task_a(_ctx: &ChainDag, _events: EventSender) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "a"}))
 }
 
 #[task(dag = ChainDag, depends_on = [task_a], idempotent = true)]
-pub async fn task_b(_ctx: &ChainDag, _events: EventSender) -> TaskResult {
+pub async fn task_b(_ctx: &ChainDag, _events: EventSender) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "b"}))
 }
 
 #[task(dag = ChainDag, depends_on = [task_b], idempotent = true)]
-pub async fn task_c(_ctx: &ChainDag, _events: EventSender) -> TaskResult {
+pub async fn task_c(_ctx: &ChainDag, _events: EventSender) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "c"}))
 }
 
