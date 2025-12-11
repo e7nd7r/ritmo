@@ -1,7 +1,47 @@
-//! Extractors for task input data.
+//! Extractors for task input data and infrastructure dependencies.
 //!
-//! Extractors provide a type-safe way to access input data from dependency outputs.
+//! This module provides two extraction patterns:
+//!
+//! 1. **Task Input Extraction** ([`FromTaskContext`], [`Input<T>`]):
+//!    Extract typed data from dependency task outputs.
+//!
+//! 2. **Infrastructure Dependency Injection** ([`FromDeps`]):
+//!    Extract infrastructure dependencies (database pools, cloud providers, etc.)
+//!    from worker state, similar to Axum's `FromRequest` pattern.
+//!
+//! # Task Input Example
+//!
+//! ```ignore
+//! #[derive(Deserialize)]
+//! struct MigrationInput {
+//!     create_database: DbOutput,
+//! }
+//!
+//! #[task(dag = MyDag, depends_on = [create_database])]
+//! async fn run_migrations(
+//!     ctx: TaskContext<MyDag>,
+//!     Input(input): Input<MigrationInput>,
+//! ) -> TaskResult<MigrationOutput> { ... }
+//! ```
+//!
+//! # Infrastructure Dependency Example
+//!
+//! ```ignore
+//! // Worker state contains infrastructure
+//! struct WorkerState {
+//!     db_pool: DbPool,
+//!     cloud: CloudProvider,
+//! }
+//!
+//! // Dep<T> extracts from state via AsRef
+//! #[task(dag = MyDag)]
+//! async fn create_database(
+//!     ctx: TaskContext<MyDag>,
+//!     Dep(cloud): Dep<CloudProvider>,
+//! ) -> TaskResult<DbOutput> { ... }
+//! ```
 
+use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
@@ -74,6 +114,65 @@ impl From<InputError> for crate::TaskError {
     fn from(err: InputError) -> Self {
         crate::TaskError::fatal(err.to_string())
     }
+}
+
+// ============================================================================
+// Infrastructure Dependency Injection
+// ============================================================================
+
+/// Trait for extracting infrastructure dependencies from worker state.
+///
+/// This trait enables Axum-style dependency injection for task functions.
+/// Types implementing this trait can be used as parameters in task functions
+/// to extract infrastructure dependencies (database pools, cloud providers, etc.)
+/// from the worker's state.
+///
+/// # Comparison to Axum
+///
+/// This pattern mirrors Axum's `FromRequest` trait:
+/// - Axum: `FromRequest<S>` extracts from HTTP request + app state
+/// - Pergamini: `FromDeps<S>` extracts from worker state
+///
+/// # Example
+///
+/// ```ignore
+/// use async_trait::async_trait;
+/// use std::convert::Infallible;
+///
+/// struct DbPool { /* ... */ }
+///
+/// struct WorkerState {
+///     db_pool: DbPool,
+/// }
+///
+/// impl AsRef<DbPool> for WorkerState {
+///     fn as_ref(&self) -> &DbPool {
+///         &self.db_pool
+///     }
+/// }
+///
+/// // Dep<T> implements FromDeps for any T where S: AsRef<T>
+/// #[task(dag = MyDag)]
+/// async fn my_task(
+///     ctx: TaskContext<MyDag>,
+///     Dep(db): Dep<DbPool>,
+/// ) -> TaskResult<Output> {
+///     // Use db...
+/// }
+/// ```
+#[async_trait]
+pub trait FromDeps<S>: Sized + Send {
+    /// The error type returned when extraction fails.
+    ///
+    /// This type must be convertible to `TaskError` so that extraction
+    /// failures can be properly reported in the task execution context.
+    type Rejection: Into<crate::TaskError>;
+
+    /// Extract the value from the worker state.
+    ///
+    /// This method is called by the task executor to extract infrastructure
+    /// dependencies before invoking the task function.
+    async fn from_deps(state: &S) -> Result<Self, Self::Rejection>;
 }
 
 #[cfg(test)]
@@ -192,5 +291,108 @@ mod tests {
         let input_err = InputError::Deserialization(json_err);
         let task_err: crate::TaskError = input_err.into();
         assert!(!task_err.is_retryable());
+    }
+
+    // ========================================================================
+    // FromDeps tests
+    // ========================================================================
+
+    mod from_deps_tests {
+        use super::*;
+        use std::convert::Infallible;
+
+        // Example worker state with infrastructure dependencies
+        #[derive(Clone)]
+        struct DbPool {
+            connection_string: String,
+        }
+
+        #[derive(Clone)]
+        struct CloudProvider {
+            region: String,
+        }
+
+        struct WorkerState {
+            db_pool: DbPool,
+            cloud: CloudProvider,
+        }
+
+        impl AsRef<DbPool> for WorkerState {
+            fn as_ref(&self) -> &DbPool {
+                &self.db_pool
+            }
+        }
+
+        impl AsRef<CloudProvider> for WorkerState {
+            fn as_ref(&self) -> &CloudProvider {
+                &self.cloud
+            }
+        }
+
+        // Example extractor that uses AsRef pattern
+        struct TestDep<T>(T);
+
+        #[async_trait]
+        impl<S, T> FromDeps<S> for TestDep<T>
+        where
+            S: AsRef<T> + Send + Sync,
+            T: Clone + Send + Sync,
+        {
+            type Rejection = Infallible;
+
+            async fn from_deps(state: &S) -> Result<Self, Self::Rejection> {
+                Ok(TestDep(state.as_ref().clone()))
+            }
+        }
+
+        #[tokio::test]
+        async fn test_from_deps_extraction() {
+            let state = WorkerState {
+                db_pool: DbPool {
+                    connection_string: "postgres://localhost".to_string(),
+                },
+                cloud: CloudProvider {
+                    region: "us-east-1".to_string(),
+                },
+            };
+
+            // Extract DbPool
+            let TestDep(db) = TestDep::<DbPool>::from_deps(&state).await.unwrap();
+            assert_eq!(db.connection_string, "postgres://localhost");
+
+            // Extract CloudProvider
+            let TestDep(cloud) = TestDep::<CloudProvider>::from_deps(&state).await.unwrap();
+            assert_eq!(cloud.region, "us-east-1");
+        }
+
+        // For Arc-wrapped state, we need impls at module level
+        mod arc_tests {
+            use super::*;
+            use std::sync::Arc;
+
+            // Newtype to allow local impl
+            struct ArcWorkerState(Arc<WorkerState>);
+
+            impl AsRef<DbPool> for ArcWorkerState {
+                fn as_ref(&self) -> &DbPool {
+                    &self.0.db_pool
+                }
+            }
+
+            #[tokio::test]
+            async fn test_from_deps_with_arc_wrapped_state() {
+                let state = ArcWorkerState(Arc::new(WorkerState {
+                    db_pool: DbPool {
+                        connection_string: "postgres://localhost".to_string(),
+                    },
+                    cloud: CloudProvider {
+                        region: "us-east-1".to_string(),
+                    },
+                }));
+
+                let TestDep(db) = TestDep::<DbPool>::from_deps(&state).await.unwrap();
+                assert_eq!(db.connection_string, "postgres://localhost");
+            }
+        }
     }
 }

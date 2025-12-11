@@ -50,7 +50,7 @@ pub use dispatcher::{
 };
 pub use error::*;
 pub use events::*;
-pub use extractors::{FromTaskContext, Input, InputError};
+pub use extractors::{FromDeps, FromTaskContext, Input, InputError};
 pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType};
 pub use task_context::TaskContext;
 pub use task_registry::*;

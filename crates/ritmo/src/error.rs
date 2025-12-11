@@ -1,5 +1,6 @@
 //! Error types for the orchestrator.
 
+use std::convert::Infallible;
 use thiserror::Error;
 
 /// Error returned by task execution.
@@ -131,6 +132,17 @@ impl TaskError {
             Self::Retryable { message, .. } => message,
             Self::Fatal { message, .. } => message,
         }
+    }
+}
+
+/// Convert `Infallible` to `TaskError`.
+///
+/// This implementation exists to support extractors that can never fail
+/// (e.g., `Dep<T>` when state implements `AsRef<T>`). Since `Infallible`
+/// can never be constructed, this conversion is never actually called.
+impl From<Infallible> for TaskError {
+    fn from(infallible: Infallible) -> Self {
+        match infallible {}
     }
 }
 
