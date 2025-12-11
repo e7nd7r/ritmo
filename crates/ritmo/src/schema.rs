@@ -4,6 +4,24 @@
 //! conform to declared schemas. This is used during DAG resume to verify
 //! that completed task results are compatible with the current DAG version.
 //!
+//! # TaskOutput Trait
+//!
+//! Types used as task outputs should derive `TaskOutput` to generate their schema:
+//!
+//! ```ignore
+//! use serde::Serialize;
+//! use pergamini_orchestrator::TaskOutput;
+//!
+//! #[derive(Serialize, TaskOutput)]
+//! struct DbOutput {
+//!     db_url: String,
+//!     port: u32,
+//! }
+//! ```
+//!
+//! The derive macro generates a `TaskOutput` impl that builds an `OutputSchema`
+//! from the struct's fields with proper type mappings.
+//!
 //! # DSL Syntax
 //!
 //! The `#[task]` macro supports a concise DSL for declaring output schemas:
@@ -123,6 +141,45 @@ impl OutputSchema {
     pub fn validate(&self, value: &serde_json::Value) -> Result<(), SchemaError> {
         validate_type(&self.root, value, "$")
     }
+}
+
+/// Trait for types that can be used as task outputs.
+///
+/// Implement this trait (or derive it with `#[derive(TaskOutput)]`) to provide
+/// schema information for task output types. This enables:
+/// - Schema validation during DAG resume
+/// - Type-safe output definitions
+/// - Automatic schema generation from Rust types
+///
+/// # Deriving
+///
+/// Use the `#[derive(TaskOutput)]` macro for automatic implementation:
+///
+/// ```ignore
+/// #[derive(Serialize, TaskOutput)]
+/// struct DbOutput {
+///     db_url: String,
+///     port: u32,
+///     enabled: bool,
+/// }
+/// ```
+///
+/// # Type Mappings
+///
+/// The derive macro maps Rust types to schema types:
+///
+/// | Rust Type | Schema Type |
+/// |-----------|-------------|
+/// | `String`, `&str` | `String` |
+/// | `i8`..`i64`, `u8`..`u64`, `f32`, `f64` | `Number` |
+/// | `bool` | `Boolean` |
+/// | `Vec<T>` | `Array(T)` |
+/// | `Option<T>` | optional field |
+/// | Nested struct with `TaskOutput` | `Object(...)` |
+/// | `serde_json::Value` | `AnyObject` |
+pub trait TaskOutput: serde::Serialize {
+    /// Returns the output schema for this type.
+    fn output_schema() -> OutputSchema;
 }
 
 /// Errors that can occur during schema validation.
@@ -505,5 +562,198 @@ mod tests {
         let json = serde_json::to_string(&schema).unwrap();
         let parsed: OutputSchema = serde_json::from_str(&json).unwrap();
         assert_eq!(schema, parsed);
+    }
+
+    // ========================================================================
+    // TaskOutput derive macro tests
+    // ========================================================================
+
+    mod task_output_tests {
+        // Create an alias so the derive macro's generated code works inside the crate
+        extern crate self as pergamini_orchestrator;
+
+        use super::*;
+        use crate::TaskOutput as TaskOutputDerive;
+        use serde::Serialize;
+
+        #[derive(Serialize, TaskOutputDerive)]
+        struct SimpleOutput {
+            name: String,
+            count: u32,
+            enabled: bool,
+        }
+
+        #[test]
+        fn test_derive_simple_struct() {
+            let schema = SimpleOutput::output_schema();
+
+            // Validate the schema matches expected structure
+            assert!(schema
+                .validate(&json!({
+                    "name": "test",
+                    "count": 42,
+                    "enabled": true
+                }))
+                .is_ok());
+
+            // Should fail with wrong types
+            assert!(schema
+                .validate(&json!({
+                    "name": 123,
+                    "count": 42,
+                    "enabled": true
+                }))
+                .is_err());
+        }
+
+        #[derive(Serialize, TaskOutputDerive)]
+        struct WithVec {
+            tags: Vec<String>,
+            numbers: Vec<i32>,
+        }
+
+        #[test]
+        fn test_derive_with_vec() {
+            let schema = WithVec::output_schema();
+
+            assert!(schema
+                .validate(&json!({
+                    "tags": ["a", "b", "c"],
+                    "numbers": [1, 2, 3]
+                }))
+                .is_ok());
+
+            // Wrong inner type
+            assert!(schema
+                .validate(&json!({
+                    "tags": [1, 2, 3],
+                    "numbers": [1, 2, 3]
+                }))
+                .is_err());
+        }
+
+        #[derive(Serialize, TaskOutputDerive)]
+        struct WithOption {
+            required: String,
+            optional: Option<u32>,
+        }
+
+        #[test]
+        fn test_derive_with_option() {
+            let schema = WithOption::output_schema();
+
+            // With optional present
+            assert!(schema
+                .validate(&json!({
+                    "required": "value",
+                    "optional": 42
+                }))
+                .is_ok());
+
+            // With optional missing
+            assert!(schema
+                .validate(&json!({
+                    "required": "value"
+                }))
+                .is_ok());
+
+            // With optional null
+            assert!(schema
+                .validate(&json!({
+                    "required": "value",
+                    "optional": null
+                }))
+                .is_ok());
+
+            // Required missing should fail
+            assert!(schema.validate(&json!({"optional": 42})).is_err());
+        }
+
+        #[derive(Serialize, TaskOutputDerive)]
+        struct AllNumericTypes {
+            int8: i8,
+            int16: i16,
+            int32: i32,
+            int64: i64,
+            uint8: u8,
+            uint16: u16,
+            uint32: u32,
+            uint64: u64,
+            float32: f32,
+            float64: f64,
+        }
+
+        #[test]
+        fn test_derive_numeric_types() {
+            let schema = AllNumericTypes::output_schema();
+
+            assert!(schema
+                .validate(&json!({
+                    "int8": 1,
+                    "int16": 2,
+                    "int32": 3,
+                    "int64": 4,
+                    "uint8": 5,
+                    "uint16": 6,
+                    "uint32": 7,
+                    "uint64": 8,
+                    "float32": 1.5,
+                    "float64": 2.5
+                }))
+                .is_ok());
+        }
+
+        #[derive(Serialize, TaskOutputDerive)]
+        struct Nested {
+            value: String,
+        }
+
+        #[derive(Serialize, TaskOutputDerive)]
+        struct WithNested {
+            name: String,
+            nested: Nested,
+        }
+
+        #[test]
+        fn test_derive_with_nested_struct() {
+            let schema = WithNested::output_schema();
+
+            assert!(schema
+                .validate(&json!({
+                    "name": "test",
+                    "nested": {
+                        "value": "inner"
+                    }
+                }))
+                .is_ok());
+
+            // Wrong nested type
+            assert!(schema
+                .validate(&json!({
+                    "name": "test",
+                    "nested": "not an object"
+                }))
+                .is_err());
+        }
+
+        #[derive(Serialize, TaskOutputDerive)]
+        struct WithJsonValue {
+            data: serde_json::Value,
+        }
+
+        #[test]
+        fn test_derive_with_json_value() {
+            let schema = WithJsonValue::output_schema();
+
+            // Any object should work
+            assert!(schema
+                .validate(&json!({
+                    "data": {"any": "shape", "numbers": 123}
+                }))
+                .is_ok());
+
+            // Empty object should work
+            assert!(schema.validate(&json!({"data": {}})).is_ok());
+        }
     }
 }

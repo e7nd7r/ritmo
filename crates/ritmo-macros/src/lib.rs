@@ -12,6 +12,7 @@ mod payload;
 mod rollback_task;
 mod schema;
 mod task;
+mod task_output;
 
 /// Define a DAG struct with metadata, auto-generated `into_dag()` method, and registry integration.
 ///
@@ -230,6 +231,79 @@ pub fn rollback_task(attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as ItemFn);
 
     rollback_task::expand_rollback_task(args, input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Derive macro for generating `TaskOutput` implementation from a struct.
+///
+/// This macro generates an `output_schema()` method that builds an `OutputSchema`
+/// from the struct's fields with automatic type mapping.
+///
+/// # Type Mappings
+///
+/// | Rust Type | Schema Type |
+/// |-----------|-------------|
+/// | `String`, `&str` | `String` |
+/// | `i8`..`i64`, `u8`..`u64`, `f32`, `f64` | `Number` |
+/// | `bool` | `Boolean` |
+/// | `Vec<T>` | `Array(T)` |
+/// | `Option<T>` | optional field with inner type |
+/// | `serde_json::Value` | `AnyObject` |
+/// | Other types | calls `T::output_schema().root` (nested structs) |
+///
+/// # Example
+///
+/// ```ignore
+/// use serde::Serialize;
+/// use pergamini_orchestrator::TaskOutput;
+///
+/// #[derive(Serialize, TaskOutput)]
+/// struct DbOutput {
+///     db_url: String,
+///     port: u32,
+///     enabled: bool,
+///     tags: Vec<String>,
+///     config: Option<serde_json::Value>,
+/// }
+///
+/// // Generated implementation:
+/// // impl TaskOutput for DbOutput {
+/// //     fn output_schema() -> OutputSchema {
+/// //         OutputSchema::object([
+/// //             ("db_url", SchemaField::required(SchemaType::String)),
+/// //             ("port", SchemaField::required(SchemaType::Number)),
+/// //             ("enabled", SchemaField::required(SchemaType::Boolean)),
+/// //             ("tags", SchemaField::required(SchemaType::Array(Box::new(SchemaType::String)))),
+/// //             ("config", SchemaField::optional(SchemaType::AnyObject)),
+/// //         ])
+/// //     }
+/// // }
+/// ```
+///
+/// # Nested Structs
+///
+/// Types that also derive `TaskOutput` can be nested:
+///
+/// ```ignore
+/// #[derive(Serialize, TaskOutput)]
+/// struct Metadata {
+///     created_by: String,
+///     version: u32,
+/// }
+///
+/// #[derive(Serialize, TaskOutput)]
+/// struct DbOutput {
+///     db_url: String,
+///     metadata: Metadata,  // Nested struct
+/// }
+/// ```
+#[proc_macro_derive(TaskOutput, attributes(task_output))]
+#[proc_macro_error]
+pub fn derive_task_output(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    task_output::expand_task_output(input)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
