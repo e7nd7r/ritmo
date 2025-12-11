@@ -10,7 +10,6 @@ use syn::{parse_macro_input, DeriveInput, ItemFn};
 mod dag;
 mod payload;
 mod rollback_task;
-mod schema;
 mod task;
 mod task_output;
 
@@ -95,37 +94,26 @@ pub fn dag(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `retry` - Optional. Override the retry count for this task.
 /// - `retry_strategy` - Optional. Retry strategy: "none", "quick", "patient", "default".
 /// - `deprecated_in` - Optional. Version in which this task was deprecated.
-/// - `output_schema` - Optional. Schema for validating task output on resume.
 ///
 /// # Output Schema
 ///
-/// Use `output_schema` to define the expected structure of the task's return value.
-/// This schema is used during resume to validate that completed task results are
-/// compatible with the current DAG version.
+/// To define the output schema for a task, derive `TaskOutput` on your output type:
 ///
 /// ```ignore
-/// #[task(
-///     dag = ProvisionDag,
-///     output_schema = {
-///         db_url: string,
-///         port: number,
-///         enabled: boolean,
-///         tags: [string],
-///         metadata: {
-///             created_by: string,
-///             version: number,
-///         },
-///         config?: object,  // optional field
-///     }
-/// )]
-/// ```
+/// use pergamini_orchestrator::TaskOutput;
 ///
-/// Supported types:
-/// - `string`, `number`, `boolean`, `null` - primitive types
-/// - `[T]` - typed array (e.g., `[string]`, `[{id: string}]`)
-/// - `{ field: type, ... }` - nested object
-/// - `object`, `array` - any object/array (untyped)
-/// - `field?` - optional field (can be missing or null)
+/// #[derive(Serialize, TaskOutput)]
+/// struct DbOutput {
+///     db_url: String,
+///     port: u32,
+///     enabled: bool,
+/// }
+///
+/// #[task(dag = ProvisionDag, idempotent = true)]
+/// async fn create_database(ctx: TaskContext<ProvisionDag>) -> TaskResult<DbOutput> {
+///     Ok(DbOutput { ... })
+/// }
+/// ```
 ///
 /// # Payload Attribute
 ///
@@ -205,7 +193,6 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `name` - Optional. Custom task name (defaults to function name).
 /// - `retry` - Optional. Override the retry count for this task.
 /// - `retry_strategy` - Optional. Retry strategy: "none", "quick", "patient", "default".
-/// - `output_schema` - Optional. Schema for validating task output on resume.
 ///
 /// # Example
 ///

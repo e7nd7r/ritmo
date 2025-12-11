@@ -12,7 +12,6 @@ use syn::punctuated::Punctuated;
 use syn::{Ident, ItemFn, LitInt, LitStr, Path, Token};
 
 use crate::payload::extract_payload_attrs;
-use crate::schema::Schema;
 
 /// Parsed arguments for the `#[rollback_task]` macro.
 #[derive(Debug)]
@@ -25,8 +24,6 @@ pub struct RollbackTaskArgs {
     pub retry: Option<LitInt>,
     /// Retry strategy name: "none", "quick", "patient", "default".
     pub retry_strategy: Option<LitStr>,
-    /// Output schema for validating task output on resume.
-    pub output_schema: Option<Schema>,
 }
 
 impl Parse for RollbackTaskArgs {
@@ -35,7 +32,6 @@ impl Parse for RollbackTaskArgs {
         let mut name = None;
         let mut retry = None;
         let mut retry_strategy = None;
-        let mut output_schema = None;
 
         let args = Punctuated::<RollbackTaskArg, Token![,]>::parse_terminated(input)?;
 
@@ -74,15 +70,6 @@ impl Parse for RollbackTaskArgs {
                     }
                     retry_strategy = Some(arg.value_str()?);
                 }
-                "output_schema" => {
-                    if output_schema.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            arg.key,
-                            "duplicate `output_schema` argument",
-                        ));
-                    }
-                    output_schema = Some(arg.value_schema()?);
-                }
                 "idempotent" => {
                     return Err(syn::Error::new_spanned(
                         arg.key,
@@ -115,7 +102,6 @@ impl Parse for RollbackTaskArgs {
             name,
             retry,
             retry_strategy,
-            output_schema,
         })
     }
 }
@@ -134,8 +120,6 @@ enum RollbackTaskArgValue {
     Str(LitStr),
     /// An integer literal like `5`.
     Int(LitInt),
-    /// A schema definition like `{ name: string, count: number }`.
-    Schema(Schema),
     /// A boolean literal like `true` or `false` (used to detect invalid idempotent attr).
     #[allow(dead_code)]
     Bool(syn::LitBool),
@@ -150,10 +134,7 @@ impl Parse for RollbackTaskArg {
         let _: Token![=] = input.parse()?;
 
         // Try to parse the value based on what we see
-        let value = if input.peek(syn::token::Brace) {
-            // It's a schema: { field: type, ... }
-            RollbackTaskArgValue::Schema(input.parse()?)
-        } else if input.peek(LitStr) {
+        let value = if input.peek(LitStr) {
             RollbackTaskArgValue::Str(input.parse()?)
         } else if input.peek(LitInt) {
             RollbackTaskArgValue::Int(input.parse()?)
@@ -205,16 +186,6 @@ impl RollbackTaskArg {
             _ => Err(syn::Error::new_spanned(
                 &self.key,
                 "expected integer literal",
-            )),
-        }
-    }
-
-    fn value_schema(&self) -> syn::Result<Schema> {
-        match &self.value {
-            RollbackTaskArgValue::Schema(s) => Ok(s.clone()),
-            _ => Err(syn::Error::new_spanned(
-                &self.key,
-                "expected schema definition (e.g., { name: string, count: number })",
             )),
         }
     }
@@ -291,12 +262,6 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
     // Generate payload factory
     let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);
 
-    // Generate output schema factory
-    let output_schema_tokens = match &args.output_schema {
-        Some(schema) => schema.generate_tokens(),
-        None => quote! { || None },
-    };
-
     // Generate the rollback struct name in PascalCase with __Rollback_ prefix
     // e.g., delete_database -> __Rollback_DeleteDatabase
     let rollback_struct_name = {
@@ -352,7 +317,6 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
                     })
                 },
                 payload_factory: #payload_factory_tokens,
-                output_schema: #output_schema_tokens,
             }
         }
     };
@@ -375,7 +339,6 @@ mod tests {
         assert!(args.name.is_none());
         assert!(args.retry.is_none());
         assert!(args.retry_strategy.is_none());
-        assert!(args.output_schema.is_none());
     }
 
     #[test]

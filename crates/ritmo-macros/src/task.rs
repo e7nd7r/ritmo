@@ -10,7 +10,6 @@ use syn::{
 };
 
 use crate::payload::{extract_payload_attrs, PayloadFields};
-use crate::schema::Schema;
 
 /// Parsed function parameters for the new task signature.
 #[derive(Debug)]
@@ -257,8 +256,6 @@ pub struct TaskArgs {
     pub retry_strategy: Option<LitStr>,
     /// Version in which this task was deprecated (e.g., "1.5").
     pub deprecated_in: Option<LitStr>,
-    /// Output schema for validating task results on resume.
-    pub output_schema: Option<Schema>,
     /// Whether this task is idempotent (can be safely re-run).
     /// Default is false. Non-idempotent tasks must have a rollback.
     pub idempotent: Option<LitBool>,
@@ -276,7 +273,6 @@ impl Parse for TaskArgs {
         let mut retry = None;
         let mut retry_strategy = None;
         let mut deprecated_in = None;
-        let mut output_schema = None;
         let mut idempotent = None;
         let mut always_rerun = None;
 
@@ -344,15 +340,6 @@ impl Parse for TaskArgs {
                     }
                     deprecated_in = Some(arg.value_str()?);
                 }
-                "output_schema" => {
-                    if output_schema.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            arg.key,
-                            "duplicate `output_schema` argument",
-                        ));
-                    }
-                    output_schema = Some(arg.value_schema()?);
-                }
                 "idempotent" => {
                     if idempotent.is_some() {
                         return Err(syn::Error::new_spanned(
@@ -388,7 +375,6 @@ impl Parse for TaskArgs {
             retry,
             retry_strategy,
             deprecated_in,
-            output_schema,
             idempotent,
             always_rerun,
         })
@@ -413,8 +399,6 @@ enum TaskArgValue {
     Bool(LitBool),
     /// A list of identifiers like `[task_a, task_b]`.
     IdentList(Vec<Ident>),
-    /// A schema definition like `{ name: string, count: number }`.
-    Schema(Schema),
 }
 
 impl Parse for TaskArg {
@@ -429,9 +413,6 @@ impl Parse for TaskArg {
             syn::bracketed!(content in input);
             let idents = Punctuated::<Ident, Token![,]>::parse_terminated(&content)?;
             TaskArgValue::IdentList(idents.into_iter().collect())
-        } else if input.peek(syn::token::Brace) {
-            // It's a schema: { field: type, ... }
-            TaskArgValue::Schema(input.parse()?)
         } else if input.peek(LitStr) {
             TaskArgValue::Str(input.parse()?)
         } else if input.peek(LitInt) {
@@ -505,16 +486,6 @@ impl TaskArg {
             _ => Err(syn::Error::new_spanned(
                 &self.key,
                 "expected list of identifiers (e.g., [task_a, task_b])",
-            )),
-        }
-    }
-
-    fn value_schema(&self) -> syn::Result<Schema> {
-        match &self.value {
-            TaskArgValue::Schema(s) => Ok(s.clone()),
-            _ => Err(syn::Error::new_spanned(
-                &self.key,
-                "expected schema definition (e.g., { name: string, count: number })",
             )),
         }
     }
@@ -660,12 +631,6 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
     // Generate payload factory
     let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);
 
-    // Generate output schema factory
-    let output_schema_tokens = match &args.output_schema {
-        Some(schema) => schema.generate_tokens(),
-        None => quote! { || None },
-    };
-
     // Build deprecated_in tokens
     let deprecated_in_tokens = match &args.deprecated_in {
         Some(version) => {
@@ -741,7 +706,6 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
                 retry_config: #retry_config_tokens,
                 factory: #factory_tokens,
                 payload_factory: #payload_factory_tokens,
-                output_schema: #output_schema_tokens,
             }
         }
     };
@@ -946,7 +910,6 @@ mod tests {
         assert!(args.retry.is_none());
         assert!(args.retry_strategy.is_none());
         assert!(args.deprecated_in.is_none());
-        assert!(args.output_schema.is_none());
         assert!(args.idempotent.is_none());
         assert!(args.always_rerun.is_none());
     }
@@ -1064,7 +1027,6 @@ mod tests {
             retry: None,
             retry_strategy: None,
             deprecated_in: None,
-            output_schema: None,
             idempotent: Some(syn::parse_quote!(true)),
             always_rerun: None,
         };
@@ -1079,7 +1041,6 @@ mod tests {
             retry: None,
             retry_strategy: None,
             deprecated_in: None,
-            output_schema: None,
             idempotent: None,
             always_rerun: None,
         };
@@ -1094,7 +1055,6 @@ mod tests {
             retry: None,
             retry_strategy: None,
             deprecated_in: None,
-            output_schema: None,
             idempotent: None,
             always_rerun: None,
         };
@@ -1114,57 +1074,11 @@ mod tests {
             retry: None,
             retry_strategy: None,
             deprecated_in: None,
-            output_schema: None,
             idempotent: Some(syn::parse_quote!(false)),
             always_rerun: None,
         };
         let result = validate_idempotent_or_rollback(&args, &input);
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_parse_task_args_output_schema() {
-        let tokens: TokenStream = quote! {
-            dag = MyDag, output_schema = {
-                name: string,
-                count: number,
-                enabled: boolean,
-            }
-        };
-
-        let args: TaskArgs = syn::parse2(tokens).unwrap();
-        assert!(args.dag.is_some());
-        assert!(args.output_schema.is_some());
-
-        let schema = args.output_schema.unwrap();
-        assert_eq!(schema.fields.len(), 3);
-        assert_eq!(schema.fields[0].name.to_string(), "name");
-        assert_eq!(schema.fields[1].name.to_string(), "count");
-        assert_eq!(schema.fields[2].name.to_string(), "enabled");
-    }
-
-    #[test]
-    fn test_parse_task_args_output_schema_complex() {
-        let tokens: TokenStream = quote! {
-            dag = MyDag, output_schema = {
-                db_url: string,
-                port: number,
-                tags: [string],
-                metadata: {
-                    created_by: string,
-                    version: number,
-                },
-                config?: object,
-            }
-        };
-
-        let args: TaskArgs = syn::parse2(tokens).unwrap();
-        let schema = args.output_schema.unwrap();
-        assert_eq!(schema.fields.len(), 5);
-
-        // Check config is optional
-        assert!(schema.fields[4].optional);
-        assert_eq!(schema.fields[4].name.to_string(), "config");
     }
 
     #[test]

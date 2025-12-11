@@ -10,14 +10,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use uuid::Uuid;
 
-use crate::schema::OutputSchema;
 use crate::{EventSender, RetryConfig, TaskResult};
-
-/// Type alias for output schema factory functions.
-///
-/// This is a function pointer to allow OutputSchema creation in static contexts.
-/// Returns `None` if the task has no declared output schema.
-pub type OutputSchemaFactory = fn() -> Option<OutputSchema>;
 
 /// Input data provided to a task factory during execution.
 ///
@@ -173,13 +166,6 @@ pub struct TaskRegistration {
     /// The payload is sent with `TaskStarted` and merged with the task's
     /// return value on `TaskCompleted`.
     pub payload_factory: PayloadFactory,
-
-    /// Factory function that creates the output schema for this task.
-    ///
-    /// Returns `Some(OutputSchema)` if the task declares an output schema,
-    /// or `None` if no schema is declared. Used during resume validation
-    /// to ensure completed task results match the expected schema.
-    pub output_schema: OutputSchemaFactory,
 }
 
 // SAFETY: TaskRegistration contains only 'static references and function pointers,
@@ -235,11 +221,6 @@ pub fn count_registrations_for<T: 'static>() -> usize {
 ///
 /// This is used by the proc macro to construct registrations with
 /// a fluent API.
-/// Default output schema factory that returns None.
-fn no_output_schema() -> Option<OutputSchema> {
-    None
-}
-
 pub struct TaskRegistrationBuilder {
     dag_type_id: TypeId,
     task_name: &'static str,
@@ -252,7 +233,6 @@ pub struct TaskRegistrationBuilder {
     retry_config: RetryConfigFactory,
     factory: Option<TaskFactory>,
     payload_factory: Option<PayloadFactory>,
-    output_schema: OutputSchemaFactory,
 }
 
 impl TaskRegistrationBuilder {
@@ -270,7 +250,6 @@ impl TaskRegistrationBuilder {
             retry_config: RetryConfig::default,
             factory: None,
             payload_factory: None,
-            output_schema: no_output_schema,
         }
     }
 
@@ -328,12 +307,6 @@ impl TaskRegistrationBuilder {
         self
     }
 
-    /// Set the output schema factory function.
-    pub fn output_schema(mut self, f: OutputSchemaFactory) -> Self {
-        self.output_schema = f;
-        self
-    }
-
     /// Build the TaskRegistration.
     ///
     /// # Panics
@@ -352,7 +325,6 @@ impl TaskRegistrationBuilder {
             retry_config: self.retry_config,
             factory: self.factory.expect("factory must be set"),
             payload_factory: self.payload_factory.expect("payload_factory must be set"),
-            output_schema: self.output_schema,
         }
     }
 }

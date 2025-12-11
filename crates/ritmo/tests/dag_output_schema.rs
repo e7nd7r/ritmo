@@ -1,10 +1,10 @@
 //! Tests for output schema validation.
 //!
-//! Verifies that the output_schema attribute works correctly in the #[task] macro
-//! and that schema validation functions properly.
+//! Verifies that the #[derive(TaskOutput)] works correctly and that
+//! schema validation functions properly.
 
-use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
-use serde::Deserialize;
+use pergamini_orchestrator::{dag, task, TaskContext, TaskOutput, TaskResult};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 #[derive(Deserialize)]
@@ -14,85 +14,66 @@ struct SchemaTestDag {
     pub tenant_id: String,
 }
 
-// Task with simple output schema
-#[task(
-    dag = SchemaTestDag,
-    idempotent = true,
-    output_schema = {
-        db_url: string,
-        db_name: string,
-        port: number,
-    }
-)]
-async fn create_database(
-    _ctx: &SchemaTestDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
-    Ok(json!({
-        "db_url": "postgres://localhost/test",
-        "db_name": "test_db",
-        "port": 5432
-    }))
+// Output type with schema derived via TaskOutput
+#[derive(Serialize, TaskOutput)]
+struct DatabaseOutput {
+    db_url: String,
+    db_name: String,
+    port: u32,
 }
 
-// Task with complex output schema including arrays and nested objects
-#[task(
-    dag = SchemaTestDag,
-    idempotent = true,
-    output_schema = {
-        success: boolean,
-        records_processed: number,
-        tags: [string],
-        metadata: {
-            created_by: string,
-            version: number,
+// Task with typed output
+#[task(dag = SchemaTestDag, idempotent = true)]
+async fn create_database(_ctx: TaskContext<SchemaTestDag>) -> TaskResult<DatabaseOutput> {
+    Ok(DatabaseOutput {
+        db_url: "postgres://localhost/test".to_string(),
+        db_name: "test_db".to_string(),
+        port: 5432,
+    })
+}
+
+// Nested metadata struct
+#[derive(Serialize, TaskOutput)]
+struct MigrationMetadata {
+    created_by: String,
+    version: u32,
+}
+
+// Complex output type with arrays and nested objects
+#[derive(Serialize, TaskOutput)]
+struct MigrationOutput {
+    success: bool,
+    records_processed: u32,
+    tags: Vec<String>,
+    metadata: MigrationMetadata,
+    notes: Option<String>,
+}
+
+// Task with complex output schema
+#[task(dag = SchemaTestDag, idempotent = true, depends_on = [create_database])]
+async fn run_migrations(_ctx: TaskContext<SchemaTestDag>) -> TaskResult<MigrationOutput> {
+    Ok(MigrationOutput {
+        success: true,
+        records_processed: 42,
+        tags: vec!["migration".to_string(), "v1".to_string()],
+        metadata: MigrationMetadata {
+            created_by: "system".to_string(),
+            version: 1,
         },
-        notes?: string,
-    },
-    depends_on = [create_database]
-)]
-async fn run_migrations(
-    _ctx: &SchemaTestDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
-    Ok(json!({
-        "success": true,
-        "records_processed": 42,
-        "tags": ["migration", "v1"],
-        "metadata": {
-            "created_by": "system",
-            "version": 1
-        }
-        // notes is optional, so we don't include it
-    }))
+        notes: None, // optional field
+    })
 }
 
-// Task without output schema (default behavior)
+// Task without output schema (uses serde_json::Value, default behavior)
 #[task(dag = SchemaTestDag, depends_on = [run_migrations], idempotent = true)]
-async fn cleanup(_ctx: &SchemaTestDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn cleanup(_ctx: TaskContext<SchemaTestDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"cleaned": true}))
 }
 
 #[test]
-fn test_task_registration_has_output_schema() {
-    use pergamini_orchestrator::get_registrations_for;
+fn test_database_output_schema() {
+    let schema = DatabaseOutput::output_schema();
 
-    let registrations: Vec<_> = get_registrations_for::<SchemaTestDag>().collect();
-
-    // Find the create_database task
-    let create_db = registrations
-        .iter()
-        .find(|r| r.task_name == "create_database")
-        .expect("create_database task not found");
-
-    // Verify it has an output schema
-    let schema = (create_db.output_schema)();
-    assert!(
-        schema.is_some(),
-        "create_database should have output schema"
-    );
-
-    let schema = schema.unwrap();
     // Validate a correct result
     let valid_result = json!({
         "db_url": "postgres://localhost/test",
@@ -119,20 +100,8 @@ fn test_task_registration_has_output_schema() {
 }
 
 #[test]
-fn test_task_registration_complex_schema() {
-    use pergamini_orchestrator::get_registrations_for;
-
-    let registrations: Vec<_> = get_registrations_for::<SchemaTestDag>().collect();
-
-    let run_mig = registrations
-        .iter()
-        .find(|r| r.task_name == "run_migrations")
-        .expect("run_migrations task not found");
-
-    let schema = (run_mig.output_schema)();
-    assert!(schema.is_some(), "run_migrations should have output schema");
-
-    let schema = schema.unwrap();
+fn test_migration_output_schema() {
+    let schema = MigrationOutput::output_schema();
 
     // Valid result with all required fields
     let valid = json!({
@@ -185,22 +154,6 @@ fn test_task_registration_complex_schema() {
 }
 
 #[test]
-fn test_task_registration_no_schema() {
-    use pergamini_orchestrator::get_registrations_for;
-
-    let registrations: Vec<_> = get_registrations_for::<SchemaTestDag>().collect();
-
-    let cleanup = registrations
-        .iter()
-        .find(|r| r.task_name == "cleanup")
-        .expect("cleanup task not found");
-
-    // Cleanup has no output schema
-    let schema = (cleanup.output_schema)();
-    assert!(schema.is_none(), "cleanup should not have output schema");
-}
-
-#[test]
 fn test_dag_builds_with_schema_tasks() {
     let dag_instance = SchemaTestDag {
         tenant_id: "test-123".to_string(),
@@ -220,25 +173,10 @@ fn snapshot_dag_with_output_schemas() {
     let dag = dag_instance.into_dag();
     let graph = dag.task_graph();
 
-    // Verify output_schema is captured in TaskNode
-    let create_db = graph.get_task("create_database").unwrap();
-    assert!(
-        create_db.output_schema.is_some(),
-        "create_database should have output_schema in snapshot"
-    );
+    // Note: output_schema is now derived from the return type via #[derive(TaskOutput)]
+    // The task registration no longer stores the schema - it's available on the type itself.
+    // This test verifies the DAG structure is correct.
 
-    let run_mig = graph.get_task("run_migrations").unwrap();
-    assert!(
-        run_mig.output_schema.is_some(),
-        "run_migrations should have output_schema in snapshot"
-    );
-
-    let cleanup_task = graph.get_task("cleanup").unwrap();
-    assert!(
-        cleanup_task.output_schema.is_none(),
-        "cleanup should not have output_schema in snapshot"
-    );
-
-    // Generate snapshot to verify output_schema serialization
+    // Generate snapshot to verify DAG structure
     insta::assert_yaml_snapshot!("schema_test_dag_v1", graph);
 }

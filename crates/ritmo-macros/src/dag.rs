@@ -413,7 +413,6 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                     let payload = (reg.payload_factory)(ctx.as_ref());
                     let task_ctx = ctx.clone();
                     let factory = reg.factory;
-                    let output_schema = (reg.output_schema)();
                     let task_name_owned = reg.task_name.to_string();
                     let dag_name = Self::DAG_NAME.to_string();
                     let dag_version = Self::DAG_VERSION.to_string();
@@ -439,7 +438,6 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                             factory(input)
                         },
                     )
-                    .with_output_schema(output_schema)
                     .with_idempotent(reg.is_idempotent)
                     .with_rollback(reg.is_rollback)
                     .with_always_rerun(reg.always_rerun);
