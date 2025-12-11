@@ -1209,4 +1209,379 @@ mod tests {
             assert_eq!(db1, db2);
         }
     }
+
+    // ========================================================================
+    // Dep<T> extractor - Extended tests (DES007-20)
+    // ========================================================================
+
+    mod dep_extended_tests {
+        use super::*;
+        use std::sync::Arc;
+
+        // ====================================================================
+        // Arc-wrapped dependency patterns
+        // ====================================================================
+
+        /// Simulates a real database connection pool (Arc-wrapped for sharing)
+        #[derive(Clone)]
+        struct DbConnectionPool {
+            inner: Arc<DbPoolInner>,
+        }
+
+        struct DbPoolInner {
+            connection_string: String,
+            max_connections: u32,
+        }
+
+        impl DbConnectionPool {
+            fn new(conn_str: &str, max_conn: u32) -> Self {
+                Self {
+                    inner: Arc::new(DbPoolInner {
+                        connection_string: conn_str.to_string(),
+                        max_connections: max_conn,
+                    }),
+                }
+            }
+
+            fn connection_string(&self) -> &str {
+                &self.inner.connection_string
+            }
+
+            fn max_connections(&self) -> u32 {
+                self.inner.max_connections
+            }
+        }
+
+        /// Simulates a real HTTP client (Arc-wrapped)
+        #[derive(Clone)]
+        struct HttpClient {
+            inner: Arc<HttpClientInner>,
+        }
+
+        #[allow(dead_code)]
+        struct HttpClientInner {
+            base_url: String,
+            timeout_secs: u64,
+        }
+
+        impl HttpClient {
+            fn new(base_url: &str, timeout: u64) -> Self {
+                Self {
+                    inner: Arc::new(HttpClientInner {
+                        base_url: base_url.to_string(),
+                        timeout_secs: timeout,
+                    }),
+                }
+            }
+
+            fn base_url(&self) -> &str {
+                &self.inner.base_url
+            }
+        }
+
+        /// Worker state with Arc-wrapped dependencies (real-world pattern)
+        struct ProductionWorkerState {
+            db_pool: DbConnectionPool,
+            http_client: HttpClient,
+        }
+
+        impl AsRef<DbConnectionPool> for ProductionWorkerState {
+            fn as_ref(&self) -> &DbConnectionPool {
+                &self.db_pool
+            }
+        }
+
+        impl AsRef<HttpClient> for ProductionWorkerState {
+            fn as_ref(&self) -> &HttpClient {
+                &self.http_client
+            }
+        }
+
+        #[tokio::test]
+        async fn test_dep_arc_wrapped_real_world_pattern() {
+            // This test demonstrates the real-world pattern of Arc-wrapped deps
+            let state = ProductionWorkerState {
+                db_pool: DbConnectionPool::new("postgres://prod:5432/mydb", 20),
+                http_client: HttpClient::new("https://api.example.com", 30),
+            };
+
+            let Dep(db) = Dep::<DbConnectionPool>::from_deps(&state).await.unwrap();
+            let Dep(http) = Dep::<HttpClient>::from_deps(&state).await.unwrap();
+
+            assert_eq!(db.connection_string(), "postgres://prod:5432/mydb");
+            assert_eq!(db.max_connections(), 20);
+            assert_eq!(http.base_url(), "https://api.example.com");
+        }
+
+        #[tokio::test]
+        async fn test_dep_arc_cheap_clone() {
+            // Verify that cloning Arc-wrapped deps is cheap (same Arc pointer)
+            let state = ProductionWorkerState {
+                db_pool: DbConnectionPool::new("postgres://localhost", 10),
+                http_client: HttpClient::new("http://localhost", 5),
+            };
+
+            let Dep(db1) = Dep::<DbConnectionPool>::from_deps(&state).await.unwrap();
+            let db2 = db1.clone();
+
+            // Both should point to the same Arc
+            assert!(Arc::ptr_eq(&db1.inner, &db2.inner));
+        }
+
+        // ====================================================================
+        // Concurrent extraction tests
+        // ====================================================================
+
+        #[tokio::test]
+        async fn test_dep_concurrent_extraction() {
+            // Test that multiple deps can be extracted concurrently
+            let state = Arc::new(ProductionWorkerState {
+                db_pool: DbConnectionPool::new("postgres://concurrent", 50),
+                http_client: HttpClient::new("https://concurrent.example.com", 10),
+            });
+
+            let state1 = Arc::clone(&state);
+            let state2 = Arc::clone(&state);
+
+            // Extract concurrently using tokio::join!
+            let (db_result, http_result) = tokio::join!(
+                async move { Dep::<DbConnectionPool>::from_deps(state1.as_ref()).await },
+                async move { Dep::<HttpClient>::from_deps(state2.as_ref()).await }
+            );
+
+            let Dep(db) = db_result.unwrap();
+            let Dep(http) = http_result.unwrap();
+
+            assert_eq!(db.connection_string(), "postgres://concurrent");
+            assert_eq!(http.base_url(), "https://concurrent.example.com");
+        }
+
+        #[tokio::test]
+        async fn test_dep_extraction_from_shared_state() {
+            // Test extraction from Arc<State> pattern
+            let state = Arc::new(ProductionWorkerState {
+                db_pool: DbConnectionPool::new("postgres://shared", 100),
+                http_client: HttpClient::new("https://shared.api.com", 60),
+            });
+
+            // Multiple extractions from the same Arc<State>
+            let Dep(db1) = Dep::<DbConnectionPool>::from_deps(state.as_ref())
+                .await
+                .unwrap();
+            let Dep(db2) = Dep::<DbConnectionPool>::from_deps(state.as_ref())
+                .await
+                .unwrap();
+            let Dep(http) = Dep::<HttpClient>::from_deps(state.as_ref()).await.unwrap();
+
+            // All extractions should succeed
+            assert_eq!(db1.connection_string(), "postgres://shared");
+            assert_eq!(db2.connection_string(), "postgres://shared");
+            assert_eq!(http.base_url(), "https://shared.api.com");
+
+            // db1 and db2 should be independent clones
+            assert!(Arc::ptr_eq(&db1.inner, &db2.inner));
+        }
+
+        // ====================================================================
+        // Debug and Clone trait tests
+        // ====================================================================
+
+        #[test]
+        fn test_dep_debug_impl() {
+            let dep = Dep("test_value".to_string());
+            let debug_str = format!("{:?}", dep);
+            assert!(debug_str.contains("Dep"));
+            assert!(debug_str.contains("test_value"));
+        }
+
+        #[test]
+        fn test_dep_clone_impl() {
+            let dep1 = Dep("original".to_string());
+            let dep2 = dep1.clone();
+
+            assert_eq!(dep1.0, dep2.0);
+            assert_eq!(dep1.0, "original");
+            assert_eq!(dep2.0, "original");
+        }
+
+        #[test]
+        fn test_dep_clone_independence() {
+            // Verify cloned Dep values are independent for non-Arc types
+            let mut dep1 = Dep("original".to_string());
+            let dep2 = dep1.clone();
+
+            dep1.0.push_str("_modified");
+
+            assert_eq!(dep1.0, "original_modified");
+            assert_eq!(dep2.0, "original"); // Unchanged
+        }
+
+        // ====================================================================
+        // Real-world infrastructure patterns
+        // ====================================================================
+
+        /// Simulates a cache client
+        #[derive(Clone)]
+        struct CacheClient {
+            host: String,
+        }
+
+        /// Simulates a message queue client
+        #[derive(Clone)]
+        struct MessageQueue {
+            broker_url: String,
+        }
+
+        /// Simulates a metrics collector
+        #[derive(Clone)]
+        struct MetricsCollector {
+            endpoint: String,
+        }
+
+        /// Full infrastructure state with many dependencies
+        struct InfrastructureState {
+            db: DbConnectionPool,
+            cache: CacheClient,
+            queue: MessageQueue,
+            metrics: MetricsCollector,
+            http: HttpClient,
+        }
+
+        impl AsRef<DbConnectionPool> for InfrastructureState {
+            fn as_ref(&self) -> &DbConnectionPool {
+                &self.db
+            }
+        }
+
+        impl AsRef<CacheClient> for InfrastructureState {
+            fn as_ref(&self) -> &CacheClient {
+                &self.cache
+            }
+        }
+
+        impl AsRef<MessageQueue> for InfrastructureState {
+            fn as_ref(&self) -> &MessageQueue {
+                &self.queue
+            }
+        }
+
+        impl AsRef<MetricsCollector> for InfrastructureState {
+            fn as_ref(&self) -> &MetricsCollector {
+                &self.metrics
+            }
+        }
+
+        impl AsRef<HttpClient> for InfrastructureState {
+            fn as_ref(&self) -> &HttpClient {
+                &self.http
+            }
+        }
+
+        #[tokio::test]
+        async fn test_dep_full_infrastructure_extraction() {
+            // Simulates a real worker with many infrastructure dependencies
+            let state = InfrastructureState {
+                db: DbConnectionPool::new("postgres://prod:5432/main", 50),
+                cache: CacheClient {
+                    host: "redis://cache:6379".to_string(),
+                },
+                queue: MessageQueue {
+                    broker_url: "amqp://rabbitmq:5672".to_string(),
+                },
+                metrics: MetricsCollector {
+                    endpoint: "http://prometheus:9090".to_string(),
+                },
+                http: HttpClient::new("https://api.internal.com", 30),
+            };
+
+            // Extract all dependencies
+            let Dep(db) = Dep::<DbConnectionPool>::from_deps(&state).await.unwrap();
+            let Dep(cache) = Dep::<CacheClient>::from_deps(&state).await.unwrap();
+            let Dep(queue) = Dep::<MessageQueue>::from_deps(&state).await.unwrap();
+            let Dep(metrics) = Dep::<MetricsCollector>::from_deps(&state).await.unwrap();
+            let Dep(http) = Dep::<HttpClient>::from_deps(&state).await.unwrap();
+
+            assert_eq!(db.connection_string(), "postgres://prod:5432/main");
+            assert_eq!(cache.host, "redis://cache:6379");
+            assert_eq!(queue.broker_url, "amqp://rabbitmq:5672");
+            assert_eq!(metrics.endpoint, "http://prometheus:9090");
+            assert_eq!(http.base_url(), "https://api.internal.com");
+        }
+
+        #[tokio::test]
+        async fn test_dep_selective_extraction() {
+            // A task might only need some dependencies
+            let state = InfrastructureState {
+                db: DbConnectionPool::new("postgres://localhost", 10),
+                cache: CacheClient {
+                    host: "redis://localhost".to_string(),
+                },
+                queue: MessageQueue {
+                    broker_url: "amqp://localhost".to_string(),
+                },
+                metrics: MetricsCollector {
+                    endpoint: "http://localhost:9090".to_string(),
+                },
+                http: HttpClient::new("http://localhost:8080", 5),
+            };
+
+            // Task only needs db and cache
+            let Dep(db) = Dep::<DbConnectionPool>::from_deps(&state).await.unwrap();
+            let Dep(cache) = Dep::<CacheClient>::from_deps(&state).await.unwrap();
+
+            assert_eq!(db.connection_string(), "postgres://localhost");
+            assert_eq!(cache.host, "redis://localhost");
+
+            // Other dependencies are available but not extracted
+            // This demonstrates that tasks only pay for what they use
+        }
+
+        // ====================================================================
+        // Option<Dep<T>> additional tests
+        // ====================================================================
+
+        /// State that only provides some dependencies
+        struct PartialState {
+            db: DbConnectionPool,
+            // No cache, queue, etc.
+        }
+
+        impl AsRef<DbConnectionPool> for PartialState {
+            fn as_ref(&self) -> &DbConnectionPool {
+                &self.db
+            }
+        }
+
+        // Note: PartialState does NOT implement AsRef<CacheClient>
+
+        #[tokio::test]
+        async fn test_option_dep_when_state_provides_dependency() {
+            let state = PartialState {
+                db: DbConnectionPool::new("postgres://partial", 5),
+            };
+
+            // DbConnectionPool is available
+            let result: Option<Dep<DbConnectionPool>> = Option::from_deps(&state).await.unwrap();
+            assert!(result.is_some());
+            assert_eq!(result.unwrap().0.connection_string(), "postgres://partial");
+        }
+
+        // ====================================================================
+        // Infallible rejection tests
+        // ====================================================================
+
+        #[tokio::test]
+        async fn test_dep_infallible_rejection() {
+            // Dep<T> has Rejection = Infallible, meaning extraction cannot fail
+            // if the state implements AsRef<T>
+            let state = ProductionWorkerState {
+                db_pool: DbConnectionPool::new("postgres://infallible", 1),
+                http_client: HttpClient::new("http://infallible", 1),
+            };
+
+            // This will always succeed - the type system guarantees it
+            let result = Dep::<DbConnectionPool>::from_deps(&state).await;
+            assert!(result.is_ok());
+        }
+    }
 }
