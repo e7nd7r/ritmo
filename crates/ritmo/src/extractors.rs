@@ -175,6 +175,80 @@ pub trait FromDeps<S>: Sized + Send {
     async fn from_deps(state: &S) -> Result<Self, Self::Rejection>;
 }
 
+/// Extractor for infrastructure dependencies.
+///
+/// `Dep<T>` extracts a dependency of type `T` from the worker state `S` using
+/// the `AsRef<T>` trait. This enables tasks to declare their infrastructure
+/// dependencies (database pools, cloud providers, HTTP clients, etc.) in their
+/// function signature.
+///
+/// # How It Works
+///
+/// The worker state type `S` implements `AsRef<T>` for each dependency type `T`
+/// it provides. When a task declares `Dep<T>` as a parameter, the executor:
+/// 1. Calls `state.as_ref()` to get a reference to `T`
+/// 2. Clones the value (typically cheap for `Arc`-wrapped types)
+/// 3. Wraps it in `Dep<T>` and passes it to the task
+///
+/// # Example
+///
+/// ```ignore
+/// use std::sync::Arc;
+///
+/// // Infrastructure types (typically Arc-wrapped for cheap cloning)
+/// #[derive(Clone)]
+/// struct DbPool(Arc<PoolInner>);
+///
+/// #[derive(Clone)]
+/// struct CloudProvider(Arc<CloudInner>);
+///
+/// // Worker state provides dependencies via AsRef
+/// struct WorkerState {
+///     db: DbPool,
+///     cloud: CloudProvider,
+/// }
+///
+/// impl AsRef<DbPool> for WorkerState {
+///     fn as_ref(&self) -> &DbPool { &self.db }
+/// }
+///
+/// impl AsRef<CloudProvider> for WorkerState {
+///     fn as_ref(&self) -> &CloudProvider { &self.cloud }
+/// }
+///
+/// // Tasks declare dependencies in their signature
+/// #[task(dag = MyDag)]
+/// async fn create_database(
+///     ctx: TaskContext<MyDag>,
+///     Dep(cloud): Dep<CloudProvider>,
+///     Dep(db): Dep<DbPool>,
+/// ) -> TaskResult<DbOutput> {
+///     // Use cloud and db...
+/// }
+/// ```
+#[derive(Debug, Clone)]
+pub struct Dep<T>(pub T);
+
+impl<T> Dep<T> {
+    /// Unwrap the inner value.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+#[async_trait]
+impl<S, T> FromDeps<S> for Dep<T>
+where
+    S: AsRef<T> + Send + Sync,
+    T: Clone + Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_deps(state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Dep(state.as_ref().clone()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,12 +368,11 @@ mod tests {
     }
 
     // ========================================================================
-    // FromDeps tests
+    // Dep<T> extractor tests
     // ========================================================================
 
-    mod from_deps_tests {
+    mod dep_tests {
         use super::*;
-        use std::convert::Infallible;
 
         // Example worker state with infrastructure dependencies
         #[derive(Clone)]
@@ -329,24 +402,8 @@ mod tests {
             }
         }
 
-        // Example extractor that uses AsRef pattern
-        struct TestDep<T>(T);
-
-        #[async_trait]
-        impl<S, T> FromDeps<S> for TestDep<T>
-        where
-            S: AsRef<T> + Send + Sync,
-            T: Clone + Send + Sync,
-        {
-            type Rejection = Infallible;
-
-            async fn from_deps(state: &S) -> Result<Self, Self::Rejection> {
-                Ok(TestDep(state.as_ref().clone()))
-            }
-        }
-
         #[tokio::test]
-        async fn test_from_deps_extraction() {
+        async fn test_dep_extraction() {
             let state = WorkerState {
                 db_pool: DbPool {
                     connection_string: "postgres://localhost".to_string(),
@@ -357,12 +414,37 @@ mod tests {
             };
 
             // Extract DbPool
-            let TestDep(db) = TestDep::<DbPool>::from_deps(&state).await.unwrap();
+            let Dep(db) = Dep::<DbPool>::from_deps(&state).await.unwrap();
             assert_eq!(db.connection_string, "postgres://localhost");
 
             // Extract CloudProvider
-            let TestDep(cloud) = TestDep::<CloudProvider>::from_deps(&state).await.unwrap();
+            let Dep(cloud) = Dep::<CloudProvider>::from_deps(&state).await.unwrap();
             assert_eq!(cloud.region, "us-east-1");
+        }
+
+        #[tokio::test]
+        async fn test_dep_into_inner() {
+            let dep = Dep("hello".to_string());
+            assert_eq!(dep.into_inner(), "hello");
+        }
+
+        #[tokio::test]
+        async fn test_dep_multiple_dependencies() {
+            let state = WorkerState {
+                db_pool: DbPool {
+                    connection_string: "postgres://localhost:5432".to_string(),
+                },
+                cloud: CloudProvider {
+                    region: "eu-west-1".to_string(),
+                },
+            };
+
+            // Extract both dependencies from same state
+            let Dep(db) = Dep::<DbPool>::from_deps(&state).await.unwrap();
+            let Dep(cloud) = Dep::<CloudProvider>::from_deps(&state).await.unwrap();
+
+            assert_eq!(db.connection_string, "postgres://localhost:5432");
+            assert_eq!(cloud.region, "eu-west-1");
         }
 
         // For Arc-wrapped state, we need impls at module level
@@ -380,7 +462,7 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn test_from_deps_with_arc_wrapped_state() {
+            async fn test_dep_with_arc_wrapped_state() {
                 let state = ArcWorkerState(Arc::new(WorkerState {
                     db_pool: DbPool {
                         connection_string: "postgres://localhost".to_string(),
@@ -390,7 +472,7 @@ mod tests {
                     },
                 }));
 
-                let TestDep(db) = TestDep::<DbPool>::from_deps(&state).await.unwrap();
+                let Dep(db) = Dep::<DbPool>::from_deps(&state).await.unwrap();
                 assert_eq!(db.connection_string, "postgres://localhost");
             }
         }
