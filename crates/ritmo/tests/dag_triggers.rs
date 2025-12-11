@@ -4,8 +4,8 @@
 //! trigger → DAG mappings at link time via inventory.
 
 use pergamini_orchestrator::{
-    dag, find_dag_for_trigger, get_trigger_registrations, task, EventSender, TaskResult, Trigger,
-    TriggerContext, TriggerError, TriggerRegistration,
+    dag, find_trigger_registration_for_dag, task, EventSender, TaskResult, Trigger, TriggerContext,
+    TriggerError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -167,123 +167,102 @@ async fn shared_dag_b_task(
     Ok(json!({}))
 }
 
-#[test]
-fn test_single_trigger_registration() {
-    // CreateAccountTrigger should map to both SingleTriggerDag and MultiTriggerDag
-    let registrations: Vec<&TriggerRegistration> =
-        get_trigger_registrations::<CreateAccountTrigger>().collect();
-
-    // Should have registrations (at least 2 from our test DAGs)
-    assert!(
-        registrations.len() >= 2,
-        "Expected at least 2 registrations for CreateAccountTrigger, got {}",
-        registrations.len()
-    );
-
-    // Verify the trigger name
-    for reg in &registrations {
-        assert_eq!(reg.trigger_name, "CreateAccountTrigger");
-    }
-}
+// ============================================================================
+// Tests for find_trigger_registration_for_dag
+// ============================================================================
 
 #[test]
-fn test_multi_trigger_dag() {
-    // DeleteAccountTrigger should map to MultiTriggerDag
-    let registrations: Vec<&TriggerRegistration> =
-        get_trigger_registrations::<DeleteAccountTrigger>().collect();
-
-    // Should have exactly 1 registration
+fn test_find_trigger_registration_for_dag_found() {
+    // DeleteAccountTrigger is registered for provision_multi
+    let registration = find_trigger_registration_for_dag("provision_multi", "DeleteAccountTrigger");
     assert!(
-        !registrations.is_empty(),
-        "Expected at least 1 registration for DeleteAccountTrigger"
+        registration.is_some(),
+        "Should find DeleteAccountTrigger for provision_multi"
     );
 
-    // Find the one for MultiTriggerDag
-    let reg = registrations
-        .iter()
-        .find(|r| r.dag_name == "provision_multi")
-        .expect("Should find provision_multi for DeleteAccountTrigger");
-
+    let reg = registration.unwrap();
     assert_eq!(reg.trigger_name, "DeleteAccountTrigger");
     assert_eq!(reg.dag_name, "provision_multi");
 }
 
 #[test]
-fn test_no_triggers() {
-    // Type that is not registered as a trigger
-    struct UnknownTrigger;
-
-    let registrations: Vec<&TriggerRegistration> =
-        get_trigger_registrations::<UnknownTrigger>().collect();
-
+fn test_find_trigger_registration_for_dag_wrong_dag() {
+    // DeleteAccountTrigger is NOT registered for provision_single
+    let registration =
+        find_trigger_registration_for_dag("provision_single", "DeleteAccountTrigger");
     assert!(
-        registrations.is_empty(),
-        "UnknownTrigger should have no registrations"
+        registration.is_none(),
+        "DeleteAccountTrigger should not be found for provision_single"
     );
 }
 
 #[test]
-fn test_find_dag_for_unique_trigger() {
-    // DeleteAccountTrigger maps to exactly one DAG
-    let dag_name = find_dag_for_trigger::<DeleteAccountTrigger>();
+fn test_find_trigger_registration_for_dag_unknown_trigger() {
+    let registration = find_trigger_registration_for_dag("provision_multi", "NonExistentTrigger");
+    assert!(registration.is_none(), "Unknown trigger should return None");
+}
+
+#[test]
+fn test_find_trigger_registration_for_dag_unknown_dag() {
+    let registration = find_trigger_registration_for_dag("nonexistent_dag", "DeleteAccountTrigger");
+    assert!(registration.is_none(), "Unknown DAG should return None");
+}
+
+#[test]
+fn test_find_trigger_registration_for_dag_shared_trigger() {
+    // SharedTrigger is registered for both shared_trigger_dag_a and shared_trigger_dag_b
+    let reg_a = find_trigger_registration_for_dag("shared_trigger_dag_a", "SharedTrigger");
+    let reg_b = find_trigger_registration_for_dag("shared_trigger_dag_b", "SharedTrigger");
+
+    assert!(
+        reg_a.is_some(),
+        "SharedTrigger should be found for shared_trigger_dag_a"
+    );
+    assert!(
+        reg_b.is_some(),
+        "SharedTrigger should be found for shared_trigger_dag_b"
+    );
+
+    // They should be different registrations (different dag_name)
+    assert_eq!(reg_a.unwrap().dag_name, "shared_trigger_dag_a");
+    assert_eq!(reg_b.unwrap().dag_name, "shared_trigger_dag_b");
+}
+
+#[test]
+fn test_find_trigger_registration_for_dag_multiple_triggers() {
+    // provision_multi has both CreateAccountTrigger and DeleteAccountTrigger
+    let create_reg = find_trigger_registration_for_dag("provision_multi", "CreateAccountTrigger");
+    let delete_reg = find_trigger_registration_for_dag("provision_multi", "DeleteAccountTrigger");
+
+    assert!(
+        create_reg.is_some(),
+        "CreateAccountTrigger should be found for provision_multi"
+    );
+    assert!(
+        delete_reg.is_some(),
+        "DeleteAccountTrigger should be found for provision_multi"
+    );
+}
+
+#[tokio::test]
+async fn test_trigger_registration_execute() {
+    // Test that the execute function works correctly
+    let registration = find_trigger_registration_for_dag("provision_multi", "DeleteAccountTrigger")
+        .expect("Should find DeleteAccountTrigger for provision_multi");
+
+    let input = serde_json::json!({
+        "account_id": "test-account-123"
+    });
+
+    let ctx = TriggerContext::new(uuid::Uuid::nil(), "provision_multi", "1.0");
+
+    // Execute the trigger via the registration
+    let result = (registration.execute)(input, ctx).await;
+    assert!(result.is_ok(), "Trigger execution should succeed");
+
+    let output = result.unwrap();
     assert_eq!(
-        dag_name,
-        Some("provision_multi"),
-        "DeleteAccountTrigger should map to provision_multi"
-    );
-}
-
-#[test]
-fn test_find_dag_for_ambiguous_trigger() {
-    // SharedTrigger maps to multiple DAGs, so find_dag_for_trigger returns None
-    let dag_name = find_dag_for_trigger::<SharedTrigger>();
-    assert!(
-        dag_name.is_none(),
-        "SharedTrigger is ambiguous and should return None"
-    );
-}
-
-#[test]
-fn test_find_dag_for_unknown_trigger() {
-    struct NoSuchTrigger;
-
-    let dag_name = find_dag_for_trigger::<NoSuchTrigger>();
-    assert!(dag_name.is_none(), "Unknown trigger should return None");
-}
-
-#[test]
-fn test_trigger_registration_type_ids() {
-    // Verify that TypeIds are properly set
-    let registrations: Vec<&TriggerRegistration> =
-        get_trigger_registrations::<CreateAccountTrigger>().collect();
-
-    for reg in &registrations {
-        assert_eq!(
-            reg.trigger_type_id,
-            std::any::TypeId::of::<CreateAccountTrigger>()
-        );
-    }
-}
-
-#[test]
-fn test_shared_trigger_multiple_dags() {
-    // SharedTrigger maps to both SharedTriggerDagA and SharedTriggerDagB
-    let registrations: Vec<&TriggerRegistration> =
-        get_trigger_registrations::<SharedTrigger>().collect();
-
-    assert_eq!(
-        registrations.len(),
-        2,
-        "SharedTrigger should map to exactly 2 DAGs"
-    );
-
-    let dag_names: Vec<&str> = registrations.iter().map(|r| r.dag_name).collect();
-    assert!(
-        dag_names.contains(&"shared_trigger_dag_a"),
-        "Should contain shared_trigger_dag_a"
-    );
-    assert!(
-        dag_names.contains(&"shared_trigger_dag_b"),
-        "Should contain shared_trigger_dag_b"
+        output["account_id"], "test-account-123",
+        "Output should contain account_id"
     );
 }

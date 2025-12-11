@@ -82,7 +82,7 @@
 //!     dispatcher: Dispatcher<ChannelDispatch>,
 //!     req: CreateAccountRequest,
 //! ) -> Result<ExecutionId, DispatchError> {
-//!     dispatcher.dispatch::<CreateAccountTrigger>(req).await
+//!     dispatcher.dispatch::<CreateAccountTrigger>("my_dag", req).await
 //! }
 //! ```
 
@@ -146,8 +146,11 @@ pub struct TriggerEvent {
     /// Unique identifier for this execution.
     pub execution_id: ExecutionId,
 
-    /// Name of the trigger (from `Trigger::name()`).
-    pub trigger_name: &'static str,
+    /// Name of the DAG to execute.
+    pub dag_name: String,
+
+    /// Name of the trigger type.
+    pub trigger_name: String,
 
     /// Serialized trigger input as JSON.
     pub input: serde_json::Value,
@@ -466,6 +469,7 @@ impl<T: DispatchTransport> Dispatcher<T> {
     ///
     /// # Arguments
     ///
+    /// * `dag_name` - Name of the DAG to execute (accepts `&str`, `String`, or enums with `Display`)
     /// * `input` - The trigger input (must match `Tr::Input`)
     ///
     /// # Returns
@@ -480,6 +484,7 @@ impl<T: DispatchTransport> Dispatcher<T> {
     /// - [`DispatchError::Rejected`] - Scheduler rejected the trigger
     pub async fn dispatch<Tr: Trigger>(
         &self,
+        dag_name: impl ToString,
         input: Tr::Input,
     ) -> Result<ExecutionId, DispatchError>
     where
@@ -497,7 +502,8 @@ impl<T: DispatchTransport> Dispatcher<T> {
         // Create the event
         let event = TriggerEvent {
             execution_id,
-            trigger_name: Tr::name(),
+            dag_name: dag_name.to_string(),
+            trigger_name: Tr::name().to_string(),
             input: input_json,
             response_tx,
         };
@@ -519,12 +525,18 @@ impl<T: DispatchTransport> Dispatcher<T> {
     /// Use this when you don't need to wait for the scheduler to acknowledge
     /// the trigger, or when you want to handle the response asynchronously.
     ///
+    /// # Arguments
+    ///
+    /// * `dag_name` - Name of the DAG to execute (accepts `&str`, `String`, or enums with `Display`)
+    /// * `input` - The trigger input (must match `Tr::Input`)
+    ///
     /// # Returns
     ///
     /// Returns a tuple of `(ExecutionId, oneshot::Receiver)`. The receiver
     /// can be used to wait for the scheduler's response later.
     pub async fn dispatch_async<Tr: Trigger>(
         &self,
+        dag_name: impl ToString,
         input: Tr::Input,
     ) -> Result<(ExecutionId, oneshot::Receiver<Result<(), String>>), DispatchError>
     where
@@ -542,7 +554,8 @@ impl<T: DispatchTransport> Dispatcher<T> {
         // Create the event
         let event = TriggerEvent {
             execution_id,
-            trigger_name: Tr::name(),
+            dag_name: dag_name.to_string(),
+            trigger_name: Tr::name().to_string(),
             input: input_json,
             response_tx,
         };
@@ -627,7 +640,8 @@ mod tests {
 
         let event = TriggerEvent {
             execution_id,
-            trigger_name: "test",
+            dag_name: "test_dag".to_string(),
+            trigger_name: "test".to_string(),
             input: serde_json::json!({"key": "value"}),
             response_tx,
         };
@@ -639,7 +653,9 @@ mod tests {
         // Should receive the event
         let received = rx.recv().await;
         assert!(received.is_some());
-        assert_eq!(received.unwrap().trigger_name, "test");
+        let event = received.unwrap();
+        assert_eq!(event.dag_name, "test_dag");
+        assert_eq!(event.trigger_name, "test");
     }
 
     #[tokio::test]
@@ -650,7 +666,8 @@ mod tests {
         let (response_tx, _response_rx) = oneshot::channel();
         let event = TriggerEvent {
             execution_id: ExecutionId::new(),
-            trigger_name: "test",
+            dag_name: "test_dag".to_string(),
+            trigger_name: "test".to_string(),
             input: serde_json::json!({}),
             response_tx,
         };
@@ -667,6 +684,7 @@ mod tests {
         // Spawn a task to handle the event
         let handle = tokio::spawn(async move {
             let event = rx.recv().await.expect("should receive event");
+            assert_eq!(event.dag_name, "my_dag");
             assert_eq!(event.trigger_name, "test_trigger");
 
             // Parse the input
@@ -681,7 +699,7 @@ mod tests {
         let input = TestInput {
             name: "test".to_string(),
         };
-        let result = dispatcher.dispatch::<TestTrigger>(input).await;
+        let result = dispatcher.dispatch::<TestTrigger>("my_dag", input).await;
 
         assert!(result.is_ok());
         handle.await.unwrap();
@@ -704,7 +722,7 @@ mod tests {
         let input = TestInput {
             name: "test".to_string(),
         };
-        let result = dispatcher.dispatch::<TestTrigger>(input).await;
+        let result = dispatcher.dispatch::<TestTrigger>("my_dag", input).await;
 
         assert!(matches!(result, Err(DispatchError::Rejected { .. })));
         handle.await.unwrap();
@@ -721,7 +739,7 @@ mod tests {
         let input = TestInput {
             name: "test".to_string(),
         };
-        let result = dispatcher.dispatch::<TestTrigger>(input).await;
+        let result = dispatcher.dispatch::<TestTrigger>("my_dag", input).await;
 
         assert!(matches!(result, Err(DispatchError::ChannelClosed)));
     }
@@ -736,13 +754,14 @@ mod tests {
             name: "async_test".to_string(),
         };
         let (execution_id, response_rx) = dispatcher
-            .dispatch_async::<TestTrigger>(input)
+            .dispatch_async::<TestTrigger>("my_dag", input)
             .await
             .expect("should dispatch");
 
         // Handle the event
         let event = rx.recv().await.expect("should receive event");
         assert_eq!(event.execution_id, execution_id);
+        assert_eq!(event.dag_name, "my_dag");
         event.response_tx.send(Ok(())).ok();
 
         // Now wait for response
@@ -777,11 +796,13 @@ mod tests {
         let (tx, _rx) = oneshot::channel();
         let event = TriggerEvent {
             execution_id: ExecutionId::new(),
-            trigger_name: "test",
+            dag_name: "test_dag".to_string(),
+            trigger_name: "test".to_string(),
             input: serde_json::json!({"key": "value"}),
             response_tx: tx,
         };
 
+        assert_eq!(event.dag_name, "test_dag");
         assert_eq!(event.trigger_name, "test");
         assert_eq!(event.input["key"], "value");
     }
@@ -813,7 +834,7 @@ mod tests {
         let input = TestInput {
             name: "test".to_string(),
         };
-        let result = dispatcher.dispatch::<TestTrigger>(input).await;
+        let result = dispatcher.dispatch::<TestTrigger>("my_dag", input).await;
 
         assert!(result.is_ok());
     }
@@ -826,8 +847,46 @@ mod tests {
         let input = TestInput {
             name: "test".to_string(),
         };
-        let result = dispatcher.dispatch::<TestTrigger>(input).await;
+        let result = dispatcher.dispatch::<TestTrigger>("my_dag", input).await;
 
         assert!(matches!(result, Err(DispatchError::Transport(_))));
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_with_enum_dag_name() {
+        // Test that enums with Display work as dag_name
+        #[derive(Debug, Clone, Copy)]
+        enum DagName {
+            Provision,
+        }
+
+        impl std::fmt::Display for DagName {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self {
+                    DagName::Provision => write!(f, "provision"),
+                }
+            }
+        }
+
+        let (transport, mut rx) = ChannelDispatch::channel(10);
+        let dispatcher = Dispatcher::new(transport);
+
+        // Spawn a task to handle the event
+        let handle = tokio::spawn(async move {
+            let event = rx.recv().await.expect("should receive event");
+            assert_eq!(event.dag_name, "provision");
+            event.response_tx.send(Ok(())).ok();
+        });
+
+        let input = TestInput {
+            name: "test".to_string(),
+        };
+        // Use enum variant as dag_name
+        let result = dispatcher
+            .dispatch::<TestTrigger>(DagName::Provision, input)
+            .await;
+
+        assert!(result.is_ok());
+        handle.await.unwrap();
     }
 }

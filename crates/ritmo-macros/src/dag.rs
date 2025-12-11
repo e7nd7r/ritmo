@@ -347,10 +347,19 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
 
                 pergamini_orchestrator::inventory::submit! {
                     pergamini_orchestrator::TriggerRegistration {
-                        trigger_type_id: std::any::TypeId::of::<#trigger_path>(),
                         trigger_name: #trigger_name,
                         dag_name: #name_str,
-                        dag_type_id: std::any::TypeId::of::<#struct_name>(),
+                        execute: |input, ctx| {
+                            Box::pin(async move {
+                                // Deserialize input to the trigger's Input type
+                                let typed_input: <#trigger_path as pergamini_orchestrator::Trigger>::Input =
+                                    serde_json::from_value(input)?;
+                                // Execute the trigger
+                                let output = <#trigger_path as pergamini_orchestrator::Trigger>::execute(typed_input, ctx).await?;
+                                // Serialize output back to JSON
+                                Ok(serde_json::to_value(output)?)
+                            })
+                        },
                     }
                 }
             }

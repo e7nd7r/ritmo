@@ -358,7 +358,7 @@ inventory::collect!(DagRegistration);
 ///
 /// Each `#[dag(triggers = [...])]` macro invocation creates one `TriggerRegistration`
 /// per trigger type. These are collected at link time via `inventory` to enable
-/// trigger → DAG resolution.
+/// trigger → DAG resolution and runtime trigger execution.
 ///
 /// # Example
 ///
@@ -372,28 +372,45 @@ inventory::collect!(DagRegistration);
 /// ```ignore
 /// inventory::submit! {
 ///     TriggerRegistration {
-///         trigger_type_id: TypeId::of::<CreateAccountTrigger>(),
 ///         trigger_name: "CreateAccountTrigger",
 ///         dag_name: "provision",
-///         dag_type_id: TypeId::of::<ProvisionDag>(),
+///         execute: |input, ctx| Box::pin(async move {
+///             let typed_input: <CreateAccountTrigger as Trigger>::Input =
+///                 serde_json::from_value(input)?;
+///             let output = CreateAccountTrigger::execute(typed_input, ctx).await?;
+///             Ok(serde_json::to_value(output)?)
+///         }),
 ///     }
 /// }
 /// ```
-pub struct TriggerRegistration {
-    /// TypeId of the trigger struct.
-    pub trigger_type_id: std::any::TypeId,
+/// Type alias for the trigger executor function signature.
+///
+/// This function:
+/// 1. Deserializes the JSON input to `Trigger::Input`
+/// 2. Calls `Trigger::execute()` to get the output
+/// 3. Serializes the output back to JSON
+pub type TriggerExecuteFn = fn(
+    serde_json::Value,
+    crate::TriggerContext,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<serde_json::Value, crate::TriggerError>> + Send>,
+>;
 
-    /// Name of the trigger type (for debugging/logging).
+pub struct TriggerRegistration {
+    /// Name of the trigger type (for lookup and logging).
     pub trigger_name: &'static str,
 
     /// Name of the DAG this trigger maps to.
     pub dag_name: &'static str,
 
-    /// TypeId of the DAG struct this trigger maps to.
-    pub dag_type_id: std::any::TypeId,
+    /// Type-erased executor function for this trigger.
+    ///
+    /// This enables the Scheduler to execute triggers at runtime without
+    /// knowing the concrete trigger type.
+    pub execute: TriggerExecuteFn,
 }
 
-// SAFETY: TriggerRegistration contains only TypeIds and static strings,
+// SAFETY: TriggerRegistration contains only static strings and a function pointer,
 // which are inherently Send + Sync.
 unsafe impl Send for TriggerRegistration {}
 unsafe impl Sync for TriggerRegistration {}
@@ -401,36 +418,47 @@ unsafe impl Sync for TriggerRegistration {}
 // Collect all TriggerRegistrations at link time
 inventory::collect!(TriggerRegistration);
 
-/// Get all trigger registrations for a specific trigger type.
+/// Find the trigger registration for a specific DAG and trigger name combination.
 ///
-/// Returns an iterator over all DAGs that can be triggered by the given trigger type.
-pub fn get_trigger_registrations<T: 'static>() -> impl Iterator<Item = &'static TriggerRegistration>
-{
-    let trigger_type_id = std::any::TypeId::of::<T>();
+/// This is the primary lookup function for the **Scheduler** when processing
+/// `TriggerEvent`s. It validates that the trigger is registered for the
+/// specified DAG.
+///
+/// # Arguments
+///
+/// * `dag_name` - The name of the DAG to execute
+/// * `trigger_name` - The name of the trigger type
+///
+/// # Returns
+///
+/// * `Some(&TriggerRegistration)` - If the trigger is registered for this DAG
+/// * `None` - If no matching registration exists
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::registry::find_trigger_registration_for_dag;
+///
+/// // In scheduler when processing TriggerEvent
+/// if let Some(registration) = find_trigger_registration_for_dag(
+///     &event.dag_name,
+///     &event.trigger_name,
+/// ) {
+///     // Execute the trigger
+///     let output = (registration.execute)(event.input, ctx).await?;
+///     // Build and start the DAG...
+/// } else {
+///     // Trigger not registered for this DAG
+///     event.response_tx.send(Err("trigger not registered for DAG".to_string()));
+/// }
+/// ```
+pub fn find_trigger_registration_for_dag(
+    dag_name: &str,
+    trigger_name: &str,
+) -> Option<&'static TriggerRegistration> {
     inventory::iter::<TriggerRegistration>
         .into_iter()
-        .filter(move |reg| reg.trigger_type_id == trigger_type_id)
-}
-
-/// Find the DAG name for a given trigger type.
-///
-/// Returns `Some(dag_name)` if exactly one DAG is registered for this trigger,
-/// or `None` if no DAG or multiple DAGs are registered.
-///
-/// # Note
-///
-/// In most cases, a trigger should map to exactly one DAG. If multiple DAGs
-/// use the same trigger, the application should handle disambiguation.
-pub fn find_dag_for_trigger<T: 'static>() -> Option<&'static str> {
-    let mut iter = get_trigger_registrations::<T>();
-    let first = iter.next()?;
-
-    // Return None if there are multiple registrations (ambiguous)
-    if iter.next().is_some() {
-        return None;
-    }
-
-    Some(first.dag_name)
+        .find(|reg| reg.dag_name == dag_name && reg.trigger_name == trigger_name)
 }
 
 /// Get the global DAG registry.

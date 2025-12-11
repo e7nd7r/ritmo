@@ -60,9 +60,8 @@ pub use types::*;
 
 // Re-export registry types at crate root for convenience
 pub use registry::{
-    find_dag_for_trigger, get_global_registry, get_trigger_registrations, DagBuildError,
-    DagBuilder, DagDefinition, DagRegistration, DagRegistry, TriggerRegistration, Version,
-    VersionParseError,
+    find_trigger_registration_for_dag, get_global_registry, DagBuildError, DagBuilder,
+    DagDefinition, DagRegistration, DagRegistry, TriggerRegistration, Version, VersionParseError,
 };
 
 // Re-export inventory for use by proc macros
