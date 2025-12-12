@@ -53,7 +53,7 @@ mod local;
 mod worker;
 
 pub use local::LocalExecutor;
-pub use worker::Worker;
+pub use worker::{Worker, WorkerError};
 
 use std::time::Duration;
 

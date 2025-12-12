@@ -34,7 +34,7 @@
 //! let worker = Worker::new(transport, registry);
 //!
 //! // One-shot execution (K8s Jobs)
-//! let result = worker.run_once("task_name", execution_id, payload).await?;
+//! let result = worker.run_once("my_dag", "task_name", task_id, execution_id, payload).await?;
 //!
 //! // Continuous mode (long-running workers)
 //! worker.run().await?;
@@ -42,8 +42,38 @@
 
 use std::sync::Arc;
 
+use chrono::Utc;
+use thiserror::Error;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::events::{AcknowledgedEvent, Event, EventSender};
 use crate::registry::DagRegistry;
 use crate::transport::ClientTransport;
+
+/// Errors that can occur during worker operations.
+#[derive(Debug, Error)]
+pub enum WorkerError {
+    /// The specified DAG was not found in the registry.
+    #[error("DAG not found: {dag_name}")]
+    DagNotFound { dag_name: String },
+
+    /// The specified task was not found in the DAG.
+    #[error("task not found: {task_name} in DAG {dag_name}")]
+    TaskNotFound { dag_name: String, task_name: String },
+
+    /// Failed to build the DAG from the payload.
+    #[error("failed to build DAG: {0}")]
+    DagBuildFailed(String),
+
+    /// The task execution failed.
+    #[error("task execution failed: {0}")]
+    TaskFailed(String),
+
+    /// Failed to send event via transport.
+    #[error("transport error: {0}")]
+    TransportError(String),
+}
 
 /// Worker executes tasks and reports results via transport.
 ///
@@ -95,22 +125,188 @@ impl<T: ClientTransport> Worker<T> {
     pub fn registry(&self) -> &DagRegistry {
         &self.registry
     }
+
+    /// Execute a single task and return its result.
+    ///
+    /// This method is designed for one-shot execution mode, typically used
+    /// by K8s Jobs that execute a single task and exit.
+    ///
+    /// # Arguments
+    ///
+    /// * `dag_name` - Name of the DAG containing the task
+    /// * `task_name` - Name of the task to execute
+    /// * `task_id` - Unique ID for this task execution
+    /// * `execution_id` - ID of the overall DAG execution
+    /// * `payload` - Input payload for the task
+    ///
+    /// # Returns
+    ///
+    /// Returns the task result on success, or a `WorkerError` on failure.
+    ///
+    /// # Events
+    ///
+    /// Emits the following events via the transport:
+    /// - `TaskStarted` before execution begins
+    /// - `TaskCompleted` on success
+    /// - `TaskFailed` on failure
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let result = worker.run_once(
+    ///     "provision",
+    ///     "create_database",
+    ///     task_id,
+    ///     execution_id,
+    ///     json!({"tenant_id": "123"}),
+    /// ).await?;
+    /// ```
+    pub async fn run_once(
+        &self,
+        dag_name: &str,
+        task_name: &str,
+        task_id: Uuid,
+        execution_id: Uuid,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, WorkerError> {
+        // Look up DAG in registry
+        let dag_def =
+            self.registry
+                .get_latest(dag_name)
+                .ok_or_else(|| WorkerError::DagNotFound {
+                    dag_name: dag_name.to_string(),
+                })?;
+
+        // Build the DAG from the payload
+        let dag = dag_def
+            .builder
+            .build(&payload)
+            .map_err(|e| WorkerError::DagBuildFailed(e.to_string()))?;
+
+        // Find the task in the DAG
+        let task = dag
+            .task_by_name(task_name)
+            .ok_or_else(|| WorkerError::TaskNotFound {
+                dag_name: dag_name.to_string(),
+                task_name: task_name.to_string(),
+            })?;
+
+        // Get retry config for event metadata
+        let max_attempts = task.retry_config.max_attempts;
+        let attempt = 1; // run_once is always attempt 1
+
+        // Emit TaskStarted event
+        let started_event = Event::TaskStarted {
+            execution_id,
+            dag_name: dag_name.to_string(),
+            task_id,
+            task_name: task_name.to_string(),
+            attempt,
+            max_attempts,
+            payload: payload.clone(),
+            timestamp: Utc::now(),
+        };
+
+        self.transport
+            .send(started_event)
+            .await
+            .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+        // Create event sender for task execution
+        // The channel is used for task messages during execution
+        let (tx, mut _rx) = mpsc::channel::<AcknowledgedEvent>(16);
+        let event_sender = EventSender::new(
+            execution_id,
+            dag_name,
+            task_id,
+            task_name,
+            payload.clone(),
+            tx,
+        );
+
+        // Execute the task
+        let result = task.execute(event_sender).await;
+
+        match result {
+            Ok(output) => {
+                // Emit TaskCompleted event
+                let completed_event = Event::TaskCompleted {
+                    execution_id,
+                    dag_name: dag_name.to_string(),
+                    task_id,
+                    task_name: task_name.to_string(),
+                    attempt,
+                    result: output.clone(),
+                    payload,
+                    timestamp: Utc::now(),
+                };
+
+                self.transport
+                    .send(completed_event)
+                    .await
+                    .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+                Ok(output)
+            }
+            Err(task_error) => {
+                let error_message = task_error.to_string();
+
+                // Emit TaskFailed event
+                let failed_event = Event::TaskFailed {
+                    execution_id,
+                    dag_name: dag_name.to_string(),
+                    task_id,
+                    task_name: task_name.to_string(),
+                    error: error_message.clone(),
+                    attempt,
+                    max_attempts,
+                    will_retry: false, // run_once doesn't retry
+                    payload,
+                    timestamp: Utc::now(),
+                };
+
+                self.transport
+                    .send(failed_event)
+                    .await
+                    .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+                Err(WorkerError::TaskFailed(error_message))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::events::Event;
+    use crate::registry::{DagBuilder, DagDefinition, Version};
     use crate::transport::{EventStream, TransportError};
+    use crate::{Dag, RetryConfig, Task};
     use async_trait::async_trait;
+    use parking_lot::Mutex;
+    use serde_json::json;
 
-    /// Mock transport for testing.
-    #[derive(Clone)]
-    struct MockTransport;
+    /// Mock transport that records sent events.
+    #[derive(Clone, Default)]
+    struct MockTransport {
+        events: Arc<Mutex<Vec<Event>>>,
+    }
+
+    impl MockTransport {
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn events(&self) -> Vec<Event> {
+            self.events.lock().clone()
+        }
+    }
 
     #[async_trait]
     impl ClientTransport for MockTransport {
-        async fn send(&self, _event: Event) -> Result<(), TransportError> {
+        async fn send(&self, event: Event) -> Result<(), TransportError> {
+            self.events.lock().push(event);
             Ok(())
         }
 
@@ -119,9 +315,50 @@ mod tests {
         }
     }
 
+    /// Test DAG builder for worker tests.
+    struct TestDagBuilder;
+
+    impl DagBuilder for TestDagBuilder {
+        fn build(
+            &self,
+            _payload: &serde_json::Value,
+        ) -> Result<Dag, crate::registry::DagBuildError> {
+            Ok(self.build_empty())
+        }
+
+        fn build_empty(&self) -> Dag {
+            let mut dag = Dag::new("test_dag").with_version("1.0");
+
+            // Add a simple task that returns success
+            let success_task = Task::new(
+                "success_task",
+                json!({}),
+                RetryConfig::default(),
+                None,
+                |_events| Box::pin(async { Ok(json!({"result": "success"})) }),
+            )
+            .with_idempotent(true);
+
+            // Add a task that fails
+            let fail_task = Task::new(
+                "fail_task",
+                json!({}),
+                RetryConfig::default(),
+                None,
+                |_events| Box::pin(async { Err(crate::error::TaskError::fatal("task failed")) }),
+            )
+            .with_idempotent(true);
+
+            dag.add_task(success_task);
+            dag.add_task(fail_task);
+
+            dag
+        }
+    }
+
     #[test]
     fn test_worker_new() {
-        let transport = MockTransport;
+        let transport = MockTransport::new();
         let registry = Arc::new(DagRegistry::new());
         let worker = Worker::new(transport, registry);
 
@@ -131,5 +368,217 @@ mod tests {
 
         // Verify registry is empty (new registry)
         assert_eq!(worker.registry().dag_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_run_once_dag_not_found() {
+        let transport = MockTransport::new();
+        let registry = Arc::new(DagRegistry::new());
+        let worker = Worker::new(transport, registry);
+
+        let result = worker
+            .run_once(
+                "nonexistent_dag",
+                "some_task",
+                Uuid::now_v7(),
+                Uuid::now_v7(),
+                json!({}),
+            )
+            .await;
+
+        assert!(matches!(result, Err(WorkerError::DagNotFound { .. })));
+    }
+
+    #[tokio::test]
+    async fn test_run_once_task_not_found() {
+        let transport = MockTransport::new();
+        let registry = Arc::new(DagRegistry::new());
+
+        // Register the test DAG
+        registry.register(DagDefinition::new(
+            "test_dag",
+            Version::new(1, 0),
+            Arc::new(TestDagBuilder),
+        ));
+
+        let worker = Worker::new(transport, registry);
+
+        let result = worker
+            .run_once(
+                "test_dag",
+                "nonexistent_task",
+                Uuid::now_v7(),
+                Uuid::now_v7(),
+                json!({}),
+            )
+            .await;
+
+        assert!(matches!(result, Err(WorkerError::TaskNotFound { .. })));
+    }
+
+    #[tokio::test]
+    async fn test_run_once_success() {
+        let transport = MockTransport::new();
+        let registry = Arc::new(DagRegistry::new());
+
+        // Register the test DAG
+        registry.register(DagDefinition::new(
+            "test_dag",
+            Version::new(1, 0),
+            Arc::new(TestDagBuilder),
+        ));
+
+        let worker = Worker::new(transport.clone(), registry);
+
+        let task_id = Uuid::now_v7();
+        let execution_id = Uuid::now_v7();
+
+        let result = worker
+            .run_once("test_dag", "success_task", task_id, execution_id, json!({}))
+            .await;
+
+        // Verify success
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), json!({"result": "success"}));
+
+        // Verify events were sent
+        let events = transport.events();
+        assert_eq!(events.len(), 2);
+
+        // First event should be TaskStarted
+        assert!(matches!(&events[0], Event::TaskStarted { .. }));
+
+        // Second event should be TaskCompleted
+        assert!(matches!(&events[1], Event::TaskCompleted { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_run_once_failure() {
+        let transport = MockTransport::new();
+        let registry = Arc::new(DagRegistry::new());
+
+        // Register the test DAG
+        registry.register(DagDefinition::new(
+            "test_dag",
+            Version::new(1, 0),
+            Arc::new(TestDagBuilder),
+        ));
+
+        let worker = Worker::new(transport.clone(), registry);
+
+        let task_id = Uuid::now_v7();
+        let execution_id = Uuid::now_v7();
+
+        let result = worker
+            .run_once("test_dag", "fail_task", task_id, execution_id, json!({}))
+            .await;
+
+        // Verify failure
+        assert!(matches!(result, Err(WorkerError::TaskFailed(_))));
+
+        // Verify events were sent
+        let events = transport.events();
+        assert_eq!(events.len(), 2);
+
+        // First event should be TaskStarted
+        assert!(matches!(&events[0], Event::TaskStarted { .. }));
+
+        // Second event should be TaskFailed
+        assert!(matches!(&events[1], Event::TaskFailed { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_run_once_event_contents() {
+        let transport = MockTransport::new();
+        let registry = Arc::new(DagRegistry::new());
+
+        registry.register(DagDefinition::new(
+            "test_dag",
+            Version::new(1, 0),
+            Arc::new(TestDagBuilder),
+        ));
+
+        let worker = Worker::new(transport.clone(), registry);
+
+        let task_id = Uuid::now_v7();
+        let execution_id = Uuid::now_v7();
+        let payload = json!({"tenant_id": "test-123"});
+
+        let _ = worker
+            .run_once(
+                "test_dag",
+                "success_task",
+                task_id,
+                execution_id,
+                payload.clone(),
+            )
+            .await;
+
+        let events = transport.events();
+
+        // Verify TaskStarted event contents
+        if let Event::TaskStarted {
+            execution_id: eid,
+            dag_name,
+            task_id: tid,
+            task_name,
+            attempt,
+            payload: p,
+            ..
+        } = &events[0]
+        {
+            assert_eq!(*eid, execution_id);
+            assert_eq!(dag_name, "test_dag");
+            assert_eq!(*tid, task_id);
+            assert_eq!(task_name, "success_task");
+            assert_eq!(*attempt, 1);
+            assert_eq!(*p, payload);
+        } else {
+            panic!("Expected TaskStarted event");
+        }
+
+        // Verify TaskCompleted event contents
+        if let Event::TaskCompleted {
+            execution_id: eid,
+            dag_name,
+            task_id: tid,
+            task_name,
+            attempt,
+            result,
+            ..
+        } = &events[1]
+        {
+            assert_eq!(*eid, execution_id);
+            assert_eq!(dag_name, "test_dag");
+            assert_eq!(*tid, task_id);
+            assert_eq!(task_name, "success_task");
+            assert_eq!(*attempt, 1);
+            assert_eq!(*result, json!({"result": "success"}));
+        } else {
+            panic!("Expected TaskCompleted event");
+        }
+    }
+
+    #[test]
+    fn test_worker_error_display() {
+        let err1 = WorkerError::DagNotFound {
+            dag_name: "test".to_string(),
+        };
+        assert_eq!(format!("{}", err1), "DAG not found: test");
+
+        let err2 = WorkerError::TaskNotFound {
+            dag_name: "dag".to_string(),
+            task_name: "task".to_string(),
+        };
+        assert_eq!(format!("{}", err2), "task not found: task in DAG dag");
+
+        let err3 = WorkerError::DagBuildFailed("build error".to_string());
+        assert_eq!(format!("{}", err3), "failed to build DAG: build error");
+
+        let err4 = WorkerError::TaskFailed("exec error".to_string());
+        assert_eq!(format!("{}", err4), "task execution failed: exec error");
+
+        let err5 = WorkerError::TransportError("send failed".to_string());
+        assert_eq!(format!("{}", err5), "transport error: send failed");
     }
 }
