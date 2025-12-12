@@ -55,10 +55,15 @@ mod worker;
 pub use local::LocalExecutor;
 pub use worker::Worker;
 
+use std::time::Duration;
+
 use async_trait::async_trait;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::dag::Task;
+use crate::events::Event;
 
 // ============================================================================
 // Executor Trait
@@ -141,13 +146,75 @@ pub trait Executor: Send + Sync + 'static {
 }
 
 // ============================================================================
-// ExecutionContext (stub - expanded in E04)
+// ExecutorConfig
+// ============================================================================
+
+/// Configuration for executor behavior.
+#[derive(Debug, Clone)]
+pub struct ExecutorConfig {
+    /// Maximum concurrent tasks.
+    pub max_concurrency: usize,
+
+    /// Default task timeout.
+    pub default_timeout: Duration,
+}
+
+impl Default for ExecutorConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrency: 4,
+            default_timeout: Duration::from_secs(300), // 5 minutes
+        }
+    }
+}
+
+impl ExecutorConfig {
+    /// Create a new config with specified values.
+    pub fn new(max_concurrency: usize, default_timeout: Duration) -> Self {
+        Self {
+            max_concurrency,
+            default_timeout,
+        }
+    }
+
+    /// Create config with specific max concurrency.
+    pub fn with_max_concurrency(mut self, n: usize) -> Self {
+        self.max_concurrency = n;
+        self
+    }
+
+    /// Create config with specific default timeout.
+    pub fn with_default_timeout(mut self, timeout: Duration) -> Self {
+        self.default_timeout = timeout;
+        self
+    }
+}
+
+// ============================================================================
+// ExecutionContext
 // ============================================================================
 
 /// Context provided to executor for task execution.
 ///
 /// Contains metadata about the execution, event channels, and cancellation support.
-/// Full implementation with CancellationToken in E04.
+///
+/// # Cancellation
+///
+/// The `cancellation_token` enables cooperative cancellation. Tasks should check
+/// `ctx.is_cancelled()` periodically and exit gracefully when cancelled.
+///
+/// ```ignore
+/// async fn my_task(ctx: &ExecutionContext) -> TaskResult {
+///     for item in items {
+///         if ctx.is_cancelled() {
+///             cleanup().await;
+///             return Err(TaskError::cancelled("task cancelled"));
+///         }
+///         process(item).await?;
+///     }
+///     Ok(result)
+/// }
+/// ```
 #[derive(Debug)]
 pub struct ExecutionContext {
     /// Unique identifier for this DAG execution.
@@ -168,10 +235,25 @@ pub struct ExecutionContext {
 
     /// Maximum attempts allowed (from RetryConfig).
     pub max_attempts: u32,
+
+    /// Task timeout override (None = use executor default).
+    pub timeout: Option<Duration>,
+
+    /// Channel for emitting lifecycle events.
+    pub event_tx: mpsc::Sender<Event>,
+
+    /// Token for cooperative cancellation.
+    ///
+    /// The Scheduler owns this token and calls `token.cancel()` to request
+    /// graceful shutdown. Tasks should check `is_cancelled()` periodically.
+    /// If the task doesn't respond within the grace period, the Scheduler
+    /// calls `executor.cancel_task()` for forceful termination.
+    pub cancellation_token: CancellationToken,
 }
 
 impl ExecutionContext {
     /// Create a new execution context.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         execution_id: Uuid,
         dag_name: impl Into<String>,
@@ -179,6 +261,9 @@ impl ExecutionContext {
         task_name: impl Into<String>,
         attempt: u32,
         max_attempts: u32,
+        timeout: Option<Duration>,
+        event_tx: mpsc::Sender<Event>,
+        cancellation_token: CancellationToken,
     ) -> Self {
         Self {
             execution_id,
@@ -187,7 +272,15 @@ impl ExecutionContext {
             task_name: task_name.into(),
             attempt,
             max_attempts,
+            timeout,
+            event_tx,
+            cancellation_token,
         }
+    }
+
+    /// Check if cancellation was requested.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation_token.is_cancelled()
     }
 }
 
@@ -420,11 +513,68 @@ mod tests {
     }
 
     #[test]
+    fn test_executor_config_default() {
+        let config = ExecutorConfig::default();
+        assert_eq!(config.max_concurrency, 4);
+        assert_eq!(config.default_timeout, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn test_executor_config_builder() {
+        let config = ExecutorConfig::default()
+            .with_max_concurrency(8)
+            .with_default_timeout(Duration::from_secs(60));
+        assert_eq!(config.max_concurrency, 8);
+        assert_eq!(config.default_timeout, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn test_executor_config_new() {
+        let config = ExecutorConfig::new(16, Duration::from_secs(120));
+        assert_eq!(config.max_concurrency, 16);
+        assert_eq!(config.default_timeout, Duration::from_secs(120));
+    }
+
+    #[test]
     fn test_execution_context_new() {
-        let ctx = ExecutionContext::new(Uuid::nil(), "test_dag", Uuid::nil(), "test_task", 1, 3);
+        let (tx, _rx) = mpsc::channel(10);
+        let token = CancellationToken::new();
+        let ctx = ExecutionContext::new(
+            Uuid::nil(),
+            "test_dag",
+            Uuid::nil(),
+            "test_task",
+            1,
+            3,
+            Some(Duration::from_secs(60)),
+            tx,
+            token,
+        );
         assert_eq!(ctx.dag_name, "test_dag");
         assert_eq!(ctx.task_name, "test_task");
         assert_eq!(ctx.attempt, 1);
         assert_eq!(ctx.max_attempts, 3);
+        assert_eq!(ctx.timeout, Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn test_execution_context_is_cancelled() {
+        let (tx, _rx) = mpsc::channel(10);
+        let token = CancellationToken::new();
+        let ctx = ExecutionContext::new(
+            Uuid::nil(),
+            "test_dag",
+            Uuid::nil(),
+            "test_task",
+            1,
+            3,
+            None,
+            tx,
+            token.clone(),
+        );
+
+        assert!(!ctx.is_cancelled());
+        token.cancel();
+        assert!(ctx.is_cancelled());
     }
 }
