@@ -89,6 +89,7 @@ use uuid::Uuid;
 
 use crate::dispatcher::{NoTriggerReceiver, TriggerEvent, TriggerReceiver};
 use crate::events::Event;
+use crate::executor::{Executor, LocalExecutor};
 use crate::registry::{find_trigger_registration_for_dag, get_global_registry};
 use crate::storage::StorageBackend;
 use crate::TriggerContext;
@@ -173,9 +174,16 @@ pub type ExecutionId = Uuid;
 ///         .with_trigger_receiver(trigger_rx);
 /// ```
 #[derive(Debug)]
-pub struct Scheduler<B: StorageBackend, R: TriggerReceiver = NoTriggerReceiver> {
+pub struct Scheduler<
+    B: StorageBackend,
+    E: Executor = LocalExecutor,
+    R: TriggerReceiver = NoTriggerReceiver,
+> {
     /// Storage backend for persistence.
     backend: B,
+
+    /// Executor for running tasks.
+    executor: E,
 
     /// Scheduler configuration.
     config: SchedulerConfig,
@@ -196,33 +204,11 @@ pub struct Scheduler<B: StorageBackend, R: TriggerReceiver = NoTriggerReceiver> 
     trigger_rx: R,
 }
 
-impl<B: StorageBackend> Scheduler<B, NoTriggerReceiver> {
-    /// Create a new Scheduler with the given backend and configuration.
+impl<B: StorageBackend> Scheduler<B, LocalExecutor, NoTriggerReceiver> {
+    /// Create a new Scheduler with the given backend and default LocalExecutor.
     ///
-    /// # Arguments
-    ///
-    /// * `backend` - Storage backend for persistence
-    /// * `config` - Scheduler configuration
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let backend = InMemoryBackend::new();
-    /// let config = SchedulerConfig::default();
-    /// let scheduler = Scheduler::new(backend, config);
-    /// ```
-    pub fn new(backend: B, config: SchedulerConfig) -> Self {
-        Self {
-            backend,
-            config,
-            message_tx: None,
-            trigger_rx: NoTriggerReceiver,
-        }
-    }
-
-    /// Create a new Scheduler with default configuration.
-    ///
-    /// This is the recommended starting point for the lite builder pattern.
+    /// This is the recommended starting point for the builder pattern.
+    /// Uses `LocalExecutor::default()` for task execution.
     ///
     /// # Example
     ///
@@ -232,11 +218,65 @@ impl<B: StorageBackend> Scheduler<B, NoTriggerReceiver> {
     ///     .with_message_sender(message_tx);
     /// ```
     pub fn with_backend(backend: B) -> Self {
-        Self::new(backend, SchedulerConfig::default())
+        Self {
+            backend,
+            executor: LocalExecutor::default(),
+            config: SchedulerConfig::default(),
+            message_tx: None,
+            trigger_rx: NoTriggerReceiver,
+        }
     }
 }
 
-impl<B: StorageBackend, R: TriggerReceiver> Scheduler<B, R> {
+impl<B: StorageBackend, E: Executor> Scheduler<B, E, NoTriggerReceiver> {
+    /// Create a new Scheduler with explicit backend, executor, and configuration.
+    ///
+    /// # Arguments
+    ///
+    /// * `backend` - Storage backend for persistence
+    /// * `executor` - Executor for running tasks
+    /// * `config` - Scheduler configuration
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let backend = InMemoryBackend::new();
+    /// let executor = LocalExecutor::default();
+    /// let config = SchedulerConfig::default();
+    /// let scheduler = Scheduler::new(backend, executor, config);
+    /// ```
+    pub fn new(backend: B, executor: E, config: SchedulerConfig) -> Self {
+        Self {
+            backend,
+            executor,
+            config,
+            message_tx: None,
+            trigger_rx: NoTriggerReceiver,
+        }
+    }
+
+    /// Set a custom executor (builder pattern).
+    ///
+    /// Replaces the default `LocalExecutor` with a custom executor.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let scheduler = Scheduler::with_backend(InMemoryBackend::new())
+    ///     .with_executor(K8sExecutor::new(config));
+    /// ```
+    pub fn with_executor<E2: Executor>(self, executor: E2) -> Scheduler<B, E2, NoTriggerReceiver> {
+        Scheduler {
+            backend: self.backend,
+            executor,
+            config: self.config,
+            message_tx: self.message_tx,
+            trigger_rx: NoTriggerReceiver,
+        }
+    }
+}
+
+impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
     // ========================================================================
     // Lite Builder Methods
     // ========================================================================
@@ -324,9 +364,10 @@ impl<B: StorageBackend, R: TriggerReceiver> Scheduler<B, R> {
     ///
     /// // Now dispatcher.dispatch::<MyTrigger>(input) will send to scheduler
     /// ```
-    pub fn with_trigger_receiver<R2: TriggerReceiver>(self, rx: R2) -> Scheduler<B, R2> {
+    pub fn with_trigger_receiver<R2: TriggerReceiver>(self, rx: R2) -> Scheduler<B, E, R2> {
         Scheduler {
             backend: self.backend,
+            executor: self.executor,
             config: self.config,
             message_tx: self.message_tx,
             trigger_rx: rx,
@@ -1230,14 +1271,16 @@ impl<B: StorageBackend, R: TriggerReceiver> Scheduler<B, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executor::LocalExecutor;
     use crate::storage::InMemoryBackend;
     use crate::test_utils::create_simple_dag;
 
     #[test]
     fn test_scheduler_creation() {
         let backend = InMemoryBackend::new();
+        let executor = LocalExecutor::default();
         let config = SchedulerConfig::default();
-        let scheduler = Scheduler::new(backend, config);
+        let scheduler = Scheduler::new(backend, executor, config);
 
         assert_eq!(scheduler.max_parallelism(), 4);
     }
@@ -1254,11 +1297,12 @@ mod tests {
     #[test]
     fn test_scheduler_custom_config() {
         let backend = InMemoryBackend::new();
+        let executor = LocalExecutor::default();
         let config = SchedulerConfig::default()
             .with_max_parallelism(16)
             .with_dag_retry(DagRetryConfig::default().with_max_attempts(3));
 
-        let scheduler = Scheduler::new(backend, config);
+        let scheduler = Scheduler::new(backend, executor, config);
 
         assert_eq!(scheduler.max_parallelism(), 16);
         assert_eq!(scheduler.config().dag_retry.max_attempts, 3);
