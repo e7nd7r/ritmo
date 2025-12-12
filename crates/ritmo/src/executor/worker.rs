@@ -43,6 +43,7 @@
 use std::sync::Arc;
 
 use chrono::Utc;
+use futures::StreamExt;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -169,6 +170,135 @@ impl<T: ClientTransport> Worker<T> {
         execution_id: Uuid,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, WorkerError> {
+        // Look up DAG to get max_attempts from task config
+        let dag_def =
+            self.registry
+                .get_latest(dag_name)
+                .ok_or_else(|| WorkerError::DagNotFound {
+                    dag_name: dag_name.to_string(),
+                })?;
+
+        let dag = dag_def
+            .builder
+            .build(&payload)
+            .map_err(|e| WorkerError::DagBuildFailed(e.to_string()))?;
+
+        let task = dag
+            .task_by_name(task_name)
+            .ok_or_else(|| WorkerError::TaskNotFound {
+                dag_name: dag_name.to_string(),
+                task_name: task_name.to_string(),
+            })?;
+
+        let max_attempts = task.retry_config.max_attempts;
+        let attempt = 1; // run_once is always attempt 1
+
+        // Delegate to shared implementation
+        self.execute_assigned_task(
+            dag_name,
+            task_name,
+            task_id,
+            execution_id,
+            attempt,
+            max_attempts,
+            payload,
+        )
+        .await
+    }
+
+    /// Run the worker in continuous mode, processing task assignments.
+    ///
+    /// This method listens for `TaskAssignment` events from the Executor
+    /// and executes each task. It continues running until the transport
+    /// connection is closed.
+    ///
+    /// # Returns
+    ///
+    /// Returns `Ok(())` when the transport connection closes gracefully.
+    /// Returns `Err(WorkerError)` if there's a fatal transport error.
+    ///
+    /// # Error Handling
+    ///
+    /// Individual task failures do not stop the worker. Failed tasks emit
+    /// `TaskFailed` events and the worker continues processing new assignments.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let worker = Worker::new(transport, registry);
+    /// worker.run().await?; // Blocks until transport closes
+    /// ```
+    pub async fn run(&self) -> Result<(), WorkerError> {
+        let mut stream = self
+            .transport
+            .recv()
+            .await
+            .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+        while let Some(result) = stream.next().await {
+            match result {
+                Ok(event) => {
+                    self.handle_event(event).await;
+                }
+                Err(e) => {
+                    // Log transport error but continue - stream may recover
+                    // In production, this could use tracing::warn!
+                    eprintln!("Worker transport error: {}", e);
+                }
+            }
+        }
+
+        // Stream ended - transport closed gracefully
+        Ok(())
+    }
+
+    /// Handle a single event received from the Executor.
+    ///
+    /// Only `TaskAssignment` events trigger task execution.
+    /// Other events are ignored.
+    async fn handle_event(&self, event: Event) {
+        if let Event::TaskAssignment {
+            execution_id,
+            dag_name,
+            task_id,
+            task_name,
+            attempt,
+            max_attempts,
+            payload,
+            ..
+        } = event
+        {
+            // Execute the task using internal helper
+            let _ = self
+                .execute_assigned_task(
+                    &dag_name,
+                    &task_name,
+                    task_id,
+                    execution_id,
+                    attempt,
+                    max_attempts,
+                    payload,
+                )
+                .await;
+            // Errors are reported via TaskFailed events, not returned
+        }
+        // Other events are ignored - they're not meant for workers
+    }
+
+    /// Execute an assigned task and emit appropriate events.
+    ///
+    /// This is the internal implementation shared between `run_once` and `run`.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_assigned_task(
+        &self,
+        dag_name: &str,
+        task_name: &str,
+        task_id: Uuid,
+        execution_id: Uuid,
+        attempt: u32,
+        max_attempts: u32,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, WorkerError> {
         // Look up DAG in registry
         let dag_def =
             self.registry
@@ -191,10 +321,6 @@ impl<T: ClientTransport> Worker<T> {
                 task_name: task_name.to_string(),
             })?;
 
-        // Get retry config for event metadata
-        let max_attempts = task.retry_config.max_attempts;
-        let attempt = 1; // run_once is always attempt 1
-
         // Emit TaskStarted event
         let started_event = Event::TaskStarted {
             execution_id,
@@ -213,7 +339,6 @@ impl<T: ClientTransport> Worker<T> {
             .map_err(|e| WorkerError::TransportError(e.to_string()))?;
 
         // Create event sender for task execution
-        // The channel is used for task messages during execution
         let (tx, mut _rx) = mpsc::channel::<AcknowledgedEvent>(16);
         let event_sender = EventSender::new(
             execution_id,
@@ -260,7 +385,7 @@ impl<T: ClientTransport> Worker<T> {
                     error: error_message.clone(),
                     attempt,
                     max_attempts,
-                    will_retry: false, // run_once doesn't retry
+                    will_retry: attempt < max_attempts,
                     payload,
                     timestamp: Utc::now(),
                 };
@@ -580,5 +705,238 @@ mod tests {
 
         let err5 = WorkerError::TransportError("send failed".to_string());
         assert_eq!(format!("{}", err5), "transport error: send failed");
+    }
+
+    // Tests for run() method
+
+    /// Mock transport that provides events via recv() for testing run().
+    #[derive(Clone)]
+    struct StreamingMockTransport {
+        events: Arc<Mutex<Vec<Event>>>,
+        incoming: Arc<Mutex<Vec<Event>>>,
+    }
+
+    impl StreamingMockTransport {
+        fn new(incoming_events: Vec<Event>) -> Self {
+            Self {
+                events: Arc::new(Mutex::new(Vec::new())),
+                incoming: Arc::new(Mutex::new(incoming_events)),
+            }
+        }
+
+        fn sent_events(&self) -> Vec<Event> {
+            self.events.lock().clone()
+        }
+    }
+
+    #[async_trait]
+    impl ClientTransport for StreamingMockTransport {
+        async fn send(&self, event: Event) -> Result<(), TransportError> {
+            self.events.lock().push(event);
+            Ok(())
+        }
+
+        async fn recv(&self) -> Result<EventStream, TransportError> {
+            let incoming = std::mem::take(&mut *self.incoming.lock());
+            let stream = futures::stream::iter(incoming.into_iter().map(Ok));
+            Ok(Box::pin(stream))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_run_empty_stream() {
+        let transport = StreamingMockTransport::new(vec![]);
+        let registry = Arc::new(DagRegistry::new());
+        let worker = Worker::new(transport, registry);
+
+        // Empty stream should complete immediately
+        let result = worker.run().await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_run_processes_task_assignment() {
+        let task_id = Uuid::now_v7();
+        let execution_id = Uuid::now_v7();
+
+        let assignment = Event::TaskAssignment {
+            execution_id,
+            dag_name: "test_dag".to_string(),
+            task_id,
+            task_name: "success_task".to_string(),
+            attempt: 1,
+            max_attempts: 3,
+            payload: json!({}),
+            timestamp: Utc::now(),
+        };
+
+        let transport = StreamingMockTransport::new(vec![assignment]);
+        let registry = Arc::new(DagRegistry::new());
+
+        registry.register(DagDefinition::new(
+            "test_dag",
+            Version::new(1, 0),
+            Arc::new(TestDagBuilder),
+        ));
+
+        let worker = Worker::new(transport.clone(), registry);
+
+        let result = worker.run().await;
+        assert!(result.is_ok());
+
+        // Verify TaskStarted and TaskCompleted were sent
+        let events = transport.sent_events();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[0], Event::TaskStarted { .. }));
+        assert!(matches!(&events[1], Event::TaskCompleted { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_run_handles_multiple_assignments() {
+        let assignment1 = Event::TaskAssignment {
+            execution_id: Uuid::now_v7(),
+            dag_name: "test_dag".to_string(),
+            task_id: Uuid::now_v7(),
+            task_name: "success_task".to_string(),
+            attempt: 1,
+            max_attempts: 3,
+            payload: json!({}),
+            timestamp: Utc::now(),
+        };
+
+        let assignment2 = Event::TaskAssignment {
+            execution_id: Uuid::now_v7(),
+            dag_name: "test_dag".to_string(),
+            task_id: Uuid::now_v7(),
+            task_name: "success_task".to_string(),
+            attempt: 1,
+            max_attempts: 3,
+            payload: json!({}),
+            timestamp: Utc::now(),
+        };
+
+        let transport = StreamingMockTransport::new(vec![assignment1, assignment2]);
+        let registry = Arc::new(DagRegistry::new());
+
+        registry.register(DagDefinition::new(
+            "test_dag",
+            Version::new(1, 0),
+            Arc::new(TestDagBuilder),
+        ));
+
+        let worker = Worker::new(transport.clone(), registry);
+
+        let result = worker.run().await;
+        assert!(result.is_ok());
+
+        // Verify 2 tasks processed (4 events: 2 started + 2 completed)
+        let events = transport.sent_events();
+        assert_eq!(events.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn test_run_handles_task_failure() {
+        let assignment = Event::TaskAssignment {
+            execution_id: Uuid::now_v7(),
+            dag_name: "test_dag".to_string(),
+            task_id: Uuid::now_v7(),
+            task_name: "fail_task".to_string(),
+            attempt: 1,
+            max_attempts: 3,
+            payload: json!({}),
+            timestamp: Utc::now(),
+        };
+
+        let transport = StreamingMockTransport::new(vec![assignment]);
+        let registry = Arc::new(DagRegistry::new());
+
+        registry.register(DagDefinition::new(
+            "test_dag",
+            Version::new(1, 0),
+            Arc::new(TestDagBuilder),
+        ));
+
+        let worker = Worker::new(transport.clone(), registry);
+
+        // Worker should complete even if task fails
+        let result = worker.run().await;
+        assert!(result.is_ok());
+
+        // Verify TaskStarted and TaskFailed were sent
+        let events = transport.sent_events();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[0], Event::TaskStarted { .. }));
+        assert!(matches!(&events[1], Event::TaskFailed { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_run_ignores_non_assignment_events() {
+        // Send a DagStarted event instead of TaskAssignment
+        let other_event = Event::DagStarted {
+            execution_id: Uuid::now_v7(),
+            dag_name: "test_dag".to_string(),
+            dag_version: "1.0".to_string(),
+            task_count: 1,
+            payload: json!({}),
+            timestamp: Utc::now(),
+        };
+
+        let transport = StreamingMockTransport::new(vec![other_event]);
+        let registry = Arc::new(DagRegistry::new());
+        let worker = Worker::new(transport.clone(), registry);
+
+        let result = worker.run().await;
+        assert!(result.is_ok());
+
+        // No events should be sent since DagStarted is ignored
+        let events = transport.sent_events();
+        assert!(events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_run_with_retry_metadata() {
+        let task_id = Uuid::now_v7();
+        let execution_id = Uuid::now_v7();
+
+        // Simulate a retry (attempt 2 of 3)
+        let assignment = Event::TaskAssignment {
+            execution_id,
+            dag_name: "test_dag".to_string(),
+            task_id,
+            task_name: "fail_task".to_string(),
+            attempt: 2,
+            max_attempts: 3,
+            payload: json!({}),
+            timestamp: Utc::now(),
+        };
+
+        let transport = StreamingMockTransport::new(vec![assignment]);
+        let registry = Arc::new(DagRegistry::new());
+
+        registry.register(DagDefinition::new(
+            "test_dag",
+            Version::new(1, 0),
+            Arc::new(TestDagBuilder),
+        ));
+
+        let worker = Worker::new(transport.clone(), registry);
+        let _ = worker.run().await;
+
+        let events = transport.sent_events();
+
+        // Verify TaskFailed has will_retry=true (attempt 2 < max_attempts 3)
+        if let Event::TaskFailed {
+            attempt,
+            max_attempts,
+            will_retry,
+            ..
+        } = &events[1]
+        {
+            assert_eq!(*attempt, 2);
+            assert_eq!(*max_attempts, 3);
+            assert!(*will_retry);
+        } else {
+            panic!("Expected TaskFailed event");
+        }
     }
 }

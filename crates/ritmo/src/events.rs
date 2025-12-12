@@ -138,6 +138,21 @@ pub enum Event {
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
     },
+
+    /// Task assignment from Executor to Worker.
+    ///
+    /// Sent by the Executor (via ServerTransport) to assign a task to a Worker.
+    /// The Worker processes this by looking up and executing the task.
+    TaskAssignment {
+        execution_id: Uuid,
+        dag_name: String,
+        task_id: Uuid,
+        task_name: String,
+        attempt: u32,
+        max_attempts: u32,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
 }
 
 impl Event {
@@ -151,7 +166,8 @@ impl Event {
             | Event::TaskCompleted { execution_id, .. }
             | Event::TaskFailed { execution_id, .. }
             | Event::TaskRetrying { execution_id, .. }
-            | Event::TaskMessage { execution_id, .. } => *execution_id,
+            | Event::TaskMessage { execution_id, .. }
+            | Event::TaskAssignment { execution_id, .. } => *execution_id,
         }
     }
 
@@ -165,7 +181,8 @@ impl Event {
             | Event::TaskCompleted { dag_name, .. }
             | Event::TaskFailed { dag_name, .. }
             | Event::TaskRetrying { dag_name, .. }
-            | Event::TaskMessage { dag_name, .. } => dag_name,
+            | Event::TaskMessage { dag_name, .. }
+            | Event::TaskAssignment { dag_name, .. } => dag_name,
         }
     }
 
@@ -179,7 +196,8 @@ impl Event {
             | Event::TaskCompleted { timestamp, .. }
             | Event::TaskFailed { timestamp, .. }
             | Event::TaskRetrying { timestamp, .. }
-            | Event::TaskMessage { timestamp, .. } => *timestamp,
+            | Event::TaskMessage { timestamp, .. }
+            | Event::TaskAssignment { timestamp, .. } => *timestamp,
         }
     }
 }
