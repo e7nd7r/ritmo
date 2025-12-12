@@ -32,6 +32,7 @@ pub mod dag;
 pub mod dispatcher;
 pub mod error;
 pub mod events;
+pub mod executor;
 pub mod extractors;
 pub mod registry;
 pub mod scheduler;
