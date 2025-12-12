@@ -284,6 +284,52 @@ impl LocalExecutor {
         }
     }
 
+    /// Execute a future with timeout and cancellation support.
+    ///
+    /// Uses `tokio::select!` to race the task execution against:
+    /// - Timeout (from ctx.timeout or executor default)
+    /// - Cancellation (from ctx.cancellation_token)
+    ///
+    /// # Arguments
+    ///
+    /// * `ctx` - Execution context with timeout and cancellation token
+    /// * `task_future` - The future to execute
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(Ok(value))` - Task completed successfully
+    /// * `Ok(Err(error))` - Task returned an error (retryable)
+    /// * `Err(TaskOutcome::TimedOut { .. })` - Task timed out (retryable)
+    /// * `Err(TaskOutcome::Cancelled)` - Task was cancelled
+    #[allow(dead_code)] // Will be used when integrating with Executor trait
+    pub(crate) async fn execute_with_timeout<F>(
+        &self,
+        ctx: &ExecutionContext,
+        task_future: F,
+    ) -> Result<Result<serde_json::Value, String>, TaskOutcome>
+    where
+        F: std::future::Future<Output = Result<serde_json::Value, String>>,
+    {
+        let timeout_duration = ctx.timeout.unwrap_or(self.config.default_timeout);
+
+        tokio::select! {
+            // Task completed (success or failure)
+            result = task_future => Ok(result),
+
+            // Timeout elapsed
+            _ = tokio::time::sleep(timeout_duration) => {
+                Err(TaskOutcome::TimedOut {
+                    duration_ms: timeout_duration.as_millis() as u64,
+                })
+            }
+
+            // Cancellation requested
+            _ = ctx.cancellation_token.cancelled() => {
+                Err(TaskOutcome::Cancelled)
+            }
+        }
+    }
+
     /// Calculate backoff delay for the given attempt using exponential backoff.
     ///
     /// Formula: `initial_delay * backoff_multiplier^(attempt - 1)`
@@ -297,7 +343,7 @@ impl LocalExecutor {
     /// # Returns
     ///
     /// Duration to wait before the next attempt.
-    #[cfg_attr(not(test), allow(dead_code))] // Used in tests and will be used in E07
+    #[cfg_attr(not(test), allow(dead_code))]
     fn calculate_backoff(retry_config: &RetryConfig, attempt: u32) -> Duration {
         // Exponential backoff: initial_delay * multiplier^(attempt-1)
         let exponent = (attempt.saturating_sub(1)) as i32;
@@ -346,6 +392,14 @@ mod tests {
     fn test_context(
         cancellation_token: CancellationToken,
     ) -> (ExecutionContext, mpsc::Receiver<Event>) {
+        test_context_with_timeout(cancellation_token, None)
+    }
+
+    /// Helper to create a test ExecutionContext with optional timeout.
+    fn test_context_with_timeout(
+        cancellation_token: CancellationToken,
+        timeout: Option<Duration>,
+    ) -> (ExecutionContext, mpsc::Receiver<Event>) {
         let (tx, rx) = mpsc::channel(10);
         let ctx = ExecutionContext::new(
             Uuid::now_v7(),
@@ -354,7 +408,7 @@ mod tests {
             "test_task",
             1,
             3,
-            None,
+            timeout,
             tx,
             cancellation_token,
         );
@@ -779,5 +833,163 @@ mod tests {
 
         // Should not have emitted any TaskRetrying events
         assert!(rx.try_recv().is_err());
+    }
+
+    // ==========================================================================
+    // Timeout Handling Tests (E07)
+    // ==========================================================================
+
+    #[tokio::test]
+    async fn test_execute_with_timeout_success() {
+        let executor = LocalExecutor::default();
+        let (ctx, _rx) =
+            test_context_with_timeout(CancellationToken::new(), Some(Duration::from_secs(10)));
+
+        let result = executor
+            .execute_with_timeout(&ctx, async { Ok(json!({"result": "success"})) })
+            .await;
+
+        // Should complete successfully
+        assert!(result.is_ok());
+        let inner = result.unwrap();
+        assert!(inner.is_ok());
+        assert_eq!(inner.unwrap(), json!({"result": "success"}));
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_timeout_task_error() {
+        let executor = LocalExecutor::default();
+        let (ctx, _rx) =
+            test_context_with_timeout(CancellationToken::new(), Some(Duration::from_secs(10)));
+
+        let result = executor
+            .execute_with_timeout(&ctx, async { Err("task failed".to_string()) })
+            .await;
+
+        // Should return the task error (not a timeout)
+        assert!(result.is_ok());
+        let inner = result.unwrap();
+        assert!(inner.is_err());
+        assert_eq!(inner.unwrap_err(), "task failed");
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_timeout_times_out() {
+        let executor = LocalExecutor::new(
+            ExecutorConfig::default().with_default_timeout(Duration::from_millis(50)),
+        );
+        let (ctx, _rx) = test_context_with_timeout(
+            CancellationToken::new(),
+            Some(Duration::from_millis(50)), // Short timeout
+        );
+
+        let result = executor
+            .execute_with_timeout(&ctx, async {
+                // Sleep longer than timeout
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok(json!({}))
+            })
+            .await;
+
+        // Should return timeout
+        assert!(result.is_err());
+        let outcome = result.unwrap_err();
+        assert!(outcome.is_timeout());
+        match outcome {
+            TaskOutcome::TimedOut { duration_ms } => {
+                assert_eq!(duration_ms, 50);
+            }
+            _ => panic!("Expected TimedOut outcome"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_timeout_uses_executor_default() {
+        let executor = LocalExecutor::new(
+            ExecutorConfig::default().with_default_timeout(Duration::from_millis(50)),
+        );
+        // No timeout in context - should use executor default
+        let (ctx, _rx) = test_context_with_timeout(CancellationToken::new(), None);
+
+        let result = executor
+            .execute_with_timeout(&ctx, async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok(json!({}))
+            })
+            .await;
+
+        // Should timeout using executor's default
+        assert!(result.is_err());
+        assert!(result.unwrap_err().is_timeout());
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_timeout_cancelled() {
+        let executor = LocalExecutor::default();
+        let token = CancellationToken::new();
+        let (ctx, _rx) = test_context_with_timeout(token.clone(), Some(Duration::from_secs(10)));
+
+        // Spawn the execution
+        let handle = tokio::spawn(async move {
+            executor
+                .execute_with_timeout(&ctx, async {
+                    // Long-running task
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Ok(json!({}))
+                })
+                .await
+        });
+
+        // Wait a bit then cancel
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        token.cancel();
+
+        let result = handle.await.unwrap();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_timeout_cancellation_wins_over_timeout() {
+        let executor = LocalExecutor::default();
+        let token = CancellationToken::new();
+        // Cancel immediately
+        token.cancel();
+
+        let (ctx, _rx) = test_context_with_timeout(token, Some(Duration::from_millis(100)));
+
+        let result = executor
+            .execute_with_timeout(&ctx, async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                Ok(json!({}))
+            })
+            .await;
+
+        // Cancellation should win since it's already cancelled
+        assert!(result.is_err());
+        assert!(result.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_timeout_fast_task_completes_before_timeout() {
+        let executor = LocalExecutor::default();
+        let (ctx, _rx) = test_context_with_timeout(
+            CancellationToken::new(),
+            Some(Duration::from_secs(10)), // Long timeout
+        );
+
+        let start = std::time::Instant::now();
+        let result = executor
+            .execute_with_timeout(&ctx, async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                Ok(json!({"fast": true}))
+            })
+            .await;
+        let elapsed = start.elapsed();
+
+        // Should complete quickly, not wait for timeout
+        assert!(elapsed < Duration::from_secs(1));
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().unwrap(), json!({"fast": true}));
     }
 }
