@@ -192,11 +192,11 @@ impl ExecutionContext {
 }
 
 // ============================================================================
-// TaskOutcome (stub - expanded in E03)
+// TaskOutcome
 // ============================================================================
 
 /// Result of task execution (after all retries exhausted).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TaskOutcome {
     /// Task completed successfully.
     Completed(serde_json::Value),
@@ -225,8 +225,39 @@ impl TaskOutcome {
         matches!(self, TaskOutcome::Completed(_))
     }
 
+    /// Check if the outcome is a failure.
+    pub fn is_failed(&self) -> bool {
+        matches!(self, TaskOutcome::Failed { .. })
+    }
+
+    /// Check if the outcome is a timeout.
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, TaskOutcome::TimedOut { .. })
+    }
+
+    /// Check if the outcome is a cancellation.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, TaskOutcome::Cancelled)
+    }
+
+    /// Get the error message if failed.
+    pub fn error_message(&self) -> Option<&str> {
+        match self {
+            TaskOutcome::Failed { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+
     /// Get the result value if completed.
     pub fn into_result(self) -> Option<serde_json::Value> {
+        match self {
+            TaskOutcome::Completed(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Get the result value by reference if completed.
+    pub fn as_result(&self) -> Option<&serde_json::Value> {
         match self {
             TaskOutcome::Completed(v) => Some(v),
             _ => None,
@@ -235,7 +266,7 @@ impl TaskOutcome {
 }
 
 // ============================================================================
-// ExecutorError (stub - expanded in E03)
+// ExecutorError
 // ============================================================================
 
 /// Executor-level errors (not task failures).
@@ -278,6 +309,63 @@ mod tests {
     }
 
     #[test]
+    fn test_task_outcome_is_failed() {
+        assert!(!TaskOutcome::Completed(serde_json::json!({})).is_failed());
+        assert!(TaskOutcome::Failed {
+            error: "err".into(),
+            final_attempt: 1
+        }
+        .is_failed());
+        assert!(!TaskOutcome::TimedOut { duration_ms: 100 }.is_failed());
+        assert!(!TaskOutcome::Cancelled.is_failed());
+    }
+
+    #[test]
+    fn test_task_outcome_is_timeout() {
+        assert!(!TaskOutcome::Completed(serde_json::json!({})).is_timeout());
+        assert!(!TaskOutcome::Failed {
+            error: "err".into(),
+            final_attempt: 1
+        }
+        .is_timeout());
+        assert!(TaskOutcome::TimedOut { duration_ms: 100 }.is_timeout());
+        assert!(!TaskOutcome::Cancelled.is_timeout());
+    }
+
+    #[test]
+    fn test_task_outcome_is_cancelled() {
+        assert!(!TaskOutcome::Completed(serde_json::json!({})).is_cancelled());
+        assert!(!TaskOutcome::Failed {
+            error: "err".into(),
+            final_attempt: 1
+        }
+        .is_cancelled());
+        assert!(!TaskOutcome::TimedOut { duration_ms: 100 }.is_cancelled());
+        assert!(TaskOutcome::Cancelled.is_cancelled());
+    }
+
+    #[test]
+    fn test_task_outcome_error_message() {
+        assert_eq!(
+            TaskOutcome::Completed(serde_json::json!({})).error_message(),
+            None
+        );
+        assert_eq!(
+            TaskOutcome::Failed {
+                error: "test error".into(),
+                final_attempt: 1
+            }
+            .error_message(),
+            Some("test error")
+        );
+        assert_eq!(
+            TaskOutcome::TimedOut { duration_ms: 100 }.error_message(),
+            None
+        );
+        assert_eq!(TaskOutcome::Cancelled.error_message(), None);
+    }
+
+    #[test]
     fn test_task_outcome_into_result() {
         let value = serde_json::json!({"key": "value"});
         let outcome = TaskOutcome::Completed(value.clone());
@@ -288,6 +376,35 @@ mod tests {
             final_attempt: 1,
         };
         assert_eq!(failed.into_result(), None);
+    }
+
+    #[test]
+    fn test_task_outcome_as_result() {
+        let value = serde_json::json!({"key": "value"});
+        let outcome = TaskOutcome::Completed(value.clone());
+        assert_eq!(outcome.as_result(), Some(&value));
+
+        let failed = TaskOutcome::Failed {
+            error: "err".into(),
+            final_attempt: 1,
+        };
+        assert_eq!(failed.as_result(), None);
+    }
+
+    #[test]
+    fn test_task_outcome_equality() {
+        let outcome1 = TaskOutcome::Completed(serde_json::json!({"a": 1}));
+        let outcome2 = TaskOutcome::Completed(serde_json::json!({"a": 1}));
+        let outcome3 = TaskOutcome::Completed(serde_json::json!({"a": 2}));
+
+        assert_eq!(outcome1, outcome2);
+        assert_ne!(outcome1, outcome3);
+
+        assert_eq!(TaskOutcome::Cancelled, TaskOutcome::Cancelled);
+        assert_ne!(
+            TaskOutcome::Cancelled,
+            TaskOutcome::TimedOut { duration_ms: 100 }
+        );
     }
 
     #[test]
