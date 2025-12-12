@@ -50,13 +50,17 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::RwLock;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::ExecutorConfig;
+use super::{ExecutionContext, ExecutorConfig, ExecutorError, TaskOutcome};
+use crate::dag::Task;
+use crate::events::Event;
+use crate::types::RetryConfig;
 
 /// A running task tracked by the LocalExecutor.
 ///
@@ -186,6 +190,124 @@ impl LocalExecutor {
             .get(task_id)
             .map(|t| t.cancellation_token.clone())
     }
+
+    /// Execute a task with retry loop and exponential backoff.
+    ///
+    /// This method handles the retry loop logic:
+    /// - Checks cancellation before each attempt
+    /// - Executes the provided task function
+    /// - On failure, calculates exponential backoff delay
+    /// - Waits for the delay with cancellation check using `tokio::select!`
+    /// - Emits TaskRetrying events when retrying
+    ///
+    /// # Arguments
+    ///
+    /// * `task` - The task being executed (for retry config)
+    /// * `ctx` - Execution context with metadata and cancellation token
+    /// * `execute_fn` - Async function that performs a single execution attempt
+    ///
+    /// # Type Parameters
+    ///
+    /// * `F` - Function type that takes attempt number and returns a future
+    /// * `Fut` - Future type that resolves to Result<Value, String>
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(TaskOutcome::Completed(value))` - Task succeeded
+    /// * `Ok(TaskOutcome::Failed { error, final_attempt })` - Task failed after all retries
+    /// * `Ok(TaskOutcome::Cancelled)` - Task was cancelled
+    /// * `Err(ExecutorError)` - Executor-level failure
+    #[allow(dead_code)] // Will be used in E07
+    pub(crate) async fn execute_with_retries<F, Fut>(
+        &self,
+        task: &Task,
+        ctx: &ExecutionContext,
+        execute_fn: F,
+    ) -> Result<TaskOutcome, ExecutorError>
+    where
+        F: Fn(u32) -> Fut,
+        Fut: std::future::Future<Output = Result<serde_json::Value, String>>,
+    {
+        let retry_config = &task.retry_config;
+        let mut attempt = 1u32;
+
+        loop {
+            // Check cancellation before each attempt
+            if ctx.is_cancelled() {
+                return Ok(TaskOutcome::Cancelled);
+            }
+
+            // Execute the task
+            match execute_fn(attempt).await {
+                Ok(result) => return Ok(TaskOutcome::Completed(result)),
+                Err(error) => {
+                    // Check if we've exhausted retries
+                    if attempt >= retry_config.max_attempts {
+                        return Ok(TaskOutcome::Failed {
+                            error,
+                            final_attempt: attempt,
+                        });
+                    }
+
+                    // Calculate backoff delay
+                    let delay = Self::calculate_backoff(retry_config, attempt);
+
+                    // Emit TaskRetrying event
+                    let event = Event::TaskRetrying {
+                        execution_id: ctx.execution_id,
+                        dag_name: ctx.dag_name.clone(),
+                        task_id: ctx.task_id,
+                        task_name: ctx.task_name.clone(),
+                        attempt,
+                        max_attempts: retry_config.max_attempts,
+                        delay_ms: delay.as_millis() as u64,
+                        payload: task.payload.clone(),
+                        timestamp: chrono::Utc::now(),
+                    };
+
+                    // Best-effort event send (don't fail retry on event send failure)
+                    let _ = ctx.event_tx.try_send(event);
+
+                    // Wait for delay with cancellation check
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {
+                            // Continue to next attempt
+                        }
+                        _ = ctx.cancellation_token.cancelled() => {
+                            return Ok(TaskOutcome::Cancelled);
+                        }
+                    }
+
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    /// Calculate backoff delay for the given attempt using exponential backoff.
+    ///
+    /// Formula: `initial_delay * backoff_multiplier^(attempt - 1)`
+    /// Result is capped at `max_delay`.
+    ///
+    /// # Arguments
+    ///
+    /// * `retry_config` - Configuration with delay and multiplier settings
+    /// * `attempt` - Current attempt number (1-indexed)
+    ///
+    /// # Returns
+    ///
+    /// Duration to wait before the next attempt.
+    #[cfg_attr(not(test), allow(dead_code))] // Used in tests and will be used in E07
+    fn calculate_backoff(retry_config: &RetryConfig, attempt: u32) -> Duration {
+        // Exponential backoff: initial_delay * multiplier^(attempt-1)
+        let exponent = (attempt.saturating_sub(1)) as i32;
+        let multiplier = retry_config.backoff_multiplier.powi(exponent);
+        let delay_ms = (retry_config.initial_delay.as_millis() as f64 * multiplier) as u64;
+        let delay = Duration::from_millis(delay_ms);
+
+        // Cap at max_delay
+        delay.min(retry_config.max_delay)
+    }
 }
 
 impl Default for LocalExecutor {
@@ -197,7 +319,47 @@ impl Default for LocalExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::future::BoxFuture;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
+    use tokio::sync::mpsc;
+
+    use crate::events::EventSender;
+    use crate::TaskResult;
+
+    /// Helper to create a test Task with given retry config.
+    fn test_task(retry_config: RetryConfig) -> Task {
+        Task::new(
+            "test_task",
+            json!({}),
+            retry_config,
+            None,
+            |_events: EventSender| -> BoxFuture<'static, TaskResult<serde_json::Value>> {
+                Box::pin(async { Ok(json!({})) })
+            },
+        )
+        .with_idempotent(true)
+    }
+
+    /// Helper to create a test ExecutionContext.
+    fn test_context(
+        cancellation_token: CancellationToken,
+    ) -> (ExecutionContext, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::channel(10);
+        let ctx = ExecutionContext::new(
+            Uuid::now_v7(),
+            "test_dag",
+            Uuid::now_v7(),
+            "test_task",
+            1,
+            3,
+            None,
+            tx,
+            cancellation_token,
+        );
+        (ctx, rx)
+    }
 
     #[test]
     fn test_local_executor_new() {
@@ -331,5 +493,291 @@ mod tests {
         // Second unregister returns None
         let task2 = executor.unregister_task(&task_id);
         assert!(task2.is_none());
+    }
+
+    // ==========================================================================
+    // Retry Loop Tests (E06)
+    // ==========================================================================
+
+    #[test]
+    fn test_calculate_backoff_first_attempt() {
+        let config = RetryConfig {
+            max_attempts: 3,
+            initial_delay: Duration::from_millis(100),
+            max_delay: Duration::from_secs(10),
+            backoff_multiplier: 2.0,
+        };
+
+        // First attempt: initial_delay * 2^0 = 100ms
+        let delay = LocalExecutor::calculate_backoff(&config, 1);
+        assert_eq!(delay, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn test_calculate_backoff_exponential() {
+        let config = RetryConfig {
+            max_attempts: 5,
+            initial_delay: Duration::from_millis(100),
+            max_delay: Duration::from_secs(10),
+            backoff_multiplier: 2.0,
+        };
+
+        // Second attempt: 100ms * 2^1 = 200ms
+        assert_eq!(
+            LocalExecutor::calculate_backoff(&config, 2),
+            Duration::from_millis(200)
+        );
+
+        // Third attempt: 100ms * 2^2 = 400ms
+        assert_eq!(
+            LocalExecutor::calculate_backoff(&config, 3),
+            Duration::from_millis(400)
+        );
+
+        // Fourth attempt: 100ms * 2^3 = 800ms
+        assert_eq!(
+            LocalExecutor::calculate_backoff(&config, 4),
+            Duration::from_millis(800)
+        );
+    }
+
+    #[test]
+    fn test_calculate_backoff_capped_at_max() {
+        let config = RetryConfig {
+            max_attempts: 10,
+            initial_delay: Duration::from_millis(100),
+            max_delay: Duration::from_millis(500), // Low max to test capping
+            backoff_multiplier: 2.0,
+        };
+
+        // Fifth attempt would be: 100ms * 2^4 = 1600ms, but capped at 500ms
+        let delay = LocalExecutor::calculate_backoff(&config, 5);
+        assert_eq!(delay, Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_retries_success_first_attempt() {
+        let executor = LocalExecutor::default();
+        let task = test_task(RetryConfig::default());
+        let (ctx, _rx) = test_context(CancellationToken::new());
+
+        let result = executor
+            .execute_with_retries(&task, &ctx, |_attempt| async {
+                Ok(json!({"result": "success"}))
+            })
+            .await;
+
+        assert!(result.is_ok());
+        let outcome = result.unwrap();
+        assert!(outcome.is_success());
+        assert_eq!(outcome.as_result(), Some(&json!({"result": "success"})));
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_retries_success_after_retry() {
+        let executor = LocalExecutor::default();
+        let task = test_task(RetryConfig {
+            max_attempts: 3,
+            initial_delay: Duration::from_millis(1), // Very short for testing
+            max_delay: Duration::from_millis(10),
+            backoff_multiplier: 2.0,
+        });
+        let (ctx, _rx) = test_context(CancellationToken::new());
+
+        let attempt_counter = Arc::new(AtomicU32::new(0));
+        let counter = attempt_counter.clone();
+
+        let result = executor
+            .execute_with_retries(&task, &ctx, |attempt| {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    if attempt < 2 {
+                        Err("transient error".to_string())
+                    } else {
+                        Ok(json!({"attempt": attempt}))
+                    }
+                }
+            })
+            .await;
+
+        assert!(result.is_ok());
+        let outcome = result.unwrap();
+        assert!(outcome.is_success());
+        assert_eq!(outcome.as_result(), Some(&json!({"attempt": 2})));
+        assert_eq!(attempt_counter.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_retries_exhausts_max_attempts() {
+        let executor = LocalExecutor::default();
+        let task = test_task(RetryConfig {
+            max_attempts: 3,
+            initial_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(10),
+            backoff_multiplier: 2.0,
+        });
+        let (ctx, _rx) = test_context(CancellationToken::new());
+
+        let attempt_counter = Arc::new(AtomicU32::new(0));
+        let counter = attempt_counter.clone();
+
+        let result = executor
+            .execute_with_retries(&task, &ctx, |_attempt| {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Err("permanent error".to_string())
+                }
+            })
+            .await;
+
+        assert!(result.is_ok());
+        let outcome = result.unwrap();
+        assert!(outcome.is_failed());
+        assert_eq!(outcome.error_message(), Some("permanent error"));
+        // Should have attempted exactly max_attempts times
+        assert_eq!(attempt_counter.load(Ordering::SeqCst), 3);
+
+        // Check final_attempt in the outcome
+        match outcome {
+            TaskOutcome::Failed { final_attempt, .. } => {
+                assert_eq!(final_attempt, 3);
+            }
+            _ => panic!("Expected Failed outcome"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_retries_cancelled_before_first_attempt() {
+        let executor = LocalExecutor::default();
+        let task = test_task(RetryConfig::default());
+        let token = CancellationToken::new();
+        let (ctx, _rx) = test_context(token.clone());
+
+        // Cancel before execution
+        token.cancel();
+
+        let attempt_counter = Arc::new(AtomicU32::new(0));
+        let counter = attempt_counter.clone();
+
+        let result = executor
+            .execute_with_retries(&task, &ctx, |_attempt| {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({}))
+                }
+            })
+            .await;
+
+        assert!(result.is_ok());
+        let outcome = result.unwrap();
+        assert!(outcome.is_cancelled());
+        // Should not have attempted at all
+        assert_eq!(attempt_counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_retries_cancelled_during_backoff() {
+        let executor = LocalExecutor::default();
+        let task = test_task(RetryConfig {
+            max_attempts: 3,
+            initial_delay: Duration::from_secs(10), // Long delay to ensure we can cancel
+            max_delay: Duration::from_secs(30),
+            backoff_multiplier: 2.0,
+        });
+        let token = CancellationToken::new();
+        let (ctx, _rx) = test_context(token.clone());
+
+        let attempt_counter = Arc::new(AtomicU32::new(0));
+        let counter = attempt_counter.clone();
+
+        // Spawn the retry loop
+        let token_clone = token.clone();
+        let handle = tokio::spawn(async move {
+            executor
+                .execute_with_retries(&task, &ctx, |_attempt| {
+                    let counter = counter.clone();
+                    async move {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        Err("always fail".to_string())
+                    }
+                })
+                .await
+        });
+
+        // Wait a bit for the first attempt to complete and backoff to start
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Cancel during backoff
+        token_clone.cancel();
+
+        let result = handle.await.unwrap();
+        assert!(result.is_ok());
+        let outcome = result.unwrap();
+        assert!(outcome.is_cancelled());
+        // Should have attempted exactly once before cancellation
+        assert_eq!(attempt_counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_retries_emits_task_retrying_event() {
+        let executor = LocalExecutor::default();
+        let task = test_task(RetryConfig {
+            max_attempts: 3,
+            initial_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(10),
+            backoff_multiplier: 2.0,
+        });
+        let (ctx, mut rx) = test_context(CancellationToken::new());
+
+        let result = executor
+            .execute_with_retries(&task, &ctx, |attempt| async move {
+                if attempt < 3 {
+                    Err("transient error".to_string())
+                } else {
+                    Ok(json!({}))
+                }
+            })
+            .await;
+
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_success());
+
+        // Should have received 2 TaskRetrying events (after attempt 1 and 2)
+        let event1 = rx.try_recv();
+        assert!(event1.is_ok());
+        match event1.unwrap() {
+            Event::TaskRetrying { attempt, .. } => assert_eq!(attempt, 1),
+            _ => panic!("Expected TaskRetrying event"),
+        }
+
+        let event2 = rx.try_recv();
+        assert!(event2.is_ok());
+        match event2.unwrap() {
+            Event::TaskRetrying { attempt, .. } => assert_eq!(attempt, 2),
+            _ => panic!("Expected TaskRetrying event"),
+        }
+
+        // No more events
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_retries_no_retry_on_first_success() {
+        let executor = LocalExecutor::default();
+        let task = test_task(RetryConfig::default());
+        let (ctx, mut rx) = test_context(CancellationToken::new());
+
+        let result = executor
+            .execute_with_retries(&task, &ctx, |_attempt| async { Ok(json!({})) })
+            .await;
+
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_success());
+
+        // Should not have emitted any TaskRetrying events
+        assert!(rx.try_recv().is_err());
     }
 }
