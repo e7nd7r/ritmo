@@ -29,11 +29,20 @@ inventory = "0.3"
 # Async futures
 futures = "0.3"
 
+# Async streams
+tokio-stream = "0.1"
+
+# WebSocket
+tokio-tungstenite = "0.26"
+
+# Synchronization
+parking_lot = "0.12"
+
 # Compile-time assertions
 static_assertions = "1.1"
 
 # Async runtime
-tokio = { workspace = true, features = ["time", "sync"] }
+tokio = { workspace = true, features = ["time", "sync", "net", "io-util"] }
 
 # Date/time
 chrono.workspace = true

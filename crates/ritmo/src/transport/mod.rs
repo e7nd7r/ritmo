@@ -1,30 +1,58 @@
-//! Transport abstractions for event flow between workers and scheduler.
+//! Transport abstractions for event flow between Executor and Workers.
 //!
-//! The `EventTransport` trait abstracts how events flow between workers and
-//! the scheduler. This enables different backends for different deployment
-//! scenarios:
+//! The transport layer provides two traits for the different roles:
 //!
-//! - **ChannelTransport** (local): In-memory channels for LocalExecutor
-//! - **GrpcTransport** (K8s): gRPC streams for K8sExecutor (future)
-//! - **KafkaTransport** (K8s): Kafka topics for high-throughput (future)
+//! - **ServerTransport**: Used by Executor to manage multiple worker connections
+//! - **ClientTransport**: Used by Workers to communicate with the Executor
+//!
+//! # Architecture
+//!
+//! ```text
+//! ┌─────────────────────────────────────────────────────────────┐
+//! │                         Executor                             │
+//! │  ┌───────────────────────────────────────────────────────┐  │
+//! │  │            ServerTransport                             │  │
+//! │  │  ┌─────────────────────────────────────────────────┐  │  │
+//! │  │  │  connections: HashMap<WorkerId, Connection>     │  │  │
+//! │  │  └───────┬────────────┬────────────┬──────────────┘  │  │
+//! │  └──────────┼────────────┼────────────┼─────────────────┘  │
+//! └─────────────┼────────────┼────────────┼─────────────────────┘
+//!               │            │            │
+//!          WebSocket    WebSocket    WebSocket
+//!               │            │            │
+//!         ┌─────┴─────┐ ┌────┴────┐ ┌────┴────┐
+//!         │  Worker A │ │Worker B │ │Worker C │
+//!         │  (Client) │ │(Client) │ │(Client) │
+//!         └───────────┘ └─────────┘ └─────────┘
+//! ```
 //!
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::transport::{EventTransport, ChannelTransport};
+//! use pergamini_orchestrator::transport::{
+//!     ServerTransport, ClientTransport,
+//!     WebSocketServerTransport, WebSocketClientTransport,
+//! };
 //!
-//! let (transport, receiver) = ChannelTransport::new(100);
-//!
-//! // Worker publishes events
-//! transport.publish(event).await?;
-//!
-//! // Executor subscribes to events
-//! let mut stream = transport.subscribe().await?;
-//! while let Some(event) = stream.next().await {
-//!     // handle event
+//! // Executor side
+//! let server = WebSocketServerTransport::bind("0.0.0.0:8080").await?;
+//! let mut events = server.recv().await?;
+//! while let Some(worker_event) = events.next().await {
+//!     println!("From worker {}: {:?}", worker_event.worker_id, worker_event.event);
 //! }
+//!
+//! // Worker side
+//! let client = WebSocketClientTransport::connect("ws://scheduler:8080", worker_id).await?;
+//! client.send(event).await?;
 //! ```
 
+mod websocket;
+
+pub use websocket::{
+    WebSocketClientTransport, WebSocketServerTransport, WorkerConnection, WorkerId,
+};
+
+use std::fmt;
 use std::pin::Pin;
 
 use async_trait::async_trait;
@@ -33,11 +61,21 @@ use thiserror::Error;
 
 use crate::events::Event;
 
-/// A stream of events from the transport layer.
-///
-/// This type alias represents a pinned, boxed, sendable stream of events
-/// that can be used across async boundaries.
+/// Event stream from client transport (single connection).
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<Event, TransportError>> + Send>>;
+
+/// Event stream from server transport (includes worker identification).
+pub type WorkerEventStream =
+    Pin<Box<dyn Stream<Item = Result<WorkerEvent, TransportError>> + Send>>;
+
+/// Event with worker identification for server-side routing.
+#[derive(Debug, Clone)]
+pub struct WorkerEvent {
+    /// The worker that sent this event.
+    pub worker_id: WorkerId,
+    /// The event payload.
+    pub event: Event,
+}
 
 /// Errors that can occur during transport operations.
 #[derive(Debug, Error)]
@@ -46,79 +84,62 @@ pub enum TransportError {
     #[error("connection failed: {0}")]
     ConnectionFailed(String),
 
-    /// Failed to publish an event.
-    #[error("publish failed: {0}")]
-    PublishFailed(String),
+    /// Connection was lost.
+    #[error("connection lost: {0}")]
+    ConnectionLost(String),
 
-    /// Failed to subscribe to events.
-    #[error("subscribe failed: {0}")]
-    SubscribeFailed(String),
+    /// Failed to send an event.
+    #[error("send failed: {0}")]
+    SendFailed(String),
+
+    /// Failed to receive events.
+    #[error("recv failed: {0}")]
+    RecvFailed(String),
+
+    /// Worker not found for routing.
+    #[error("worker not found: {0}")]
+    WorkerNotFound(WorkerId),
 
     /// Serialization or deserialization error.
     #[error("serialization error: {0}")]
     Serialization(String),
 }
 
-/// Transport for events between workers and scheduler.
+/// Server-side transport for managing multiple worker connections.
 ///
-/// This trait abstracts the mechanism for sending and receiving events,
-/// allowing different implementations for different deployment scenarios.
-///
-/// # Implementation Requirements
-///
-/// Implementations must be:
-/// - **Send**: Can be transferred across threads
-/// - **Sync**: Can be shared between threads
-/// - **Clone**: Can be cheaply cloned (use `Arc` internally for shared state)
-/// - **'static**: No borrowed references
-///
-/// # Example Implementation
-///
-/// ```ignore
-/// #[derive(Clone)]
-/// pub struct MyTransport {
-///     inner: Arc<MyTransportInner>,
-/// }
-///
-/// #[async_trait]
-/// impl EventTransport for MyTransport {
-///     async fn publish(&self, event: Event) -> Result<(), TransportError> {
-///         // Send event to backend
-///     }
-///
-///     async fn subscribe(&self) -> Result<EventStream, TransportError> {
-///         // Return a stream of events
-///     }
-/// }
-/// ```
+/// The transport internally handles:
+/// - Accepting new worker connections
+/// - Tracking connections by WorkerId
+/// - Routing events to specific workers
+/// - Handling disconnections and reconnections
 #[async_trait]
-pub trait EventTransport: Send + Sync + Clone + 'static {
-    /// Publish an event to the transport.
-    ///
-    /// Used by workers to send task results and lifecycle events.
-    ///
-    /// # Arguments
-    ///
-    /// * `event` - The event to publish
-    ///
-    /// # Errors
-    ///
-    /// Returns `TransportError::PublishFailed` if the event could not be sent.
-    async fn publish(&self, event: Event) -> Result<(), TransportError>;
+pub trait ServerTransport: Send + Sync + 'static {
+    /// Send an event to a specific worker.
+    async fn send(&self, event: Event, worker_id: WorkerId) -> Result<(), TransportError>;
 
-    /// Subscribe to events from the transport.
-    ///
-    /// Used by the executor/scheduler to receive task results and lifecycle events.
-    ///
-    /// # Returns
-    ///
-    /// A stream of events. The stream will yield `Ok(Event)` for successfully
-    /// received events, or `Err(TransportError)` for transport-level errors.
-    ///
-    /// # Errors
-    ///
-    /// Returns `TransportError::SubscribeFailed` if subscription setup fails.
-    async fn subscribe(&self) -> Result<EventStream, TransportError>;
+    /// Receive events from all connected workers.
+    /// The stream yields WorkerEvent which includes the worker_id.
+    async fn recv(&self) -> Result<WorkerEventStream, TransportError>;
+
+    /// Get list of currently connected workers.
+    fn connected_workers(&self) -> Vec<WorkerId>;
+}
+
+/// Client-side transport for a single worker connection.
+#[async_trait]
+pub trait ClientTransport: Send + Sync + Clone + 'static {
+    /// Send an event to the server (Executor).
+    async fn send(&self, event: Event) -> Result<(), TransportError>;
+
+    /// Receive events from the server.
+    async fn recv(&self) -> Result<EventStream, TransportError>;
+}
+
+// Implement Display for WorkerId to support TransportError::WorkerNotFound
+impl fmt::Display for WorkerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
 #[cfg(test)]
@@ -130,13 +151,24 @@ mod tests {
         let err = TransportError::ConnectionFailed("timeout".to_string());
         assert_eq!(format!("{}", err), "connection failed: timeout");
 
-        let err = TransportError::PublishFailed("channel closed".to_string());
-        assert_eq!(format!("{}", err), "publish failed: channel closed");
+        let err = TransportError::ConnectionLost("reset".to_string());
+        assert_eq!(format!("{}", err), "connection lost: reset");
 
-        let err = TransportError::SubscribeFailed("unauthorized".to_string());
-        assert_eq!(format!("{}", err), "subscribe failed: unauthorized");
+        let err = TransportError::SendFailed("channel closed".to_string());
+        assert_eq!(format!("{}", err), "send failed: channel closed");
+
+        let err = TransportError::RecvFailed("unauthorized".to_string());
+        assert_eq!(format!("{}", err), "recv failed: unauthorized");
 
         let err = TransportError::Serialization("invalid json".to_string());
         assert_eq!(format!("{}", err), "serialization error: invalid json");
+    }
+
+    #[test]
+    fn test_worker_not_found_error() {
+        use uuid::Uuid;
+        let worker_id = WorkerId(Uuid::nil());
+        let err = TransportError::WorkerNotFound(worker_id);
+        assert!(format!("{}", err).contains("worker not found"));
     }
 }
