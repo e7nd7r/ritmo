@@ -9,10 +9,8 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use serde_json::json;
-use tokio::sync::mpsc;
 
 use crate::dag::{Dag, Task};
-use crate::events::Event;
 use crate::executor::{ExecutorConfig, LocalExecutor};
 use crate::registry::DagRegistry;
 use crate::transport::{ChannelClientFactory, ChannelServerTransport};
@@ -340,33 +338,22 @@ pub fn is_task_ready(ready: &[TaskId], dag: &Dag, name: &str) -> bool {
 
 /// Create a LocalExecutor configured for testing with channel transport.
 ///
-/// Returns the executor and an event receiver for inspecting emitted events.
+/// Returns a LocalExecutor that manages its own internal event channel.
+/// Use `executor.events()` to access the event receiver.
 ///
 /// # Example
 ///
 /// ```ignore
-/// let (executor, _event_rx) = create_test_executor().await;
+/// let executor = create_test_executor().await;
 /// let scheduler = Scheduler::new(InMemoryBackend::new(), executor, SchedulerConfig::default());
 /// ```
-pub async fn create_test_executor() -> (
-    LocalExecutor<ChannelServerTransport, ChannelClientFactory>,
-    mpsc::Receiver<Event>,
-) {
+pub async fn create_test_executor() -> LocalExecutor<ChannelServerTransport, ChannelClientFactory> {
     let (transport, connector) = ChannelServerTransport::new();
     let registry = Arc::new(DagRegistry::new());
-    let (event_tx, event_rx) = mpsc::channel(100);
 
-    let executor = LocalExecutor::new(
-        ExecutorConfig::default(),
-        transport,
-        connector,
-        registry,
-        event_tx,
-    )
-    .await
-    .expect("failed to create test executor");
-
-    (executor, event_rx)
+    LocalExecutor::new(ExecutorConfig::default(), transport, connector, registry)
+        .await
+        .expect("failed to create test executor")
 }
 
 #[cfg(test)]

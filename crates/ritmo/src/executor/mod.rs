@@ -66,6 +66,41 @@ use crate::dag::Task;
 use crate::events::Event;
 
 // ============================================================================
+// EventReceiver - Wrapper for event channel
+// ============================================================================
+
+/// Wrapper for event receiver that allows interior mutability.
+///
+/// This is needed because `mpsc::Receiver` requires `&mut self` for `try_recv()`,
+/// but we want `process_events()` to take `&self` for ergonomics.
+///
+/// The `EventReceiver` is created internally by the Executor and exposed via
+/// the `events()` method. The Scheduler uses this to receive task lifecycle
+/// events (TaskCompleted, TaskFailed, etc.) and update task states.
+#[derive(Debug)]
+pub struct EventReceiver {
+    rx: std::sync::Mutex<mpsc::Receiver<Event>>,
+}
+
+impl EventReceiver {
+    /// Create a new EventReceiver wrapping an mpsc receiver.
+    pub fn new(rx: mpsc::Receiver<Event>) -> Self {
+        Self {
+            rx: std::sync::Mutex::new(rx),
+        }
+    }
+
+    /// Try to receive an event without blocking.
+    ///
+    /// Returns `Some(event)` if an event is available, `None` otherwise.
+    /// This is non-blocking and safe to call from `&self`.
+    pub fn try_recv(&self) -> Option<Event> {
+        let mut guard = self.rx.lock().ok()?;
+        guard.try_recv().ok()
+    }
+}
+
+// ============================================================================
 // Executor Trait
 // ============================================================================
 
@@ -91,7 +126,7 @@ use crate::events::Event;
 ///         Ok(()) => println!("Task started"),
 ///         Err(e) => println!("Failed to start: {}", e),
 ///     }
-///     // Results arrive via ctx.event_tx as TaskCompleted/TaskFailed events
+///     // Results arrive via Scheduler's event_rx as TaskCompleted/TaskFailed events
 /// }
 /// ```
 #[async_trait]
@@ -100,7 +135,8 @@ pub trait Executor: Send + Sync + 'static {
     ///
     /// Spawns the task in the background and returns immediately.
     /// The task runs with full retry handling, timeouts, and lifecycle events.
-    /// Results are delivered asynchronously via `ctx.event_tx`:
+    /// Results are delivered asynchronously via the Executor's event channel
+    /// (passed during Executor construction), which flows to Scheduler's `event_rx`:
     /// - `TaskStarted` - Before each attempt
     /// - `TaskRetrying` - Before retry delay
     /// - `TaskCompleted` - On success
@@ -111,7 +147,7 @@ pub trait Executor: Send + Sync + 'static {
     ///
     /// # Arguments
     /// * `task` - The task to execute
-    /// * `ctx` - Execution context with metadata, event channel, and cancellation token
+    /// * `ctx` - Execution context with metadata and cancellation token
     ///
     /// # Returns
     /// * `Ok(())` - Task was successfully started
@@ -145,6 +181,19 @@ pub trait Executor: Send + Sync + 'static {
     fn has_capacity(&self) -> bool {
         self.running_count() < self.max_concurrency()
     }
+
+    /// Get the event receiver for task lifecycle events.
+    ///
+    /// The Scheduler calls this to receive events from executing tasks:
+    /// - `TaskStarted` - Before each attempt
+    /// - `TaskRetrying` - Before retry delay
+    /// - `TaskCompleted` - On success
+    /// - `TaskFailed` - On final failure (after all retries)
+    ///
+    /// The Executor owns the event channel internally and exposes only
+    /// the receiver through this method. Events flow:
+    /// Worker → Transport → Executor (internal forwarding) → EventReceiver → Scheduler
+    fn events(&self) -> &EventReceiver;
 }
 
 // ============================================================================
@@ -241,9 +290,6 @@ pub struct ExecutionContext {
     /// Task timeout override (None = use executor default).
     pub timeout: Option<Duration>,
 
-    /// Channel for emitting lifecycle events.
-    pub event_tx: mpsc::Sender<Event>,
-
     /// Token for cooperative cancellation.
     ///
     /// The Scheduler owns this token and calls `token.cancel()` to request
@@ -270,7 +316,6 @@ impl ExecutionContext {
         attempt: u32,
         max_attempts: u32,
         timeout: Option<Duration>,
-        event_tx: mpsc::Sender<Event>,
         cancellation_token: CancellationToken,
         execution_payload: serde_json::Value,
     ) -> Self {
@@ -282,7 +327,6 @@ impl ExecutionContext {
             attempt,
             max_attempts,
             timeout,
-            event_tx,
             cancellation_token,
             execution_payload,
         }
@@ -547,7 +591,6 @@ mod tests {
 
     #[test]
     fn test_execution_context_new() {
-        let (tx, _rx) = mpsc::channel(10);
         let token = CancellationToken::new();
         let ctx = ExecutionContext::new(
             Uuid::nil(),
@@ -557,7 +600,6 @@ mod tests {
             1,
             3,
             Some(Duration::from_secs(60)),
-            tx,
             token,
             serde_json::json!({"test": "payload"}),
         );
@@ -574,7 +616,6 @@ mod tests {
 
     #[test]
     fn test_execution_context_is_cancelled() {
-        let (tx, _rx) = mpsc::channel(10);
         let token = CancellationToken::new();
         let ctx = ExecutionContext::new(
             Uuid::nil(),
@@ -584,7 +625,6 @@ mod tests {
             1,
             3,
             None,
-            tx,
             token.clone(),
             serde_json::json!({}),
         );

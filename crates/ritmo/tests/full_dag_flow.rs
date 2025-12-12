@@ -11,7 +11,7 @@ use std::sync::Arc;
 use common::create_test_scheduler;
 use pergamini_orchestrator::dag::{Dag, Task};
 use pergamini_orchestrator::scheduler::{
-    get_schema_mismatch_tasks, DagStatus, TaskStatus, DAG_EXECUTIONS_COLLECTION,
+    get_schema_mismatch_tasks, DagStatus, Scheduler, TaskStatus, DAG_EXECUTIONS_COLLECTION,
     TASK_STATES_COLLECTION,
 };
 use pergamini_orchestrator::schema::{OutputSchema, SchemaField, SchemaType};
@@ -741,6 +741,214 @@ fn get_task_id(dag: &Dag, name: &str) -> pergamini_orchestrator::types::TaskId {
         .find(|t| t.name == name)
         .unwrap_or_else(|| panic!("Task '{}' not found", name))
         .id
+}
+
+// ============================================================================
+// Tests: Full Event Processing Loop (Integration)
+// ============================================================================
+
+/// Helper to create a scheduler with channel transport, returning the factory for event injection.
+async fn create_scheduler_with_event_injection() -> (
+    Scheduler<
+        InMemoryBackend,
+        pergamini_orchestrator::executor::LocalExecutor<
+            pergamini_orchestrator::transport::ChannelServerTransport,
+            pergamini_orchestrator::transport::ChannelClientFactory,
+        >,
+    >,
+    pergamini_orchestrator::transport::ChannelClientFactory,
+) {
+    use pergamini_orchestrator::executor::{ExecutorConfig, LocalExecutor};
+    use pergamini_orchestrator::registry::DagRegistry;
+    use pergamini_orchestrator::scheduler::SchedulerConfig;
+    use pergamini_orchestrator::transport::ChannelServerTransport;
+
+    let (transport, factory) = ChannelServerTransport::new();
+    let factory_clone = factory.clone();
+    let registry = Arc::new(DagRegistry::new());
+
+    let executor = LocalExecutor::new(ExecutorConfig::default(), transport, factory, registry)
+        .await
+        .expect("Failed to create executor");
+
+    let scheduler = Scheduler::new(InMemoryBackend::new(), executor, SchedulerConfig::default());
+    (scheduler, factory_clone)
+}
+
+/// Integration test: TaskCompleted event updates task state via process_events()
+#[tokio::test]
+async fn test_event_loop_task_completed_updates_state() {
+    use pergamini_orchestrator::events::Event;
+    use pergamini_orchestrator::transport::{ClientTransport, WorkerId};
+
+    let (scheduler, factory) = create_scheduler_with_event_injection().await;
+    let dag = create_simple_dag();
+
+    // Schedule the DAG
+    let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+    // Set task A to Running (simulating tick() dispatched it)
+    let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_a = tasks.iter_mut().find(|t| t.task_name == "A").unwrap();
+    task_a.status = TaskStatus::Running;
+    task_a.started_at = Some(chrono::Utc::now());
+    scheduler
+        .backend()
+        .set(TASK_STATES_COLLECTION, &task_a.storage_key(), task_a)
+        .await
+        .unwrap();
+
+    // Inject a TaskCompleted event via the transport
+    // Note: Event uses Uuid for task_id, not TaskId - use a dummy UUID
+    let client = factory.create_client(WorkerId::new());
+    let completed_event = Event::TaskCompleted {
+        execution_id,
+        dag_name: "simple".to_string(),
+        task_id: uuid::Uuid::now_v7(),
+        task_name: "A".to_string(),
+        attempt: 1,
+        result: json!({"output": "done"}),
+        payload: json!({}),
+        timestamp: chrono::Utc::now(),
+    };
+    client.send(completed_event).await.unwrap();
+
+    // Give the background task time to forward the event
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+
+    // Process events - this should update the task state
+    let events_processed = scheduler.process_events().await.unwrap();
+    assert_eq!(events_processed, 1, "Should have processed 1 event");
+
+    // Verify task A is now Completed
+    let tasks_after = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_a_after = tasks_after.iter().find(|t| t.task_name == "A").unwrap();
+    assert_eq!(task_a_after.status, TaskStatus::Completed);
+    assert_eq!(task_a_after.result, Some(json!({"output": "done"})));
+}
+
+/// Integration test: TaskFailed event updates task state via process_events()
+#[tokio::test]
+async fn test_event_loop_task_failed_updates_state() {
+    use pergamini_orchestrator::events::Event;
+    use pergamini_orchestrator::transport::{ClientTransport, WorkerId};
+
+    let (scheduler, factory) = create_scheduler_with_event_injection().await;
+    let dag = create_simple_dag();
+
+    let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+    // Set task A to Running
+    let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_a = tasks.iter_mut().find(|t| t.task_name == "A").unwrap();
+    task_a.status = TaskStatus::Running;
+    task_a.started_at = Some(chrono::Utc::now());
+    scheduler
+        .backend()
+        .set(TASK_STATES_COLLECTION, &task_a.storage_key(), task_a)
+        .await
+        .unwrap();
+
+    // Inject a TaskFailed event (final failure, will_retry=false)
+    let client = factory.create_client(WorkerId::new());
+    let failed_event = Event::TaskFailed {
+        execution_id,
+        dag_name: "simple".to_string(),
+        task_id: uuid::Uuid::now_v7(),
+        task_name: "A".to_string(),
+        error: "connection timeout".to_string(),
+        attempt: 3,
+        max_attempts: 3,
+        will_retry: false,
+        payload: json!({}),
+        timestamp: chrono::Utc::now(),
+    };
+    client.send(failed_event).await.unwrap();
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+
+    let events_processed = scheduler.process_events().await.unwrap();
+    assert_eq!(events_processed, 1);
+
+    // Verify task A is now Failed
+    let tasks_after = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_a_after = tasks_after.iter().find(|t| t.task_name == "A").unwrap();
+    assert_eq!(task_a_after.status, TaskStatus::Failed);
+    assert_eq!(task_a_after.error, Some("connection timeout".to_string()));
+}
+
+/// Integration test: Multiple events processed in sequence
+#[tokio::test]
+async fn test_event_loop_multiple_tasks_complete() {
+    use pergamini_orchestrator::events::Event;
+    use pergamini_orchestrator::transport::{ClientTransport, WorkerId};
+
+    let (scheduler, factory) = create_scheduler_with_event_injection().await;
+    let dag = create_diamond_dag(); // A → B, C → D
+
+    let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+    // Set A to Running, then complete it
+    let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_a = tasks.iter_mut().find(|t| t.task_name == "A").unwrap();
+    task_a.status = TaskStatus::Running;
+    scheduler
+        .backend()
+        .set(TASK_STATES_COLLECTION, &task_a.storage_key(), task_a)
+        .await
+        .unwrap();
+
+    // Complete task A
+    let client = factory.create_client(WorkerId::new());
+    let event_a = Event::TaskCompleted {
+        execution_id,
+        dag_name: "diamond".to_string(),
+        task_id: uuid::Uuid::now_v7(),
+        task_name: "A".to_string(),
+        attempt: 1,
+        result: json!({"a": "done"}),
+        payload: json!({}),
+        timestamp: chrono::Utc::now(),
+    };
+    client.send(event_a).await.unwrap();
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    scheduler.process_events().await.unwrap();
+
+    // Now set B to Running and complete it
+    let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_b = tasks.iter_mut().find(|t| t.task_name == "B").unwrap();
+    task_b.status = TaskStatus::Running;
+    scheduler
+        .backend()
+        .set(TASK_STATES_COLLECTION, &task_b.storage_key(), task_b)
+        .await
+        .unwrap();
+
+    let event_b = Event::TaskCompleted {
+        execution_id,
+        dag_name: "diamond".to_string(),
+        task_id: uuid::Uuid::now_v7(),
+        task_name: "B".to_string(),
+        attempt: 1,
+        result: json!({"b": "done"}),
+        payload: json!({}),
+        timestamp: chrono::Utc::now(),
+    };
+    client.send(event_b).await.unwrap();
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    scheduler.process_events().await.unwrap();
+
+    // Verify both A and B are Completed
+    let tasks_final = scheduler.get_task_states(&execution_id).await.unwrap();
+    let a_final = tasks_final.iter().find(|t| t.task_name == "A").unwrap();
+    let b_final = tasks_final.iter().find(|t| t.task_name == "B").unwrap();
+    let c_final = tasks_final.iter().find(|t| t.task_name == "C").unwrap();
+
+    assert_eq!(a_final.status, TaskStatus::Completed);
+    assert_eq!(b_final.status, TaskStatus::Completed);
+    assert_eq!(c_final.status, TaskStatus::Pending); // C wasn't touched
 }
 
 // ============================================================================

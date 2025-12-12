@@ -18,7 +18,6 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     LazyLock,
 };
-use tokio::sync::mpsc;
 
 /// Test document structure used across all backend tests.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -760,19 +759,12 @@ pub async fn create_test_scheduler<B: StorageBackend>(
     // Create connector for workers
     let connector = WebSocketConnector::new(&ws_url);
 
-    // Create executor with event channel
+    // Create executor (event channel is managed internally)
     let registry = Arc::new(DagRegistry::new());
-    let (event_tx, _event_rx) = mpsc::channel(100);
 
-    let executor = LocalExecutor::new(
-        ExecutorConfig::default(),
-        transport,
-        connector,
-        registry,
-        event_tx,
-    )
-    .await
-    .expect("Failed to create executor");
+    let executor = LocalExecutor::new(ExecutorConfig::default(), transport, connector, registry)
+        .await
+        .expect("Failed to create executor");
 
     Scheduler::new(backend, executor, SchedulerConfig::default())
 }

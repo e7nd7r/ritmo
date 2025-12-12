@@ -42,11 +42,14 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{ExecutionContext, Executor, ExecutorConfig, ExecutorError, Worker};
+use super::{EventReceiver, ExecutionContext, Executor, ExecutorConfig, ExecutorError, Worker};
 use crate::dag::Task;
 use crate::events::Event;
 use crate::registry::DagRegistry;
 use crate::transport::{ClientConnector, ServerTransport, WorkerId};
+
+/// Default channel buffer size for event forwarding.
+const EVENT_CHANNEL_BUFFER: usize = 1000;
 
 /// A running task tracked by the LocalExecutor.
 struct RunningTask {
@@ -69,7 +72,8 @@ struct RunningTask {
 /// 2. LocalExecutor spawns a Worker in a tokio task
 /// 3. Worker connects via `connector.connect()` to get a ClientTransport
 /// 4. Worker executes task and sends events (TaskStarted, TaskCompleted, etc.)
-/// 5. LocalExecutor forwards events to Scheduler via `event_tx`
+/// 5. LocalExecutor forwards events to Scheduler via the internal event channel
+/// 6. Scheduler calls `executor.events()` to receive events
 pub struct LocalExecutor<S, C>
 where
     S: ServerTransport,
@@ -81,8 +85,12 @@ where
     transport: Arc<S>,
     connector: C,
     registry: Arc<DagRegistry>,
+    /// Internal sender for forwarding events from transport to event_rx.
     #[allow(dead_code)]
     event_tx: mpsc::Sender<Event>,
+    /// Receiver for task lifecycle events, exposed via `events()`.
+    /// Wrapped in Arc for Clone support.
+    event_rx: Arc<EventReceiver>,
 }
 
 impl<S, C> Clone for LocalExecutor<S, C>
@@ -98,6 +106,7 @@ where
             connector: self.connector.clone(),
             registry: self.registry.clone(),
             event_tx: self.event_tx.clone(),
+            event_rx: self.event_rx.clone(),
         }
     }
 }
@@ -109,17 +118,22 @@ where
 {
     /// Create a new LocalExecutor with the given transport and connector.
     ///
-    /// Starts a background task to forward events from transport to `event_tx`.
+    /// Creates an internal event channel and starts a background task to
+    /// forward events from the transport to the event receiver. The Scheduler
+    /// can access events via the `events()` method.
     pub async fn new(
         config: ExecutorConfig,
         transport: S,
         connector: C,
         registry: Arc<DagRegistry>,
-        event_tx: mpsc::Sender<Event>,
     ) -> Result<Self, ExecutorError> {
         let transport = Arc::new(transport);
 
-        // Background task: forward events from transport to Scheduler
+        // Create internal event channel
+        let (event_tx, event_rx) = mpsc::channel(EVENT_CHANNEL_BUFFER);
+        let event_rx = Arc::new(EventReceiver::new(event_rx));
+
+        // Background task: forward events from transport to event_rx
         let transport_clone = transport.clone();
         let event_tx_clone = event_tx.clone();
         tokio::spawn(async move {
@@ -139,6 +153,7 @@ where
             connector,
             registry,
             event_tx,
+            event_rx,
         })
     }
 
@@ -221,5 +236,9 @@ where
 
     fn running_count(&self) -> usize {
         self.running_tasks.read().len()
+    }
+
+    fn events(&self) -> &EventReceiver {
+        &self.event_rx
     }
 }
