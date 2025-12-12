@@ -52,12 +52,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use parking_lot::RwLock;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{ExecutionContext, ExecutorConfig, ExecutorError, TaskOutcome};
+use super::{ExecutionContext, Executor, ExecutorConfig, ExecutorError, TaskOutcome};
 use crate::dag::Task;
 use crate::events::Event;
 use crate::types::RetryConfig;
@@ -67,11 +68,9 @@ use crate::types::RetryConfig;
 /// Contains the tokio JoinHandle and cancellation token for lifecycle management.
 pub(crate) struct RunningTask {
     /// Handle to the spawned tokio task.
-    #[allow(dead_code)] // Will be used in E08 for cancel_task
     pub handle: JoinHandle<()>,
 
     /// Token for cooperative cancellation.
-    #[allow(dead_code)] // Will be used in E08 for cancel_task
     pub cancellation_token: CancellationToken,
 }
 
@@ -359,6 +358,59 @@ impl LocalExecutor {
 impl Default for LocalExecutor {
     fn default() -> Self {
         Self::new(ExecutorConfig::default())
+    }
+}
+
+#[async_trait]
+impl Executor for LocalExecutor {
+    /// Execute a single task with full retry handling.
+    ///
+    /// Note: Full implementation pending integration with TaskRegistry.
+    /// Currently returns an error as placeholder.
+    async fn execute(
+        &self,
+        _task: &Task,
+        _ctx: ExecutionContext,
+    ) -> Result<TaskOutcome, ExecutorError> {
+        // TODO: Integrate with TaskRegistry to execute the actual task
+        // This will use execute_with_retries and execute_with_timeout
+        Err(ExecutorError::Internal(
+            "execute() not yet implemented - pending TaskRegistry integration".to_string(),
+        ))
+    }
+
+    /// Forcefully cancel a running task.
+    ///
+    /// This method:
+    /// 1. Removes the task from running_tasks
+    /// 2. Signals cooperative cancellation via the token
+    /// 3. Aborts the JoinHandle for forceful termination
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(true)` - Task was found and cancellation initiated
+    /// * `Ok(false)` - Task not found (already completed or never started)
+    async fn cancel_task(&self, task_id: Uuid) -> Result<bool, ExecutorError> {
+        let task = self.running_tasks.write().remove(&task_id);
+
+        match task {
+            Some(running) => {
+                // 1. Signal cooperative cancellation
+                running.cancellation_token.cancel();
+                // 2. Abort the task handle (forceful)
+                running.handle.abort();
+                Ok(true)
+            }
+            None => Ok(false), // Task not found
+        }
+    }
+
+    fn max_concurrency(&self) -> usize {
+        self.config.max_concurrency
+    }
+
+    fn running_count(&self) -> usize {
+        self.running_tasks.read().len()
     }
 }
 
@@ -991,5 +1043,136 @@ mod tests {
         assert!(elapsed < Duration::from_secs(1));
         assert!(result.is_ok());
         assert_eq!(result.unwrap().unwrap(), json!({"fast": true}));
+    }
+
+    // ==========================================================================
+    // Cancel Task Tests (E08)
+    // ==========================================================================
+
+    #[tokio::test]
+    async fn test_cancel_task_returns_true_and_removes_task() {
+        let executor = LocalExecutor::default();
+        let task_id = Uuid::now_v7();
+        let token = CancellationToken::new();
+
+        // Register a long-running task
+        executor.register_task(
+            task_id,
+            RunningTask {
+                handle: tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }),
+                cancellation_token: token.clone(),
+            },
+        );
+
+        assert_eq!(executor.running_count(), 1);
+
+        // Cancel the task
+        let result = executor.cancel_task(task_id).await;
+        assert!(result.is_ok());
+        assert!(result.unwrap()); // Should return true
+
+        // Task should be removed from running_tasks
+        assert_eq!(executor.running_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_cancel_task_signals_cooperative_cancellation() {
+        let executor = LocalExecutor::default();
+        let task_id = Uuid::now_v7();
+        let token = CancellationToken::new();
+
+        // Token should not be cancelled initially
+        assert!(!token.is_cancelled());
+
+        // Register a task
+        executor.register_task(
+            task_id,
+            RunningTask {
+                handle: tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }),
+                cancellation_token: token.clone(),
+            },
+        );
+
+        // Cancel the task
+        let _ = executor.cancel_task(task_id).await;
+
+        // Token should now be cancelled
+        assert!(token.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn test_cancel_task_aborts_join_handle() {
+        let executor = LocalExecutor::default();
+        let task_id = Uuid::now_v7();
+        let token = CancellationToken::new();
+
+        // Spawn a task that we can check was aborted
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            // Long-running task that will never complete normally
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            // This would send if the task completed normally
+            let _ = tx.send(());
+        });
+
+        executor.register_task(
+            task_id,
+            RunningTask {
+                handle,
+                cancellation_token: token.clone(),
+            },
+        );
+
+        // Cancel the task
+        let _ = executor.cancel_task(task_id).await;
+
+        // Give the abort a moment to process
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        // The oneshot should NOT have received a value (task was aborted)
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn test_cancel_task_returns_false_if_not_found() {
+        let executor = LocalExecutor::default();
+        let task_id = Uuid::now_v7();
+
+        // Try to cancel a task that doesn't exist
+        let result = executor.cancel_task(task_id).await;
+        assert!(result.is_ok());
+        assert!(!result.unwrap()); // Should return false
+    }
+
+    #[tokio::test]
+    async fn test_cancel_task_idempotent() {
+        let executor = LocalExecutor::default();
+        let task_id = Uuid::now_v7();
+        let token = CancellationToken::new();
+
+        // Register a task
+        executor.register_task(
+            task_id,
+            RunningTask {
+                handle: tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }),
+                cancellation_token: token.clone(),
+            },
+        );
+
+        // First cancel should succeed
+        let result1 = executor.cancel_task(task_id).await;
+        assert!(result1.is_ok());
+        assert!(result1.unwrap()); // true - task was found and cancelled
+
+        // Second cancel should return false (already removed)
+        let result2 = executor.cancel_task(task_id).await;
+        assert!(result2.is_ok());
+        assert!(!result2.unwrap()); // false - task not found
     }
 }
