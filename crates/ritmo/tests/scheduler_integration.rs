@@ -79,11 +79,15 @@ fn mock_dag_with_deps(name: &str, version: &str, tasks_with_deps: &[(&str, &[&st
 }
 
 /// Create a mock execution with task states.
-async fn create_execution_with_states<B: StorageBackend>(
-    scheduler: &Scheduler<B>,
+async fn create_execution_with_states<B, E>(
+    scheduler: &Scheduler<B, E>,
     dag: &Dag,
     task_states: Vec<(&str, TaskStatus, Option<serde_json::Value>)>,
-) -> uuid::Uuid {
+) -> uuid::Uuid
+where
+    B: StorageBackend,
+    E: pergamini_orchestrator::executor::Executor,
+{
     // Schedule to create initial execution
     let execution_id = scheduler.schedule(dag).await.unwrap();
 
@@ -109,11 +113,14 @@ async fn create_execution_with_states<B: StorageBackend>(
 }
 
 /// Set execution status directly.
-async fn set_execution_status<B: StorageBackend>(
-    scheduler: &Scheduler<B>,
+async fn set_execution_status<B, E>(
+    scheduler: &Scheduler<B, E>,
     execution_id: &uuid::Uuid,
     status: DagStatus,
-) {
+) where
+    B: StorageBackend,
+    E: pergamini_orchestrator::executor::Executor,
+{
     let mut execution = scheduler
         .get_execution(execution_id)
         .await
@@ -137,6 +144,7 @@ async fn set_execution_status<B: StorageBackend>(
 
 mod version_resolution {
     use super::*;
+    use crate::common::create_test_scheduler;
 
     /// Test 1.1: New Run - Latest Major Selected
     ///
@@ -155,7 +163,7 @@ mod version_resolution {
 
         // When scheduling with v2.3, execution should reflect that version
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let execution_id = scheduler.schedule(&dag_v23).await.unwrap();
         let execution = scheduler
@@ -175,7 +183,7 @@ mod version_resolution {
         let dag = mock_dag_with_tasks("provision", "1.0", &["task_a"]);
 
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
         let execution = scheduler
@@ -215,7 +223,7 @@ mod version_resolution {
         let dag = mock_dag_with_tasks("deprovision", "1.0", &["cleanup"]);
 
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
         let execution = scheduler
@@ -234,6 +242,7 @@ mod version_resolution {
 
 mod compatibility_validation {
     use super::*;
+    use crate::common::create_test_scheduler;
 
     /// Test 2.1: All Completed Tasks Exist - Valid
     ///
@@ -241,7 +250,7 @@ mod compatibility_validation {
     #[tokio::test]
     async fn test_validation_passes_when_completed_tasks_exist() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // Create execution with v1.3 - some tasks completed
         let dag_v13 = mock_dag_with_tasks(
@@ -289,7 +298,7 @@ mod compatibility_validation {
     #[tokio::test]
     async fn test_validation_fails_on_removed_completed_task() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // Create execution with v1.3 - includes legacy_auth which completed
         let dag_v13 = mock_dag_with_tasks(
@@ -336,7 +345,7 @@ mod compatibility_validation {
     #[tokio::test]
     async fn test_validation_allows_new_tasks() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // Create execution with v1.3 - create_db completed
         let dag_v13 = mock_dag_with_tasks("provision", "1.3", &["create_db", "finalize"]);
@@ -370,7 +379,7 @@ mod compatibility_validation {
     #[tokio::test]
     async fn test_validation_fails_with_multiple_missing_tasks() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // Create execution with v1.3 - task_a, task_b, task_c completed
         let dag_v13 = mock_dag_with_tasks("provision", "1.3", &["task_a", "task_b", "task_c"]);
@@ -401,7 +410,7 @@ mod compatibility_validation {
     #[tokio::test]
     async fn test_validation_passes_when_only_pending_tasks_changed() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // Create execution with v1.3 - create_db completed, old_migration pending
         let dag_v13 = mock_dag_with_tasks("provision", "1.3", &["create_db", "old_migration_task"]);
@@ -431,7 +440,7 @@ mod compatibility_validation {
     #[tokio::test]
     async fn test_validation_passes_when_dependencies_changed() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // Create execution with v1.3 - create_db completed
         let dag_v13 = mock_dag_with_deps(
@@ -478,6 +487,7 @@ mod compatibility_validation {
 
 mod resume_recovery {
     use super::*;
+    use crate::common::create_test_scheduler;
 
     /// Test 3.2: Resume With No Incomplete Executions
     ///
@@ -485,7 +495,7 @@ mod resume_recovery {
     #[tokio::test]
     async fn test_find_incomplete_returns_empty_when_all_complete() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let dag = mock_dag_with_tasks("provision", "1.0", &["task_a"]);
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -504,7 +514,7 @@ mod resume_recovery {
     #[tokio::test]
     async fn test_find_incomplete_returns_multiple_running() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let dag = mock_dag_with_tasks("provision", "1.0", &["task_a"]);
 
@@ -535,7 +545,7 @@ mod resume_recovery {
     #[tokio::test]
     async fn test_find_incomplete_finds_dag_with_completed_tasks_but_running_status() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let dag = mock_dag_with_tasks("provision", "1.0", &["task_a", "task_b"]);
         let execution_id = create_execution_with_states(
@@ -565,7 +575,7 @@ mod resume_recovery {
     #[tokio::test]
     async fn test_find_incomplete_ignores_failed_executions() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let dag = mock_dag_with_tasks("provision", "1.0", &["task_a"]);
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -582,7 +592,7 @@ mod resume_recovery {
     #[tokio::test]
     async fn test_resume_returns_error_for_nonexistent_execution() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let fake_id = uuid::Uuid::now_v7();
         let result = scheduler.resume(&fake_id).await;
@@ -603,6 +613,7 @@ mod resume_recovery {
 
 mod schema_validation {
     use super::*;
+    use crate::common::create_test_scheduler;
 
     /// Helper to create an OutputSchema with required string fields.
     fn schema_with_required_fields(fields: &[&str]) -> OutputSchema {
@@ -631,7 +642,7 @@ mod schema_validation {
     #[tokio::test]
     async fn test_get_schema_mismatch_tasks_identifies_mismatches() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // Create a DAG with output schema requiring db_url and db_name
         let mut dag = Dag::new("provision").with_version("1.5");
@@ -670,7 +681,7 @@ mod schema_validation {
     #[tokio::test]
     async fn test_no_schema_defined_passes_validation() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // DAG with task that has no output schema
         let dag = mock_dag_with_tasks("provision", "1.0", &["task_a"]);
@@ -697,7 +708,7 @@ mod schema_validation {
     #[tokio::test]
     async fn test_schema_compatible_all_fields_present() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.0");
 
@@ -730,7 +741,7 @@ mod schema_validation {
     #[tokio::test]
     async fn test_schema_incompatible_missing_field() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.5");
 
@@ -765,7 +776,7 @@ mod schema_validation {
     #[tokio::test]
     async fn test_schema_validation_empty_object_missing_fields() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.0");
 
@@ -796,7 +807,7 @@ mod schema_validation {
     #[tokio::test]
     async fn test_schema_incompatible_wrong_type() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.5");
 
@@ -833,7 +844,7 @@ mod schema_validation {
     #[tokio::test]
     async fn test_schema_incompatible_nested_wrong_type() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.5");
 
@@ -873,12 +884,13 @@ mod schema_validation {
 
 mod active_execution_protection {
     use super::*;
+    use crate::common::create_test_scheduler;
 
     /// Test 7.1: Can Remove - No Active Executions
     #[tokio::test]
     async fn test_can_remove_version_no_active_executions() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let dag = mock_dag_with_tasks("provision", "1.0", &["task_a"]);
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -895,7 +907,7 @@ mod active_execution_protection {
     #[tokio::test]
     async fn test_cannot_remove_version_with_active_execution() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let dag = mock_dag_with_tasks("provision", "1.3", &["task_a"]);
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -912,7 +924,7 @@ mod active_execution_protection {
     #[tokio::test]
     async fn test_can_remove_version_different_major_active() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // Create v1.3 execution (completed)
         let dag_v13 = mock_dag_with_tasks("provision", "1.3", &["task_a"]);
@@ -937,7 +949,7 @@ mod active_execution_protection {
     #[tokio::test]
     async fn test_list_active_multiple_dags() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         // Create executions for different DAGs
         let dag1 = mock_dag_with_tasks("provision", "1.3", &["task_a"]);
@@ -967,7 +979,7 @@ mod active_execution_protection {
     #[tokio::test]
     async fn test_force_fail_stuck_execution() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let scheduler = create_test_scheduler(backend).await;
 
         let dag = mock_dag_with_tasks("provision", "1.0", &["task_a"]);
         let execution_id = scheduler.schedule(&dag).await.unwrap();

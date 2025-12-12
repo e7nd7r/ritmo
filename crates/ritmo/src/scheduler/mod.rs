@@ -89,10 +89,11 @@ use uuid::Uuid;
 
 use crate::dispatcher::{NoTriggerReceiver, TriggerEvent, TriggerReceiver};
 use crate::events::Event;
-use crate::executor::{Executor, LocalExecutor};
+use crate::executor::{ExecutionContext, Executor};
 use crate::registry::{find_trigger_registration_for_dag, get_global_registry};
 use crate::storage::StorageBackend;
 use crate::TriggerContext;
+use tokio_util::sync::CancellationToken;
 
 /// Unique identifier for a DAG execution.
 ///
@@ -174,11 +175,7 @@ pub type ExecutionId = Uuid;
 ///         .with_trigger_receiver(trigger_rx);
 /// ```
 #[derive(Debug)]
-pub struct Scheduler<
-    B: StorageBackend,
-    E: Executor = LocalExecutor,
-    R: TriggerReceiver = NoTriggerReceiver,
-> {
+pub struct Scheduler<B: StorageBackend, E: Executor, R: TriggerReceiver = NoTriggerReceiver> {
     /// Storage backend for persistence.
     backend: B,
 
@@ -202,30 +199,6 @@ pub struct Scheduler<
     ///
     /// Defaults to [`NoTriggerReceiver`] which never receives any events.
     trigger_rx: R,
-}
-
-impl<B: StorageBackend> Scheduler<B, LocalExecutor, NoTriggerReceiver> {
-    /// Create a new Scheduler with the given backend and default LocalExecutor.
-    ///
-    /// This is the recommended starting point for the builder pattern.
-    /// Uses `LocalExecutor::default()` for task execution.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let scheduler = Scheduler::with_backend(InMemoryBackend::new())
-    ///     .with_config(SchedulerConfig::default().with_max_parallelism(8))
-    ///     .with_message_sender(message_tx);
-    /// ```
-    pub fn with_backend(backend: B) -> Self {
-        Self {
-            backend,
-            executor: LocalExecutor::default(),
-            config: SchedulerConfig::default(),
-            message_tx: None,
-            trigger_rx: NoTriggerReceiver,
-        }
-    }
 }
 
 impl<B: StorageBackend, E: Executor> Scheduler<B, E, NoTriggerReceiver> {
@@ -718,92 +691,155 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
     ///     // Update progress UI here
     /// }
     /// ```
-    pub async fn tick(&self, _execution_id: &ExecutionId) -> DagResult<bool> {
-        // TODO: Full implementation requires Executor integration (DES-005)
-        //
-        // Implementation outline:
-        //
-        // 1. Load execution and DAG from storage/registry
-        //    let execution = self.get_execution(execution_id).await?
-        //        .ok_or(SchedulerError::ExecutionNotFound(*execution_id))?;
-        //    let dag = get_global_registry()
-        //        .get(&execution.dag_name, &execution.dag_version.parse()?)
-        //        .ok_or(SchedulerError::DagNotFound(...))?;
-        //
-        // 2. Check if execution is in a terminal state
-        //    if execution.status.is_terminal() {
-        //        return Ok(false); // No work to do
-        //    }
-        //
-        // 3. Transition from Pending to Running on first tick
-        //    if execution.status == DagStatus::Pending {
-        //        update_execution_status(&self.backend, &execution, DagStatus::Running).await?;
-        //    }
-        //
-        // 4. Load task states and find ready tasks
-        //    let task_states = load_task_states(&self.backend, execution_id).await?;
-        //    let ready_task_ids = find_ready_tasks(&dag, &task_states);
-        //
-        // 5. If no ready tasks and not all complete, check for failure/stuck state
-        //    if ready_task_ids.is_empty() {
-        //        let status = check_execution_status(&dag, &task_states);
-        //        // Handle Completed, Failed, or stuck scenarios
-        //        return Ok(false);
-        //    }
-        //
-        // 6. Limit to max_parallelism tasks
-        //    let tasks_to_run: Vec<_> = ready_task_ids
-        //        .into_iter()
-        //        .take(self.config.max_parallelism)
-        //        .collect();
-        //
-        // 7. For each ready task:
-        //    for task_id in tasks_to_run {
-        //        // a. Mark task as Running
-        //        mark_task_running(&self.backend, execution_id, task_id).await?;
-        //
-        //        // b. Assemble task input from trigger output + dependencies (DES007-17)
-        //        let input = orchestration::assemble_task_input(
-        //            &dag,
-        //            task_id,
-        //            &task_states,
-        //            &execution,
-        //        )?;
-        //
-        //        // c. Validate input against task's input schema (DES007-18)
-        //        if let Some(ref schema) = dag.tasks.get(&task_id).and_then(|t| t.input_schema.as_ref()) {
-        //            schema.validate(&input).map_err(|e| {
-        //                SchedulerError::incompatible_input_schema(&task.name, e.to_string())
-        //            })?;
-        //        }
-        //
-        //        // d. Execute task via Executor trait (DES-005)
-        //        //    The executor returns TaskResult which contains:
-        //        //    - Success with output JSON (to store in task_state.result)
-        //        //    - Failure with error message
-        //        let result = executor.execute(&dag, task_id, input).await;
-        //
-        //        // d. Update task state based on result
-        //        match result {
-        //            Ok(output) => {
-        //                mark_task_completed(&self.backend, execution_id, task_id, output).await?;
-        //            }
-        //            Err(error) => {
-        //                mark_task_failed(&self.backend, execution_id, task_id, &error).await?;
-        //                // Check if DAG should retry or rollback
-        //                let action = handle_dag_failure(&dag, &task_states, &self.config);
-        //                // ... handle retry/rollback
-        //            }
-        //        }
-        //    }
-        //
-        // 8. Update execution progress
-        //    update_execution_progress(&self.backend, execution_id, &dag).await?;
-        //
-        // 9. Return true if we did any work
-        //    Ok(!tasks_to_run.is_empty())
+    pub async fn tick(&self, execution_id: &ExecutionId) -> DagResult<bool> {
+        // 1. Load execution from storage
+        let mut execution = self
+            .get_execution(execution_id)
+            .await?
+            .ok_or(SchedulerError::ExecutionNotFound(*execution_id))?;
 
-        Ok(false)
+        // 2. Check if execution is in a terminal state
+        if execution.status.is_terminal() {
+            return Ok(false);
+        }
+
+        // 3. Transition from Pending to Running on first tick
+        if execution.status == DagStatus::Pending {
+            update_execution_status(&self.backend, &mut execution, DagStatus::Running).await?;
+        }
+
+        // 4. Load DAG from registry and build it
+        let version = execution
+            .dag_version
+            .parse()
+            .map_err(|_| SchedulerError::invalid_version(&execution.dag_version))?;
+        let dag_def = get_global_registry()
+            .get_version(&execution.dag_name, version)
+            .ok_or_else(|| SchedulerError::dag_not_found(&execution.dag_name))?;
+        let dag = dag_def
+            .builder
+            .build(&execution.payload)
+            .map_err(|e| SchedulerError::dag_not_found(format!("{}: {}", execution.dag_name, e)))?;
+
+        // 5. Load task states
+        let mut task_states = load_task_states(&self.backend, *execution_id, &dag).await?;
+
+        // 6. Find ready tasks
+        let ready_task_ids = find_ready_tasks(&dag, &task_states);
+
+        // 7. If no ready tasks, check and update execution status
+        if ready_task_ids.is_empty() {
+            if let Some(new_status) = check_execution_status(&dag, &task_states) {
+                update_execution_progress(&mut execution, &task_states);
+                update_execution_status(&self.backend, &mut execution, new_status).await?;
+            }
+            return Ok(false);
+        }
+
+        // 8. Limit to executor capacity
+        let available_capacity = self
+            .executor
+            .max_concurrency()
+            .saturating_sub(self.executor.running_count());
+        let tasks_to_run: Vec<_> = ready_task_ids
+            .into_iter()
+            .take(available_capacity)
+            .collect();
+
+        if tasks_to_run.is_empty() {
+            return Ok(false); // Executor at capacity
+        }
+
+        // 9. Create event channel for lifecycle events
+        let (event_tx, mut event_rx) = mpsc::channel::<Event>(100);
+
+        // Forward events to message sender if configured
+        let event_forwarder = if let Some(ref msg_tx) = self.message_tx {
+            let msg_tx = msg_tx.clone();
+            Some(tokio::spawn(async move {
+                while let Some(event) = event_rx.recv().await {
+                    let _ = msg_tx.try_send(event);
+                }
+            }))
+        } else {
+            // Drain events if no message sender
+            Some(tokio::spawn(async move {
+                while event_rx.recv().await.is_some() {}
+            }))
+        };
+
+        // 10. Execute each task
+        let mut work_done = false;
+
+        for task_id in tasks_to_run {
+            // Find task state
+            let task_state = task_states
+                .iter_mut()
+                .find(|t| t.task_id == task_id)
+                .expect("task state should exist");
+
+            // Find task definition
+            let task = dag.tasks.get(&task_id).expect("task should exist in DAG");
+
+            // Mark as running and persist
+            mark_task_running(task_state);
+            update_task_state(&self.backend, task_state).await?;
+
+            // Create execution context
+            let ctx = ExecutionContext::new(
+                *execution_id,
+                &execution.dag_name,
+                task_state.id, // Use TaskState's UUID
+                &task_state.task_name,
+                task_state.attempt,
+                task.retry_config.max_attempts,
+                None, // Use executor default timeout
+                event_tx.clone(),
+                CancellationToken::new(),
+                execution.payload.clone(), // Payload for Worker to build DAG
+            );
+
+            // Execute task via executor (non-blocking - just starts the task)
+            // Task completion will be reported via events
+            match self.executor.execute(task, ctx).await {
+                Ok(()) => {
+                    // Task started successfully, state already marked as Running
+                }
+                Err(executor_err) => {
+                    // Failed to start task
+                    mark_task_failed(task_state, format!("executor error: {}", executor_err));
+                    update_task_state(&self.backend, task_state).await?;
+                }
+            }
+            work_done = true;
+        }
+
+        // Close event channel
+        drop(event_tx);
+
+        // Wait for event forwarder to finish
+        if let Some(handle) = event_forwarder {
+            let _ = handle.await;
+        }
+
+        // 11. Update execution progress
+        update_execution_progress(&mut execution, &task_states);
+
+        // Check if execution is complete
+        if let Some(new_status) = check_execution_status(&dag, &task_states) {
+            update_execution_status(&self.backend, &mut execution, new_status).await?;
+        } else {
+            // Just save progress update
+            self.backend
+                .set(
+                    DAG_EXECUTIONS_COLLECTION,
+                    &execution.id.to_string(),
+                    &execution,
+                )
+                .await?;
+        }
+
+        Ok(work_done)
     }
 
     /// Run execution to completion.
@@ -1271,33 +1307,23 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::executor::LocalExecutor;
     use crate::storage::InMemoryBackend;
-    use crate::test_utils::create_simple_dag;
+    use crate::test_utils::{create_simple_dag, create_test_executor};
 
-    #[test]
-    fn test_scheduler_creation() {
+    #[tokio::test]
+    async fn test_scheduler_creation() {
         let backend = InMemoryBackend::new();
-        let executor = LocalExecutor::default();
+        let (executor, _event_rx) = create_test_executor().await;
         let config = SchedulerConfig::default();
         let scheduler = Scheduler::new(backend, executor, config);
 
         assert_eq!(scheduler.max_parallelism(), 4);
     }
 
-    #[test]
-    fn test_scheduler_with_backend() {
+    #[tokio::test]
+    async fn test_scheduler_custom_config() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
-
-        assert_eq!(scheduler.max_parallelism(), 4);
-        assert_eq!(scheduler.config().dag_retry.max_attempts, 1);
-    }
-
-    #[test]
-    fn test_scheduler_custom_config() {
-        let backend = InMemoryBackend::new();
-        let executor = LocalExecutor::default();
+        let (executor, _event_rx) = create_test_executor().await;
         let config = SchedulerConfig::default()
             .with_max_parallelism(16)
             .with_dag_retry(DagRetryConfig::default().with_max_attempts(3));
@@ -1308,48 +1334,36 @@ mod tests {
         assert_eq!(scheduler.config().dag_retry.max_attempts, 3);
     }
 
-    #[test]
-    fn test_scheduler_with_config_builder() {
+    #[tokio::test]
+    async fn test_scheduler_with_message_sender() {
         let backend = InMemoryBackend::new();
-        let config = SchedulerConfig::default().with_max_parallelism(8);
-
-        let scheduler = Scheduler::with_backend(backend).with_config(config);
-
-        assert_eq!(scheduler.max_parallelism(), 8);
-    }
-
-    #[test]
-    fn test_scheduler_with_message_sender() {
-        let backend = InMemoryBackend::new();
+        let (executor, _event_rx) = create_test_executor().await;
         let (tx, _rx) = mpsc::channel(10);
 
-        let scheduler = Scheduler::with_backend(backend).with_message_sender(tx);
+        let scheduler =
+            Scheduler::new(backend, executor, SchedulerConfig::default()).with_message_sender(tx);
 
         assert!(scheduler.has_message_sender());
     }
 
-    #[test]
-    fn test_scheduler_without_message_sender() {
+    #[tokio::test]
+    async fn test_scheduler_without_message_sender() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         assert!(!scheduler.has_message_sender());
-    }
-
-    #[test]
-    fn test_scheduler_is_send_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<Scheduler<InMemoryBackend>>();
     }
 
     // ========================================================================
     // Message Emission Tests
     // ========================================================================
 
-    #[test]
-    fn test_send_task_message_no_sender() {
+    #[tokio::test]
+    async fn test_send_task_message_no_sender() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         let event = Event::TaskMessage {
             execution_id: Uuid::now_v7(),
@@ -1365,11 +1379,13 @@ mod tests {
         assert!(!scheduler.send_task_message(event));
     }
 
-    #[test]
-    fn test_send_task_message_success() {
+    #[tokio::test]
+    async fn test_send_task_message_success() {
         let backend = InMemoryBackend::new();
+        let (executor, _event_rx) = create_test_executor().await;
         let (tx, mut rx) = mpsc::channel(10);
-        let scheduler = Scheduler::with_backend(backend).with_message_sender(tx);
+        let scheduler =
+            Scheduler::new(backend, executor, SchedulerConfig::default()).with_message_sender(tx);
 
         let event = Event::TaskMessage {
             execution_id: Uuid::now_v7(),
@@ -1393,11 +1409,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_send_task_message_channel_closed() {
+    #[tokio::test]
+    async fn test_send_task_message_channel_closed() {
         let backend = InMemoryBackend::new();
+        let (executor, _event_rx) = create_test_executor().await;
         let (tx, rx) = mpsc::channel(10);
-        let scheduler = Scheduler::with_backend(backend).with_message_sender(tx);
+        let scheduler =
+            Scheduler::new(backend, executor, SchedulerConfig::default()).with_message_sender(tx);
 
         // Drop the receiver to close the channel
         drop(rx);
@@ -1416,12 +1434,14 @@ mod tests {
         assert!(!scheduler.send_task_message(event));
     }
 
-    #[test]
-    fn test_send_task_message_channel_full() {
+    #[tokio::test]
+    async fn test_send_task_message_channel_full() {
         let backend = InMemoryBackend::new();
+        let (executor, _event_rx) = create_test_executor().await;
         // Create a channel with capacity 1
         let (tx, _rx) = mpsc::channel(1);
-        let scheduler = Scheduler::with_backend(backend).with_message_sender(tx);
+        let scheduler =
+            Scheduler::new(backend, executor, SchedulerConfig::default()).with_message_sender(tx);
 
         let create_event = || Event::TaskMessage {
             execution_id: Uuid::now_v7(),
@@ -1440,10 +1460,11 @@ mod tests {
         assert!(!scheduler.send_task_message(create_event()));
     }
 
-    #[test]
-    fn test_create_task_message() {
+    #[tokio::test]
+    async fn test_create_task_message() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         let execution_id = Uuid::now_v7();
         let task_id = Uuid::now_v7();
@@ -1478,11 +1499,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_emit_task_message() {
+    #[tokio::test]
+    async fn test_emit_task_message() {
         let backend = InMemoryBackend::new();
+        let (executor, _event_rx) = create_test_executor().await;
         let (tx, mut rx) = mpsc::channel(10);
-        let scheduler = Scheduler::with_backend(backend).with_message_sender(tx);
+        let scheduler =
+            Scheduler::new(backend, executor, SchedulerConfig::default()).with_message_sender(tx);
 
         let execution_id = Uuid::now_v7();
         let task_id = Uuid::now_v7();
@@ -1517,10 +1540,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_emit_task_message_no_sender() {
+    #[tokio::test]
+    async fn test_emit_task_message_no_sender() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         let sent = scheduler.emit_task_message(
             Uuid::now_v7(),
@@ -1541,7 +1565,8 @@ mod tests {
     #[tokio::test]
     async fn test_schedule_creates_execution() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -1559,7 +1584,8 @@ mod tests {
     #[tokio::test]
     async fn test_schedule_creates_task_states() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -1582,7 +1608,8 @@ mod tests {
     #[tokio::test]
     async fn test_get_execution_not_found() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         let fake_id = Uuid::now_v7();
         let result = scheduler.get_execution(&fake_id).await.unwrap();
@@ -1593,7 +1620,8 @@ mod tests {
     #[tokio::test]
     async fn test_get_task_states_empty_for_unknown_execution() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         let fake_id = Uuid::now_v7();
         let tasks = scheduler.get_task_states(&fake_id).await.unwrap();
@@ -1608,7 +1636,8 @@ mod tests {
     #[tokio::test]
     async fn test_find_incomplete_empty() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         let incomplete = scheduler.find_incomplete().await.unwrap();
         assert!(incomplete.is_empty());
@@ -1617,7 +1646,8 @@ mod tests {
     #[tokio::test]
     async fn test_find_incomplete_finds_running() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         // Schedule and manually set status to Running
@@ -1648,7 +1678,8 @@ mod tests {
     #[tokio::test]
     async fn test_find_incomplete_ignores_pending() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         // Schedule creates with Pending status
@@ -1662,7 +1693,8 @@ mod tests {
     #[tokio::test]
     async fn test_find_incomplete_ignores_completed() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         // Schedule and manually set status to Completed
@@ -1691,7 +1723,8 @@ mod tests {
     #[tokio::test]
     async fn test_find_incomplete_ignores_failed() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         // Schedule and manually set status to Failed
@@ -1720,7 +1753,8 @@ mod tests {
     #[tokio::test]
     async fn test_find_incomplete_multiple() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         // Create multiple executions with different states
@@ -1759,7 +1793,8 @@ mod tests {
     #[tokio::test]
     async fn test_resume_not_found() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         let fake_id = Uuid::now_v7();
         let result = scheduler.resume(&fake_id).await;
@@ -1774,7 +1809,8 @@ mod tests {
     #[tokio::test]
     async fn test_reset_interrupted_tasks() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -1808,7 +1844,8 @@ mod tests {
     #[tokio::test]
     async fn test_reset_interrupted_tasks_preserves_completed() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -1861,7 +1898,8 @@ mod tests {
     #[tokio::test]
     async fn test_reset_interrupted_tasks_preserves_failed() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -1899,7 +1937,8 @@ mod tests {
     #[tokio::test]
     async fn test_list_active_empty() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         let active = scheduler.list_active().await.unwrap();
         assert!(active.is_empty());
@@ -1908,7 +1947,8 @@ mod tests {
     #[tokio::test]
     async fn test_list_active_finds_running() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -1939,7 +1979,8 @@ mod tests {
     #[tokio::test]
     async fn test_list_active_finds_rolling_back() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -1969,7 +2010,8 @@ mod tests {
     #[tokio::test]
     async fn test_list_active_ignores_terminal_states() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         // Create executions with various statuses
@@ -2003,7 +2045,8 @@ mod tests {
     #[tokio::test]
     async fn test_list_active_ignores_pending() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         // Pending executions should not be listed as active
@@ -2016,7 +2059,8 @@ mod tests {
     #[tokio::test]
     async fn test_can_remove_version_no_active_executions() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         // No active executions, should be safe to remove
         let can_remove = scheduler.can_remove_version("provision", 1).await.unwrap();
@@ -2026,7 +2070,8 @@ mod tests {
     #[tokio::test]
     async fn test_can_remove_version_with_active_execution() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag(); // version is "1.0"
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -2056,7 +2101,8 @@ mod tests {
     #[tokio::test]
     async fn test_can_remove_version_different_dag() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag(); // dag_name is "simple"
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -2086,7 +2132,8 @@ mod tests {
     #[tokio::test]
     async fn test_can_remove_version_different_major_version() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag(); // version is "1.0"
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -2116,7 +2163,8 @@ mod tests {
     #[tokio::test]
     async fn test_force_fail_success() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();
@@ -2155,7 +2203,8 @@ mod tests {
     #[tokio::test]
     async fn test_force_fail_not_found() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         let fake_id = Uuid::now_v7();
         let result = scheduler.force_fail(&fake_id).await;
@@ -2170,7 +2219,8 @@ mod tests {
     #[tokio::test]
     async fn test_force_fail_removes_from_active() {
         let backend = InMemoryBackend::new();
-        let scheduler = Scheduler::with_backend(backend);
+        let (executor, _event_rx) = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
         let execution_id = scheduler.schedule(&dag).await.unwrap();

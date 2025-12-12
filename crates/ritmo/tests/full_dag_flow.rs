@@ -3,12 +3,15 @@
 //! Tests the complete flow: trigger dispatch → scheduling → task states → dependency resolution.
 //! Uses real macros (#[dag], #[task]) for triggered DAGs, and test_utils for dependency tests.
 
+mod common;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use common::create_test_scheduler;
 use pergamini_orchestrator::dag::{Dag, Task};
 use pergamini_orchestrator::scheduler::{
-    get_schema_mismatch_tasks, DagStatus, Scheduler, TaskStatus, DAG_EXECUTIONS_COLLECTION,
+    get_schema_mismatch_tasks, DagStatus, TaskStatus, DAG_EXECUTIONS_COLLECTION,
     TASK_STATES_COLLECTION,
 };
 use pergamini_orchestrator::schema::{OutputSchema, SchemaField, SchemaType};
@@ -176,7 +179,7 @@ async fn multi_trigger_task(
 #[tokio::test]
 async fn test_simple_dag_trigger_to_scheduling() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let execution_id = ExecutionId::new();
     let (response_tx, response_rx) = oneshot::channel();
@@ -208,7 +211,7 @@ async fn test_simple_dag_trigger_to_scheduling() {
 #[tokio::test]
 async fn test_simple_dag_task_states_initialized() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let execution_id = ExecutionId::new();
     let (response_tx, response_rx) = oneshot::channel();
@@ -273,7 +276,7 @@ async fn test_simple_dag_dependency_resolution() {
 #[tokio::test]
 async fn test_multi_dep_dag_scheduling() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let execution_id = ExecutionId::new();
     let (response_tx, response_rx) = oneshot::channel();
@@ -350,7 +353,7 @@ async fn test_multi_dep_resolution() {
 #[tokio::test]
 async fn test_multiple_triggers_provision() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let execution_id = ExecutionId::new();
     let (response_tx, response_rx) = oneshot::channel();
@@ -377,7 +380,7 @@ async fn test_multiple_triggers_provision() {
 #[tokio::test]
 async fn test_multiple_triggers_upgrade() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let execution_id = ExecutionId::new();
     let (response_tx, response_rx) = oneshot::channel();
@@ -404,7 +407,7 @@ async fn test_multiple_triggers_upgrade() {
 #[tokio::test]
 async fn test_wrong_trigger_for_dag() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let (response_tx, response_rx) = oneshot::channel();
 
@@ -429,7 +432,7 @@ async fn test_concurrent_different_triggers() {
     let (transport, mut rx) = ChannelDispatch::channel(100);
     let dispatcher = Dispatcher::new(transport);
     let backend = InMemoryBackend::new();
-    let scheduler = Arc::new(Scheduler::with_backend(backend));
+    let scheduler = Arc::new(create_test_scheduler(backend).await);
 
     let (id1, rx1) = dispatcher
         .dispatch_async::<ProvisionTrigger>(
@@ -482,7 +485,7 @@ async fn test_concurrent_different_triggers() {
 #[tokio::test]
 async fn test_trigger_input_missing_field() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let (response_tx, response_rx) = oneshot::channel();
 
@@ -505,7 +508,7 @@ async fn test_trigger_input_missing_field() {
 #[tokio::test]
 async fn test_trigger_input_wrong_type() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let (response_tx, response_rx) = oneshot::channel();
 
@@ -531,7 +534,7 @@ async fn test_trigger_input_wrong_type() {
 #[tokio::test]
 async fn test_find_incomplete_after_trigger() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let execution_id = ExecutionId::new();
     let (response_tx, response_rx) = oneshot::channel();
@@ -572,7 +575,7 @@ async fn test_find_incomplete_after_trigger() {
 #[tokio::test]
 async fn test_schema_mismatch_detection() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     // Create DAG with output schema
     let mut dag = pergamini_orchestrator::dag::Dag::new("schema_test").with_version("1.0");
@@ -620,7 +623,7 @@ async fn test_schema_mismatch_detection() {
 #[tokio::test]
 async fn test_resume_resets_schema_mismatches() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let mut dag = pergamini_orchestrator::dag::Dag::new("rerun_test")
         .with_version("1.0")
@@ -785,7 +788,7 @@ async fn test_diamond_dag_resolution() {
 #[tokio::test]
 async fn test_simple_dag_scheduling() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let dag = create_simple_dag();
     let execution_id = scheduler.schedule(&dag).await.unwrap();

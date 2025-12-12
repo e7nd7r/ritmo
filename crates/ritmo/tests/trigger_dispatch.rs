@@ -3,9 +3,12 @@
 //! Tests the end-to-end flow from dispatcher → scheduler → trigger execution → DAG scheduling.
 //! This covers the `handle_trigger_event` method on the Scheduler.
 
+mod common;
+
 use std::sync::Arc;
 
-use pergamini_orchestrator::scheduler::{DagStatus, Scheduler};
+use common::create_test_scheduler;
+use pergamini_orchestrator::scheduler::DagStatus;
 use pergamini_orchestrator::storage::InMemoryBackend;
 use pergamini_orchestrator::{
     dag, task, ChannelDispatch, Dispatcher, EventSender, ExecutionId, TaskResult, Trigger,
@@ -130,7 +133,7 @@ async fn failing_dag_task(
 async fn test_handle_trigger_event_success() {
     // Create scheduler
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     // Create trigger event
     let execution_id = ExecutionId::new();
@@ -158,7 +161,7 @@ async fn test_handle_trigger_event_success() {
 #[tokio::test]
 async fn test_handle_trigger_event_creates_execution() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let execution_id = ExecutionId::new();
     let (response_tx, response_rx) = oneshot::channel();
@@ -196,7 +199,7 @@ async fn test_handle_trigger_event_creates_execution() {
 #[tokio::test]
 async fn test_handle_trigger_event_with_correct_trigger_input() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let execution_id = ExecutionId::new();
     let (response_tx, response_rx) = oneshot::channel();
@@ -239,7 +242,7 @@ async fn test_dispatcher_to_scheduler_flow() {
     let dispatcher = Dispatcher::new(transport);
 
     let backend = InMemoryBackend::new();
-    let scheduler = Arc::new(Scheduler::with_backend(backend));
+    let scheduler = Arc::new(create_test_scheduler(backend).await);
 
     // Spawn scheduler event loop to process trigger events
     let scheduler_clone = Arc::clone(&scheduler);
@@ -272,7 +275,7 @@ async fn test_dispatcher_async_with_scheduler() {
     let dispatcher = Dispatcher::new(transport);
 
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     // Use async dispatch to get execution ID before scheduler processes
     let input = ProvisionInput {
@@ -311,7 +314,7 @@ async fn test_dispatcher_async_with_scheduler() {
 #[tokio::test]
 async fn test_handle_trigger_event_trigger_not_found() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let (response_tx, response_rx) = oneshot::channel();
 
@@ -338,7 +341,7 @@ async fn test_handle_trigger_event_trigger_not_found() {
 #[tokio::test]
 async fn test_handle_trigger_event_dag_not_found() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let (response_tx, response_rx) = oneshot::channel();
 
@@ -367,7 +370,7 @@ async fn test_handle_trigger_event_dag_not_found() {
 #[tokio::test]
 async fn test_handle_trigger_event_trigger_execution_failure() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let (response_tx, response_rx) = oneshot::channel();
 
@@ -396,7 +399,7 @@ async fn test_handle_trigger_event_trigger_execution_failure() {
 #[tokio::test]
 async fn test_handle_trigger_event_invalid_input() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let (response_tx, response_rx) = oneshot::channel();
 
@@ -431,7 +434,7 @@ async fn test_handle_trigger_event_invalid_input() {
 #[tokio::test]
 async fn test_handle_multiple_trigger_events_concurrently() {
     let backend = InMemoryBackend::new();
-    let scheduler = Arc::new(Scheduler::with_backend(backend));
+    let scheduler = Arc::new(create_test_scheduler(backend).await);
 
     let mut handles = Vec::new();
 
@@ -477,7 +480,7 @@ async fn test_handle_multiple_trigger_events_concurrently() {
 #[tokio::test]
 async fn test_trigger_event_execution_id_propagates() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     // Use a specific execution ID
     let specific_id = ExecutionId::new();
@@ -512,7 +515,7 @@ async fn test_trigger_event_execution_id_propagates() {
 #[tokio::test]
 async fn test_trigger_event_dag_name_and_trigger_name_matching() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     // Test that dag_name and trigger_name must match a valid registration
     let (response_tx, response_rx) = oneshot::channel();
@@ -544,7 +547,9 @@ async fn test_scheduler_with_trigger_receiver_builder() {
     let backend = InMemoryBackend::new();
 
     // Build scheduler with trigger receiver
-    let mut scheduler = Scheduler::with_backend(backend).with_trigger_receiver(trigger_rx);
+    let mut scheduler = create_test_scheduler(backend)
+        .await
+        .with_trigger_receiver(trigger_rx);
 
     // Dispatcher sends event
     let dispatcher = Dispatcher::new(transport);
@@ -591,7 +596,9 @@ async fn test_scheduler_trigger_receiver_event_loop_pattern() {
     let (transport, trigger_rx) = ChannelDispatch::channel(100);
     let backend = InMemoryBackend::new();
 
-    let mut scheduler = Scheduler::with_backend(backend).with_trigger_receiver(trigger_rx);
+    let mut scheduler = create_test_scheduler(backend)
+        .await
+        .with_trigger_receiver(trigger_rx);
 
     let dispatcher = Dispatcher::new(transport);
 
@@ -649,7 +656,9 @@ async fn test_scheduler_trigger_receiver_concurrent_dispatch_and_process() {
     let backend = InMemoryBackend::new();
 
     let scheduler = Arc::new(tokio::sync::Mutex::new(
-        Scheduler::with_backend(backend).with_trigger_receiver(trigger_rx),
+        create_test_scheduler(backend)
+            .await
+            .with_trigger_receiver(trigger_rx),
     ));
 
     let dispatcher = Arc::new(Dispatcher::new(transport));

@@ -7,11 +7,18 @@
 // that may not be used by all test files.
 #![allow(dead_code)]
 
+use pergamini_orchestrator::executor::{ExecutorConfig, LocalExecutor};
+use pergamini_orchestrator::registry::DagRegistry;
+use pergamini_orchestrator::scheduler::{Scheduler, SchedulerConfig};
+use pergamini_orchestrator::storage::StorageBackend;
+use pergamini_orchestrator::transport::{WebSocketConnector, WebSocketServerTransport};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     LazyLock,
 };
+use tokio::sync::mpsc;
 
 /// Test document structure used across all backend tests.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -709,6 +716,65 @@ macro_rules! backend_tests {
             }
         }
     };
+}
+
+// =============================================================================
+// Scheduler Test Helpers
+// =============================================================================
+
+/// Global counter for unique WebSocket ports
+static PORT_COUNTER: AtomicU64 = AtomicU64::new(19000);
+
+/// Get a unique port for WebSocket server
+fn next_port() -> u16 {
+    PORT_COUNTER.fetch_add(1, Ordering::SeqCst) as u16
+}
+
+/// Find an available port by trying to bind, incrementing if unavailable.
+async fn find_available_port() -> (WebSocketServerTransport, String) {
+    loop {
+        let port = next_port();
+        let addr = format!("127.0.0.1:{}", port);
+
+        match WebSocketServerTransport::bind(&addr).await {
+            Ok(transport) => {
+                let ws_url = format!("ws://{}", addr);
+                return (transport, ws_url);
+            }
+            Err(_) => {
+                // Port unavailable, try next one
+                continue;
+            }
+        }
+    }
+}
+
+/// Create a scheduler with WebSocket-based LocalExecutor for integration tests.
+///
+/// Returns the scheduler. The WebSocket server is started on an available port.
+pub async fn create_test_scheduler<B: StorageBackend>(
+    backend: B,
+) -> Scheduler<B, LocalExecutor<WebSocketServerTransport, WebSocketConnector>> {
+    let (transport, ws_url) = find_available_port().await;
+
+    // Create connector for workers
+    let connector = WebSocketConnector::new(&ws_url);
+
+    // Create executor with event channel
+    let registry = Arc::new(DagRegistry::new());
+    let (event_tx, _event_rx) = mpsc::channel(100);
+
+    let executor = LocalExecutor::new(
+        ExecutorConfig::default(),
+        transport,
+        connector,
+        registry,
+        event_tx,
+    )
+    .await
+    .expect("Failed to create executor");
+
+    Scheduler::new(backend, executor, SchedulerConfig::default())
 }
 
 /// Tests that are backend-specific due to implementation differences.

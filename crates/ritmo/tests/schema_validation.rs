@@ -3,8 +3,11 @@
 //! Tests TaskOutput/TriggerOutput derive macros and schema validation
 //! from an external crate perspective (vs unit tests in schema.rs).
 
+mod common;
+
+use common::create_test_scheduler;
 use pergamini_orchestrator::scheduler::{
-    get_input_schema_mismatch_tasks, get_schema_mismatch_tasks, DagStatus, Scheduler, TaskStatus,
+    get_input_schema_mismatch_tasks, get_schema_mismatch_tasks, DagStatus, TaskStatus,
     DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
 };
 use pergamini_orchestrator::schema::{OutputSchema, SchemaError, SchemaField, SchemaType};
@@ -382,7 +385,7 @@ fn create_dag_with_output_schema(
 #[tokio::test]
 async fn test_get_schema_mismatch_tasks_detects_mismatch() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let schema = OutputSchema::object([
         ("required_field", SchemaField::required(SchemaType::String)),
@@ -416,7 +419,7 @@ async fn test_get_schema_mismatch_tasks_detects_mismatch() {
 #[tokio::test]
 async fn test_get_schema_mismatch_tasks_no_mismatch() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let schema = OutputSchema::object([
         ("status", SchemaField::required(SchemaType::String)),
@@ -449,7 +452,7 @@ async fn test_get_schema_mismatch_tasks_no_mismatch() {
 #[tokio::test]
 async fn test_get_schema_mismatch_tasks_type_mismatch() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let schema = OutputSchema::object([("port", SchemaField::required(SchemaType::Number))]);
 
@@ -483,7 +486,7 @@ async fn test_get_schema_mismatch_tasks_type_mismatch() {
 #[tokio::test]
 async fn test_rerun_on_schema_mismatch_resets_task() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let schema = OutputSchema::object([("new_field", SchemaField::required(SchemaType::String))]);
 
@@ -548,7 +551,7 @@ async fn test_rerun_on_schema_mismatch_resets_task() {
 #[tokio::test]
 async fn test_rerun_on_schema_mismatch_keeps_matching_tasks() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     let schema = OutputSchema::object([("status", SchemaField::required(SchemaType::String))]);
 
@@ -638,7 +641,7 @@ fn create_dag_with_input_schema(
 #[tokio::test]
 async fn test_get_input_schema_mismatch_detects_missing_trigger_field() {
     let backend = InMemoryBackend::new();
-    let scheduler = Scheduler::with_backend(backend);
+    let scheduler = create_test_scheduler(backend).await;
 
     // Task expects "required_field" but trigger output won't have it
     let input_schema = OutputSchema::object([

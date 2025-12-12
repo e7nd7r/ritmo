@@ -84,37 +84,39 @@ use crate::events::Event;
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::executor::{Executor, ExecutionContext, TaskOutcome};
+/// use pergamini_orchestrator::executor::{Executor, ExecutionContext};
 ///
-/// async fn run_task(executor: &impl Executor, task: &Task, ctx: ExecutionContext) {
+/// async fn start_task(executor: &impl Executor, task: &Task, ctx: ExecutionContext) {
 ///     match executor.execute(task, ctx).await {
-///         Ok(TaskOutcome::Completed(value)) => println!("Success: {:?}", value),
-///         Ok(TaskOutcome::Failed { error, .. }) => println!("Failed: {}", error),
-///         Ok(TaskOutcome::Cancelled) => println!("Cancelled"),
-///         Err(e) => println!("Executor error: {}", e),
+///         Ok(()) => println!("Task started"),
+///         Err(e) => println!("Failed to start: {}", e),
 ///     }
+///     // Results arrive via ctx.event_tx as TaskCompleted/TaskFailed events
 /// }
 /// ```
 #[async_trait]
 pub trait Executor: Send + Sync + 'static {
-    /// Execute a single task with full retry handling.
+    /// Start a task for execution (non-blocking).
+    ///
+    /// Spawns the task in the background and returns immediately.
+    /// The task runs with full retry handling, timeouts, and lifecycle events.
+    /// Results are delivered asynchronously via `ctx.event_tx`:
+    /// - `TaskStarted` - Before each attempt
+    /// - `TaskRetrying` - Before retry delay
+    /// - `TaskCompleted` - On success
+    /// - `TaskFailed` - On final failure (after all retries)
     ///
     /// The task should check `ctx.cancellation_token.is_cancelled()` for
-    /// cooperative cancellation. The executor may also abort execution
-    /// forcefully after the grace period.
+    /// cooperative cancellation.
     ///
     /// # Arguments
     /// * `task` - The task to execute
     /// * `ctx` - Execution context with metadata, event channel, and cancellation token
     ///
     /// # Returns
-    /// * `Ok(TaskOutcome)` - Final outcome after all retries
-    /// * `Err(ExecutorError)` - Executor-level failure (not task failure)
-    async fn execute(
-        &self,
-        task: &Task,
-        ctx: ExecutionContext,
-    ) -> Result<TaskOutcome, ExecutorError>;
+    /// * `Ok(())` - Task was successfully started
+    /// * `Err(ExecutorError)` - Failed to start task
+    async fn execute(&self, task: &Task, ctx: ExecutionContext) -> Result<(), ExecutorError>;
 
     /// Forcefully cancel a running task.
     ///
@@ -249,6 +251,12 @@ pub struct ExecutionContext {
     /// If the task doesn't respond within the grace period, the Scheduler
     /// calls `executor.cancel_task()` for forceful termination.
     pub cancellation_token: CancellationToken,
+
+    /// The execution's payload for DAG building.
+    ///
+    /// Workers need this payload to rebuild the DAG from the registry.
+    /// The DagBuilder uses this payload to construct the task graph.
+    pub execution_payload: serde_json::Value,
 }
 
 impl ExecutionContext {
@@ -264,6 +272,7 @@ impl ExecutionContext {
         timeout: Option<Duration>,
         event_tx: mpsc::Sender<Event>,
         cancellation_token: CancellationToken,
+        execution_payload: serde_json::Value,
     ) -> Self {
         Self {
             execution_id,
@@ -275,6 +284,7 @@ impl ExecutionContext {
             timeout,
             event_tx,
             cancellation_token,
+            execution_payload,
         }
     }
 
@@ -549,12 +559,17 @@ mod tests {
             Some(Duration::from_secs(60)),
             tx,
             token,
+            serde_json::json!({"test": "payload"}),
         );
         assert_eq!(ctx.dag_name, "test_dag");
         assert_eq!(ctx.task_name, "test_task");
         assert_eq!(ctx.attempt, 1);
         assert_eq!(ctx.max_attempts, 3);
         assert_eq!(ctx.timeout, Some(Duration::from_secs(60)));
+        assert_eq!(
+            ctx.execution_payload,
+            serde_json::json!({"test": "payload"})
+        );
     }
 
     #[test]
@@ -571,6 +586,7 @@ mod tests {
             None,
             tx,
             token.clone(),
+            serde_json::json!({}),
         );
 
         assert!(!ctx.is_cancelled());

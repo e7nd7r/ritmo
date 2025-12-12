@@ -46,8 +46,10 @@
 //! client.send(event).await?;
 //! ```
 
+mod channel;
 mod websocket;
 
+pub use channel::{ChannelClientFactory, ChannelClientTransport, ChannelServerTransport};
 pub use websocket::{
     WebSocketClientTransport, WebSocketServerTransport, WorkerConnection, WorkerId,
 };
@@ -63,6 +65,52 @@ use crate::events::Event;
 
 /// Event stream from client transport (single connection).
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<Event, TransportError>> + Send>>;
+
+// ============================================================================
+// ClientConnector trait
+// ============================================================================
+
+/// Factory for creating client transports.
+///
+/// Used by LocalExecutor to create transports for spawned Workers.
+/// Different implementations support different transport types:
+/// - `WebSocketConnector`: Connects via WebSocket to a server address
+/// - `ChannelClientFactory`: Returns channel-based clients (for testing)
+#[async_trait]
+pub trait ClientConnector: Send + Sync + Clone + 'static {
+    /// The client transport type this connector creates.
+    type Transport: ClientTransport;
+
+    /// Create a new client transport for a worker.
+    async fn connect(&self, worker_id: WorkerId) -> Result<Self::Transport, TransportError>;
+}
+
+/// WebSocket-based client connector.
+///
+/// Connects to a WebSocket server at the specified address.
+#[derive(Clone)]
+pub struct WebSocketConnector {
+    /// Server address to connect to (e.g., "ws://127.0.0.1:8080")
+    pub server_addr: String,
+}
+
+impl WebSocketConnector {
+    /// Create a new WebSocket connector for the given server address.
+    pub fn new(server_addr: impl Into<String>) -> Self {
+        Self {
+            server_addr: server_addr.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl ClientConnector for WebSocketConnector {
+    type Transport = WebSocketClientTransport;
+
+    async fn connect(&self, worker_id: WorkerId) -> Result<Self::Transport, TransportError> {
+        WebSocketClientTransport::connect(&self.server_addr, worker_id).await
+    }
+}
 
 /// Event stream from server transport (includes worker identification).
 pub type WorkerEventStream =
