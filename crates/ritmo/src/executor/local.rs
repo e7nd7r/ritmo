@@ -58,9 +58,12 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use chrono::Utc;
+use tokio::sync::mpsc;
+
 use super::{ExecutionContext, Executor, ExecutorConfig, ExecutorError, TaskOutcome};
 use crate::dag::Task;
-use crate::events::Event;
+use crate::events::{AcknowledgedEvent, Event, EventSender};
 use crate::types::RetryConfig;
 
 /// A running task tracked by the LocalExecutor.
@@ -300,7 +303,6 @@ impl LocalExecutor {
     /// * `Ok(Err(error))` - Task returned an error (retryable)
     /// * `Err(TaskOutcome::TimedOut { .. })` - Task timed out (retryable)
     /// * `Err(TaskOutcome::Cancelled)` - Task was cancelled
-    #[allow(dead_code)] // Will be used when integrating with Executor trait
     pub(crate) async fn execute_with_timeout<F>(
         &self,
         ctx: &ExecutionContext,
@@ -365,18 +367,196 @@ impl Default for LocalExecutor {
 impl Executor for LocalExecutor {
     /// Execute a single task with full retry handling.
     ///
-    /// Note: Full implementation pending integration with TaskRegistry.
-    /// Currently returns an error as placeholder.
+    /// This method:
+    /// 1. Emits TaskStarted event
+    /// 2. Executes task with retries and timeout handling
+    /// 3. Emits TaskCompleted or TaskFailed based on outcome
+    ///
+    /// The task receives an EventSender for emitting TaskMessage events during execution.
     async fn execute(
         &self,
-        _task: &Task,
-        _ctx: ExecutionContext,
+        task: &Task,
+        ctx: ExecutionContext,
     ) -> Result<TaskOutcome, ExecutorError> {
-        // TODO: Integrate with TaskRegistry to execute the actual task
-        // This will use execute_with_retries and execute_with_timeout
-        Err(ExecutorError::Internal(
-            "execute() not yet implemented - pending TaskRegistry integration".to_string(),
-        ))
+        let retry_config = &task.retry_config;
+        let mut attempt = 1u32;
+
+        loop {
+            // Check cancellation before each attempt
+            if ctx.is_cancelled() {
+                return Ok(TaskOutcome::Cancelled);
+            }
+
+            // Emit TaskStarted event
+            let _ = ctx.event_tx.try_send(Event::TaskStarted {
+                execution_id: ctx.execution_id,
+                dag_name: ctx.dag_name.clone(),
+                task_id: ctx.task_id,
+                task_name: task.name.clone(),
+                attempt,
+                max_attempts: retry_config.max_attempts,
+                payload: task.payload.clone(),
+                timestamp: Utc::now(),
+            });
+
+            // Create EventSender for task to emit TaskMessage events
+            let (ack_tx, mut ack_rx) = mpsc::channel::<AcknowledgedEvent>(100);
+            let event_sender = EventSender::new(
+                ctx.execution_id,
+                ctx.dag_name.clone(),
+                ctx.task_id,
+                task.name.clone(),
+                task.payload.clone(),
+                ack_tx,
+            );
+
+            // Spawn a task to forward TaskMessage events and auto-acknowledge
+            let event_tx = ctx.event_tx.clone();
+            let forwarder_handle = tokio::spawn(async move {
+                while let Some(ack_event) = ack_rx.recv().await {
+                    // Forward the event to the main event channel
+                    let _ = event_tx.try_send(ack_event.event);
+                    // Acknowledge receipt
+                    let _ = ack_event.ack_tx.send(Ok(()));
+                }
+            });
+
+            // Execute with timeout
+            let timeout_result = self
+                .execute_with_timeout(&ctx, async {
+                    match task.execute(event_sender).await {
+                        Ok(value) => Ok(value),
+                        Err(e) => Err(e.to_string()),
+                    }
+                })
+                .await;
+
+            // Stop the forwarder (drop the sender side by letting event_sender go out of scope)
+            forwarder_handle.abort();
+
+            match timeout_result {
+                // Task completed successfully
+                Ok(Ok(value)) => {
+                    let _ = ctx.event_tx.try_send(Event::TaskCompleted {
+                        execution_id: ctx.execution_id,
+                        dag_name: ctx.dag_name.clone(),
+                        task_id: ctx.task_id,
+                        task_name: task.name.clone(),
+                        attempt,
+                        result: value.clone(),
+                        payload: task.payload.clone(),
+                        timestamp: Utc::now(),
+                    });
+                    return Ok(TaskOutcome::Completed(value));
+                }
+
+                // Task returned an error
+                Ok(Err(error)) => {
+                    let will_retry = attempt < retry_config.max_attempts;
+
+                    let _ = ctx.event_tx.try_send(Event::TaskFailed {
+                        execution_id: ctx.execution_id,
+                        dag_name: ctx.dag_name.clone(),
+                        task_id: ctx.task_id,
+                        task_name: task.name.clone(),
+                        error: error.clone(),
+                        attempt,
+                        max_attempts: retry_config.max_attempts,
+                        will_retry,
+                        payload: task.payload.clone(),
+                        timestamp: Utc::now(),
+                    });
+
+                    if !will_retry {
+                        return Ok(TaskOutcome::Failed {
+                            error,
+                            final_attempt: attempt,
+                        });
+                    }
+
+                    // Emit TaskRetrying and wait for backoff
+                    let delay = Self::calculate_backoff(retry_config, attempt);
+                    let _ = ctx.event_tx.try_send(Event::TaskRetrying {
+                        execution_id: ctx.execution_id,
+                        dag_name: ctx.dag_name.clone(),
+                        task_id: ctx.task_id,
+                        task_name: task.name.clone(),
+                        attempt,
+                        max_attempts: retry_config.max_attempts,
+                        delay_ms: delay.as_millis() as u64,
+                        payload: task.payload.clone(),
+                        timestamp: Utc::now(),
+                    });
+
+                    // Wait for delay with cancellation check
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = ctx.cancellation_token.cancelled() => {
+                            return Ok(TaskOutcome::Cancelled);
+                        }
+                    }
+
+                    attempt += 1;
+                }
+
+                // Task timed out
+                Err(TaskOutcome::TimedOut { duration_ms }) => {
+                    let error = format!("task timed out after {}ms", duration_ms);
+                    let will_retry = attempt < retry_config.max_attempts;
+
+                    let _ = ctx.event_tx.try_send(Event::TaskFailed {
+                        execution_id: ctx.execution_id,
+                        dag_name: ctx.dag_name.clone(),
+                        task_id: ctx.task_id,
+                        task_name: task.name.clone(),
+                        error: error.clone(),
+                        attempt,
+                        max_attempts: retry_config.max_attempts,
+                        will_retry,
+                        payload: task.payload.clone(),
+                        timestamp: Utc::now(),
+                    });
+
+                    if !will_retry {
+                        return Ok(TaskOutcome::TimedOut { duration_ms });
+                    }
+
+                    // Emit TaskRetrying and wait for backoff
+                    let delay = Self::calculate_backoff(retry_config, attempt);
+                    let _ = ctx.event_tx.try_send(Event::TaskRetrying {
+                        execution_id: ctx.execution_id,
+                        dag_name: ctx.dag_name.clone(),
+                        task_id: ctx.task_id,
+                        task_name: task.name.clone(),
+                        attempt,
+                        max_attempts: retry_config.max_attempts,
+                        delay_ms: delay.as_millis() as u64,
+                        payload: task.payload.clone(),
+                        timestamp: Utc::now(),
+                    });
+
+                    // Wait for delay with cancellation check
+                    tokio::select! {
+                        _ = tokio::time::sleep(delay) => {}
+                        _ = ctx.cancellation_token.cancelled() => {
+                            return Ok(TaskOutcome::Cancelled);
+                        }
+                    }
+
+                    attempt += 1;
+                }
+
+                // Task was cancelled
+                Err(TaskOutcome::Cancelled) => {
+                    return Ok(TaskOutcome::Cancelled);
+                }
+
+                // Unexpected outcome (shouldn't happen)
+                Err(outcome) => {
+                    return Ok(outcome);
+                }
+            }
+        }
     }
 
     /// Forcefully cancel a running task.
@@ -1257,22 +1437,308 @@ mod tests {
         assert!(executor.has_capacity());
     }
 
+    // ==========================================================================
+    // Execute Method Tests (E10)
+    // ==========================================================================
+
+    /// Helper to create a task that succeeds immediately
+    fn success_task() -> Task {
+        Task::new(
+            "success_task",
+            json!({"test": "payload"}),
+            RetryConfig::default(),
+            None,
+            |_events: EventSender| -> BoxFuture<'static, TaskResult<serde_json::Value>> {
+                Box::pin(async { Ok(json!({"result": "success"})) })
+            },
+        )
+        .with_idempotent(true)
+    }
+
+    /// Helper to create a task that fails N times then succeeds
+    fn flaky_task(fail_count: u32) -> Task {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let attempt_counter = Arc::new(AtomicU32::new(0));
+
+        Task::new(
+            "flaky_task",
+            json!({}),
+            RetryConfig {
+                max_attempts: fail_count + 1,
+                initial_delay: Duration::from_millis(1),
+                max_delay: Duration::from_millis(10),
+                backoff_multiplier: 1.0,
+            },
+            None,
+            move |_events: EventSender| -> BoxFuture<'static, TaskResult<serde_json::Value>> {
+                let counter = attempt_counter.clone();
+                Box::pin(async move {
+                    let current = counter.fetch_add(1, Ordering::SeqCst);
+                    if current < fail_count {
+                        Err(crate::error::TaskError::retryable("transient error"))
+                    } else {
+                        Ok(json!({"attempt": current + 1}))
+                    }
+                })
+            },
+        )
+        .with_idempotent(true)
+    }
+
+    /// Helper to create a task that always fails
+    fn failing_task() -> Task {
+        Task::new(
+            "failing_task",
+            json!({}),
+            RetryConfig {
+                max_attempts: 2,
+                initial_delay: Duration::from_millis(1),
+                max_delay: Duration::from_millis(10),
+                backoff_multiplier: 1.0,
+            },
+            None,
+            |_events: EventSender| -> BoxFuture<'static, TaskResult<serde_json::Value>> {
+                Box::pin(async { Err(crate::error::TaskError::fatal("permanent error")) })
+            },
+        )
+        .with_idempotent(true)
+    }
+
+    /// Helper to create a slow task that will timeout
+    fn slow_task() -> Task {
+        Task::new(
+            "slow_task",
+            json!({}),
+            RetryConfig {
+                max_attempts: 1,
+                ..Default::default()
+            },
+            None,
+            |_events: EventSender| -> BoxFuture<'static, TaskResult<serde_json::Value>> {
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Ok(json!({}))
+                })
+            },
+        )
+        .with_idempotent(true)
+    }
+
     #[tokio::test]
-    async fn test_executor_execute_placeholder() {
-        // Test that execute() returns the expected placeholder error
+    async fn test_execute_success() {
         let executor = LocalExecutor::default();
-        let task = test_task(RetryConfig::default());
-        let (ctx, _rx) = test_context(CancellationToken::new());
+        let task = success_task();
+        let (ctx, mut rx) = test_context(CancellationToken::new());
 
         let result = executor.execute(&task, ctx).await;
 
-        assert!(result.is_err());
-        match result {
-            Err(ExecutorError::Internal(msg)) => {
-                assert!(msg.contains("not yet implemented"));
+        assert!(result.is_ok());
+        let outcome = result.unwrap();
+        assert!(outcome.is_success());
+        assert_eq!(outcome.into_result().unwrap(), json!({"result": "success"}));
+
+        // Verify TaskStarted was emitted
+        let event1 = rx.try_recv().unwrap();
+        assert!(matches!(event1, Event::TaskStarted { .. }));
+
+        // Verify TaskCompleted was emitted
+        let event2 = rx.try_recv().unwrap();
+        assert!(matches!(event2, Event::TaskCompleted { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_execute_with_retry_succeeds() {
+        let executor = LocalExecutor::default();
+        let task = flaky_task(2); // Fail twice, succeed on third
+        let (ctx, mut rx) = test_context(CancellationToken::new());
+
+        let result = executor.execute(&task, ctx).await;
+
+        assert!(result.is_ok());
+        let outcome = result.unwrap();
+        assert!(outcome.is_success());
+        assert_eq!(outcome.into_result().unwrap(), json!({"attempt": 3}));
+
+        // Should have events: Started, Failed, Retrying, Started, Failed, Retrying, Started, Completed
+        let mut started_count = 0;
+        let mut failed_count = 0;
+        let mut retrying_count = 0;
+        let mut completed_count = 0;
+
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                Event::TaskStarted { .. } => started_count += 1,
+                Event::TaskFailed { .. } => failed_count += 1,
+                Event::TaskRetrying { .. } => retrying_count += 1,
+                Event::TaskCompleted { .. } => completed_count += 1,
+                _ => {}
             }
-            _ => panic!("Expected Internal error"),
         }
+
+        assert_eq!(started_count, 3); // Three attempts
+        assert_eq!(failed_count, 2); // Two failures
+        assert_eq!(retrying_count, 2); // Two retries
+        assert_eq!(completed_count, 1); // One success
+    }
+
+    #[tokio::test]
+    async fn test_execute_exhausts_retries() {
+        let executor = LocalExecutor::default();
+        let task = failing_task(); // Always fails, max 2 attempts
+        let (ctx, mut rx) = test_context(CancellationToken::new());
+
+        let result = executor.execute(&task, ctx).await;
+
+        assert!(result.is_ok());
+        let outcome = result.unwrap();
+        assert!(!outcome.is_success());
+        assert!(matches!(
+            outcome,
+            TaskOutcome::Failed {
+                final_attempt: 2,
+                ..
+            }
+        ));
+
+        // Should have events: Started, Failed (will_retry), Retrying, Started, Failed (no retry)
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+
+        // Check first failure has will_retry=true
+        let first_failed = events
+            .iter()
+            .find(|e| matches!(e, Event::TaskFailed { attempt: 1, .. }));
+        assert!(matches!(
+            first_failed,
+            Some(Event::TaskFailed {
+                will_retry: true,
+                ..
+            })
+        ));
+
+        // Check second failure has will_retry=false
+        let second_failed = events
+            .iter()
+            .find(|e| matches!(e, Event::TaskFailed { attempt: 2, .. }));
+        assert!(matches!(
+            second_failed,
+            Some(Event::TaskFailed {
+                will_retry: false,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_execute_timeout() {
+        let executor = LocalExecutor::new(
+            ExecutorConfig::default().with_default_timeout(Duration::from_millis(50)),
+        );
+        let task = slow_task();
+        let (ctx, _rx) =
+            test_context_with_timeout(CancellationToken::new(), Some(Duration::from_millis(50)));
+
+        let result = executor.execute(&task, ctx).await;
+
+        assert!(result.is_ok());
+        let outcome = result.unwrap();
+        assert!(matches!(outcome, TaskOutcome::TimedOut { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_execute_cancellation_before_start() {
+        let executor = LocalExecutor::default();
+        let task = success_task();
+        let token = CancellationToken::new();
+        token.cancel(); // Cancel before execution
+        let (ctx, _rx) = test_context(token);
+
+        let result = executor.execute(&task, ctx).await;
+
+        assert!(result.is_ok());
+        assert!(matches!(result.unwrap(), TaskOutcome::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn test_execute_cancellation_during_execution() {
+        let executor = LocalExecutor::default();
+
+        // Task that waits long enough to be cancelled
+        let task = Task::new(
+            "cancelable_task",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            |_events: EventSender| -> BoxFuture<'static, TaskResult<serde_json::Value>> {
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Ok(json!({}))
+                })
+            },
+        )
+        .with_idempotent(true);
+
+        let token = CancellationToken::new();
+        let token_clone = token.clone();
+        let (ctx, _rx) = test_context(token);
+
+        // Cancel after a short delay
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            token_clone.cancel();
+        });
+
+        let result = executor.execute(&task, ctx).await;
+
+        assert!(result.is_ok());
+        assert!(matches!(result.unwrap(), TaskOutcome::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn test_execute_emits_task_message_events() {
+        let executor = LocalExecutor::default();
+
+        // Task that emits a message
+        let task = Task::new(
+            "messaging_task",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            |events: EventSender| -> BoxFuture<'static, TaskResult<serde_json::Value>> {
+                Box::pin(async move {
+                    // Emit a progress message
+                    let _ = events.message("progress", json!({"percent": 50})).await;
+                    Ok(json!({"done": true}))
+                })
+            },
+        )
+        .with_idempotent(true);
+
+        let (ctx, mut rx) = test_context(CancellationToken::new());
+
+        let result = executor.execute(&task, ctx).await;
+
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_success());
+
+        // Collect all events
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+
+        // Should have TaskStarted, TaskMessage (progress), TaskCompleted
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::TaskStarted { .. })));
+        assert!(events.iter().any(
+            |e| matches!(e, Event::TaskMessage { message_type, .. } if message_type == "progress")
+        ));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::TaskCompleted { .. })));
     }
 
     #[tokio::test]
