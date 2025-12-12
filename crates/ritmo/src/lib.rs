@@ -41,6 +41,7 @@ pub mod task_context;
 pub mod task_registry;
 #[cfg(test)]
 pub mod test_utils;
+pub mod transport;
 pub mod trigger;
 pub mod types;
 
