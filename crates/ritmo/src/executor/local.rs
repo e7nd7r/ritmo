@@ -1175,4 +1175,212 @@ mod tests {
         assert!(result2.is_ok());
         assert!(!result2.unwrap()); // false - task not found
     }
+
+    // ==========================================================================
+    // Comprehensive LocalExecutor Tests (E09)
+    // ==========================================================================
+
+    #[tokio::test]
+    async fn test_lifecycle_events_contain_correct_data() {
+        let executor = LocalExecutor::default();
+        let retry_config = RetryConfig {
+            max_attempts: 3,
+            initial_delay: Duration::from_millis(10),
+            max_delay: Duration::from_millis(100),
+            backoff_multiplier: 2.0,
+        };
+        let task = test_task(retry_config.clone());
+        let (ctx, mut rx) = test_context(CancellationToken::new());
+
+        let execution_id = ctx.execution_id;
+        let dag_name = ctx.dag_name.clone();
+        let task_id = ctx.task_id;
+        let task_name = ctx.task_name.clone();
+
+        // Task fails twice, then succeeds on third attempt
+        let _ = executor
+            .execute_with_retries(&task, &ctx, |attempt| async move {
+                if attempt < 3 {
+                    Err("transient error".to_string())
+                } else {
+                    Ok(json!({"success": true}))
+                }
+            })
+            .await;
+
+        // Verify first TaskRetrying event has correct fields
+        let event1 = rx.try_recv().unwrap();
+        match event1 {
+            Event::TaskRetrying {
+                execution_id: eid,
+                dag_name: dn,
+                task_id: tid,
+                task_name: tn,
+                attempt,
+                max_attempts,
+                delay_ms,
+                ..
+            } => {
+                assert_eq!(eid, execution_id);
+                assert_eq!(dn, dag_name);
+                assert_eq!(tid, task_id);
+                assert_eq!(tn, task_name);
+                assert_eq!(attempt, 1);
+                assert_eq!(max_attempts, 3);
+                // First attempt: initial_delay * 2^0 = 10ms
+                assert_eq!(delay_ms, 10);
+            }
+            _ => panic!("Expected TaskRetrying event"),
+        }
+
+        // Verify second TaskRetrying event has correct exponential backoff
+        let event2 = rx.try_recv().unwrap();
+        match event2 {
+            Event::TaskRetrying {
+                attempt, delay_ms, ..
+            } => {
+                assert_eq!(attempt, 2);
+                // Second attempt: initial_delay * 2^1 = 20ms
+                assert_eq!(delay_ms, 20);
+            }
+            _ => panic!("Expected TaskRetrying event"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_executor_trait_methods() {
+        // Test Executor trait methods via the trait interface
+        let executor: Box<dyn Executor> = Box::new(LocalExecutor::with_max_concurrency(8));
+
+        assert_eq!(executor.max_concurrency(), 8);
+        assert_eq!(executor.running_count(), 0);
+        assert!(executor.has_capacity());
+    }
+
+    #[tokio::test]
+    async fn test_executor_execute_placeholder() {
+        // Test that execute() returns the expected placeholder error
+        let executor = LocalExecutor::default();
+        let task = test_task(RetryConfig::default());
+        let (ctx, _rx) = test_context(CancellationToken::new());
+
+        let result = executor.execute(&task, ctx).await;
+
+        assert!(result.is_err());
+        match result {
+            Err(ExecutorError::Internal(msg)) => {
+                assert!(msg.contains("not yet implemented"));
+            }
+            _ => panic!("Expected Internal error"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_retry_with_timeout_integration() {
+        // Test that timeout works within the retry loop context
+        let executor = LocalExecutor::new(
+            ExecutorConfig::default().with_default_timeout(Duration::from_millis(50)),
+        );
+        let (ctx, _rx) =
+            test_context_with_timeout(CancellationToken::new(), Some(Duration::from_millis(50)));
+
+        // Simulate what would happen if execute_with_timeout is used inside retry loop
+        // Task that takes too long
+        let result = executor
+            .execute_with_timeout(&ctx, async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok(json!({}))
+            })
+            .await;
+
+        // Should timeout
+        assert!(result.is_err());
+        let outcome = result.unwrap_err();
+        assert!(outcome.is_timeout());
+
+        // Verify the timeout is retryable (TimedOut variant)
+        match outcome {
+            TaskOutcome::TimedOut { duration_ms } => {
+                assert_eq!(duration_ms, 50);
+            }
+            _ => panic!("Expected TimedOut outcome"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_task_registration() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let executor = LocalExecutor::with_max_concurrency(100);
+        let counter = Arc::new(AtomicUsize::new(0));
+
+        // Spawn multiple concurrent registrations
+        let mut handles = Vec::new();
+        for _ in 0..50 {
+            let exec = executor.clone();
+            let cnt = counter.clone();
+            handles.push(tokio::spawn(async move {
+                let task_id = Uuid::now_v7();
+                exec.register_task(
+                    task_id,
+                    RunningTask {
+                        handle: tokio::spawn(async {}),
+                        cancellation_token: CancellationToken::new(),
+                    },
+                );
+                cnt.fetch_add(1, Ordering::SeqCst);
+                task_id
+            }));
+        }
+
+        let task_ids: Vec<Uuid> = futures::future::join_all(handles)
+            .await
+            .into_iter()
+            .map(|r| r.unwrap())
+            .collect();
+
+        // All registrations should succeed
+        assert_eq!(counter.load(Ordering::SeqCst), 50);
+        assert_eq!(executor.running_count(), 50);
+
+        // Unregister all
+        for task_id in task_ids {
+            executor.unregister_task(&task_id);
+        }
+        assert_eq!(executor.running_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_has_capacity_boundary() {
+        let executor = LocalExecutor::with_max_concurrency(2);
+
+        // Start at capacity
+        assert!(executor.has_capacity());
+
+        // Add first task
+        let task1 = Uuid::now_v7();
+        executor.register_task(
+            task1,
+            RunningTask {
+                handle: tokio::spawn(async {}),
+                cancellation_token: CancellationToken::new(),
+            },
+        );
+        assert!(executor.has_capacity()); // 1/2, still has capacity
+
+        // Add second task - now at capacity
+        let task2 = Uuid::now_v7();
+        executor.register_task(
+            task2,
+            RunningTask {
+                handle: tokio::spawn(async {}),
+                cancellation_token: CancellationToken::new(),
+            },
+        );
+        assert!(!executor.has_capacity()); // 2/2, no capacity
+
+        // Remove one - capacity restored
+        executor.unregister_task(&task1);
+        assert!(executor.has_capacity()); // 1/2, has capacity again
+    }
 }
