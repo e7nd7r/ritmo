@@ -432,7 +432,7 @@ mod provision_dag {
         }
         .into_dag();
 
-        let finalize = dag.tasks.values().find(|t| t.name == "finalize").unwrap();
+        let finalize = dag.task_by_name("finalize").unwrap();
 
         // finalize depends on 4 tasks
         assert_eq!(finalize.depends_on.len(), 4);

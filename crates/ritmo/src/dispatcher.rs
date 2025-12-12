@@ -86,8 +86,6 @@
 //! }
 //! ```
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use serde::Serialize;
 use thiserror::Error;
@@ -421,7 +419,8 @@ impl DispatchTransport for ChannelDispatch {
 /// # Thread Safety
 ///
 /// `Dispatcher` is `Clone + Send + Sync`, making it safe to share across
-/// threads and async tasks. Cloning is cheap (just an `Arc` clone).
+/// threads and async tasks. Cloning is cheap since transports are designed
+/// to be cheaply cloneable (e.g., `ChannelDispatch` wraps an `mpsc::Sender`).
 ///
 /// # Example
 ///
@@ -440,19 +439,13 @@ impl DispatchTransport for ChannelDispatch {
 /// ```
 #[derive(Clone)]
 pub struct Dispatcher<T: DispatchTransport> {
-    inner: Arc<DispatcherInner<T>>,
-}
-
-struct DispatcherInner<T: DispatchTransport> {
     transport: T,
 }
 
 impl<T: DispatchTransport> Dispatcher<T> {
     /// Create a new dispatcher with the given transport.
     pub fn new(transport: T) -> Self {
-        Self {
-            inner: Arc::new(DispatcherInner { transport }),
-        }
+        Self { transport }
     }
 
     /// Dispatch a trigger with the given input.
@@ -509,7 +502,7 @@ impl<T: DispatchTransport> Dispatcher<T> {
         };
 
         // Send via transport
-        self.inner.transport.send(event).await?;
+        self.transport.send(event).await?;
 
         // Wait for acknowledgment
         match response_rx.await {
@@ -561,7 +554,7 @@ impl<T: DispatchTransport> Dispatcher<T> {
         };
 
         // Send via transport
-        self.inner.transport.send(event).await?;
+        self.transport.send(event).await?;
 
         Ok((execution_id, response_rx))
     }
@@ -771,12 +764,23 @@ mod tests {
 
     #[tokio::test]
     async fn test_dispatcher_clone() {
-        let (transport, _rx) = ChannelDispatch::channel(10);
+        let (transport, mut rx) = ChannelDispatch::channel(10);
         let dispatcher = Dispatcher::new(transport);
         let dispatcher2 = dispatcher.clone();
 
-        // Both should share the same inner
-        assert!(Arc::ptr_eq(&dispatcher.inner, &dispatcher2.inner));
+        // Both clones should be able to send to the same channel
+        // Spawn handler for first dispatch
+        let handle = tokio::spawn(async move {
+            let event = rx.recv().await.expect("should receive event");
+            event.response_tx.send(Ok(())).ok();
+        });
+
+        let input = TestInput {
+            name: "clone_test".to_string(),
+        };
+        let result = dispatcher2.dispatch::<TestTrigger>("test_dag", input).await;
+        assert!(result.is_ok());
+        handle.await.unwrap();
     }
 
     #[test]

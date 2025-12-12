@@ -114,14 +114,14 @@ fn test_dependency_order() {
     .into_dag();
 
     // task_a has no dependencies
-    let task_a = dag.tasks.values().find(|t| t.name == "task_a").unwrap();
+    let task_a = dag.task_by_name("task_a").unwrap();
     assert!(task_a.depends_on.is_empty());
 
     // task_b depends on task_a
-    let task_b = dag.tasks.values().find(|t| t.name == "task_b").unwrap();
+    let task_b = dag.task_by_name("task_b").unwrap();
     assert_eq!(task_b.depends_on.len(), 1);
 
     // task_c depends on task_b
-    let task_c = dag.tasks.values().find(|t| t.name == "task_c").unwrap();
+    let task_c = dag.task_by_name("task_c").unwrap();
     assert_eq!(task_c.depends_on.len(), 1);
 }

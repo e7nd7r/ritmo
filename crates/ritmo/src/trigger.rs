@@ -274,15 +274,6 @@ impl TriggerError {
             Self::Serialization(_) => false,
         }
     }
-
-    /// Get the error message.
-    pub fn message(&self) -> &str {
-        match self {
-            Self::Validation { message, .. } => message,
-            Self::External { message, .. } => message,
-            Self::Serialization(e) => e.to_string().leak(), // Not ideal but works for debugging
-        }
-    }
 }
 
 /// Trigger trait for transforming external input into DAG-ready output.

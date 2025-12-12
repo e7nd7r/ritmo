@@ -22,40 +22,17 @@
 //! The derive macro generates a `TaskOutput` impl that builds an `OutputSchema`
 //! from the struct's fields with proper type mappings.
 //!
-//! # DSL Syntax
+//! # Type Mappings
 //!
-//! The `#[task]` macro supports a concise DSL for declaring output schemas:
-//!
-//! ```ignore
-//! #[task(
-//!     dag = ProvisionDagV1,
-//!     output_schema = {
-//!         db_url: string,
-//!         port: number,
-//!         enabled: boolean,
-//!         tags: [string],
-//!         metadata: {
-//!             created_by: string,
-//!             version: number,
-//!         },
-//!         config?: object,
-//!     }
-//! )]
-//! ```
-//!
-//! # Supported Types
-//!
-//! | DSL Syntax | SchemaType | Example Value |
-//! |------------|------------|---------------|
-//! | `string` | `String` | `"hello"` |
-//! | `number` | `Number` | `42`, `3.14` |
-//! | `boolean` | `Boolean` | `true`, `false` |
-//! | `null` | `Null` | `null` |
-//! | `[T]` | `Array(T)` | `["a", "b"]` |
-//! | `{ ... }` | `Object(...)` | `{"key": "value"}` |
-//! | `object` | `AnyObject` | `{"any": "shape"}` |
-//! | `array` | `AnyArray` | `[1, "mixed", true]` |
-//! | `field?` | optional | field can be missing or null |
+//! | Rust Type | SchemaType | Example JSON |
+//! |-----------|------------|--------------|
+//! | `String`, `&str` | `String` | `"hello"` |
+//! | `i32`, `u64`, `f64`, etc. | `Number` | `42`, `3.14` |
+//! | `bool` | `Boolean` | `true`, `false` |
+//! | `Vec<T>` | `Array(T)` | `["a", "b"]` |
+//! | Nested struct | `Object(...)` | `{"key": "value"}` |
+//! | `serde_json::Value` | `AnyObject` | `{"any": "shape"}` |
+//! | `Option<T>` | optional field | field can be missing or null |
 
 use std::collections::BTreeMap;
 

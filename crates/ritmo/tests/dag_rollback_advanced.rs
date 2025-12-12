@@ -100,7 +100,7 @@ mod rollback_chain {
 
         // Each forward task should have a corresponding rollback
         for (forward, rollback) in forward_names.iter().zip(rollback_names.iter()) {
-            let fwd_task = dag.tasks.values().find(|t| t.name == *forward).unwrap();
+            let fwd_task = dag.task_by_name(forward).unwrap();
             assert_eq!(
                 fwd_task.rollback_task.as_deref(),
                 Some(*rollback),
@@ -282,7 +282,7 @@ mod partial_rollback {
         .into_dag();
 
         // task_c has no rollback (it's idempotent)
-        let task_c = dag.tasks.values().find(|t| t.name == "task_c").unwrap();
+        let task_c = dag.task_by_name("task_c").unwrap();
 
         assert!(
             task_c.rollback_task.is_none(),
@@ -299,8 +299,8 @@ mod partial_rollback {
         .into_dag();
 
         // Get forward tasks in dependency order
-        let task_a = dag.tasks.values().find(|t| t.name == "task_a").unwrap();
-        let task_b = dag.tasks.values().find(|t| t.name == "task_b").unwrap();
+        let task_a = dag.task_by_name("task_a").unwrap();
+        let task_b = dag.task_by_name("task_b").unwrap();
 
         // task_b depends on task_a, so task_b should rollback first
         assert!(

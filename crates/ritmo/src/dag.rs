@@ -342,6 +342,27 @@ impl Dag {
             .collect()
     }
 
+    /// Get a task's ID by name.
+    ///
+    /// Returns `None` if no task with the given name exists.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let dag = my_dag.into_dag();
+    /// let task_id = dag.task_id("create_database").expect("task not found");
+    /// ```
+    pub fn task_id(&self, name: &str) -> Option<TaskId> {
+        self.tasks.values().find(|t| t.name == name).map(|t| t.id)
+    }
+
+    /// Get a task by name.
+    ///
+    /// Returns `None` if no task with the given name exists.
+    pub fn task_by_name(&self, name: &str) -> Option<&Task> {
+        self.tasks.values().find(|t| t.name == name)
+    }
+
     /// Validate the DAG structure.
     ///
     /// Returns an error if:

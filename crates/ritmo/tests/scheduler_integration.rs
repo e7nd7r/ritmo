@@ -67,10 +67,10 @@ fn mock_dag_with_deps(name: &str, version: &str, tasks_with_deps: &[(&str, &[&st
 
     // Second pass: add dependencies
     for &(task_name, deps) in tasks_with_deps {
-        let task_id = dag.tasks.values().find(|t| t.name == task_name).unwrap().id;
+        let task_id = dag.task_id(task_name).unwrap();
 
         for &dep_name in deps {
-            let dep_id = dag.tasks.values().find(|t| t.name == dep_name).unwrap().id;
+            let dep_id = dag.task_id(dep_name).unwrap();
             dag.add_dependency(task_id, dep_id);
         }
     }

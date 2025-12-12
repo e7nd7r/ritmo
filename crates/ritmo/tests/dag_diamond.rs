@@ -143,17 +143,17 @@ fn test_diamond_dependency_structure() {
     .into_dag();
 
     // task_a has no dependencies
-    let task_a = dag.tasks.values().find(|t| t.name == "task_a").unwrap();
+    let task_a = dag.task_by_name("task_a").unwrap();
     assert!(task_a.depends_on.is_empty());
 
     // task_b and task_c each depend on task_a (1 dependency)
-    let task_b = dag.tasks.values().find(|t| t.name == "task_b").unwrap();
+    let task_b = dag.task_by_name("task_b").unwrap();
     assert_eq!(task_b.depends_on.len(), 1);
 
-    let task_c = dag.tasks.values().find(|t| t.name == "task_c").unwrap();
+    let task_c = dag.task_by_name("task_c").unwrap();
     assert_eq!(task_c.depends_on.len(), 1);
 
     // task_d depends on both task_b and task_c (2 dependencies)
-    let task_d = dag.tasks.values().find(|t| t.name == "task_d").unwrap();
+    let task_d = dag.task_by_name("task_d").unwrap();
     assert_eq!(task_d.depends_on.len(), 2);
 }

@@ -110,12 +110,12 @@ mod fan_out {
         .into_dag();
 
         // A has no dependencies
-        let task_a = dag.tasks.values().find(|t| t.name == "task_a").unwrap();
+        let task_a = dag.task_by_name("task_a").unwrap();
         assert!(task_a.depends_on.is_empty());
 
         // B, C, D each depend only on A
         for name in &["task_b", "task_c", "task_d"] {
-            let task = dag.tasks.values().find(|t| t.name == *name).unwrap();
+            let task = dag.task_by_name(name).unwrap();
             assert_eq!(
                 task.depends_on.len(),
                 1,
@@ -249,7 +249,7 @@ mod fan_in {
         .into_dag();
 
         // D depends on all three
-        let task_d = dag.tasks.values().find(|t| t.name == "task_d").unwrap();
+        let task_d = dag.task_by_name("task_d").unwrap();
         assert_eq!(task_d.depends_on.len(), 3);
     }
 }
