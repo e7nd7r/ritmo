@@ -55,7 +55,259 @@ mod worker;
 pub use local::LocalExecutor;
 pub use worker::Worker;
 
-// Types will be added in subsequent tasks:
-// - E02: Executor trait with cancel_task()
-// - E03: ExecutorError, TaskOutcome types
-// - E04: ExecutorConfig, ExecutionContext with CancellationToken
+use async_trait::async_trait;
+use uuid::Uuid;
+
+use crate::dag::Task;
+
+// ============================================================================
+// Executor Trait
+// ============================================================================
+
+/// Trait for task execution backends.
+///
+/// The Executor handles the complete task lifecycle:
+/// 1. Emits TaskStarted event
+/// 2. Runs the task with timeout
+/// 3. On failure: check retries, emit TaskRetrying, apply backoff, retry
+/// 4. Emit TaskCompleted or TaskFailed
+///
+/// Different implementations support different execution environments:
+/// - LocalExecutor: tokio tasks in-process
+/// - K8sExecutor: Kubernetes Jobs (see DES-006)
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::executor::{Executor, ExecutionContext, TaskOutcome};
+///
+/// async fn run_task(executor: &impl Executor, task: &Task, ctx: ExecutionContext) {
+///     match executor.execute(task, ctx).await {
+///         Ok(TaskOutcome::Completed(value)) => println!("Success: {:?}", value),
+///         Ok(TaskOutcome::Failed { error, .. }) => println!("Failed: {}", error),
+///         Ok(TaskOutcome::Cancelled) => println!("Cancelled"),
+///         Err(e) => println!("Executor error: {}", e),
+///     }
+/// }
+/// ```
+#[async_trait]
+pub trait Executor: Send + Sync + 'static {
+    /// Execute a single task with full retry handling.
+    ///
+    /// The task should check `ctx.cancellation_token.is_cancelled()` for
+    /// cooperative cancellation. The executor may also abort execution
+    /// forcefully after the grace period.
+    ///
+    /// # Arguments
+    /// * `task` - The task to execute
+    /// * `ctx` - Execution context with metadata, event channel, and cancellation token
+    ///
+    /// # Returns
+    /// * `Ok(TaskOutcome)` - Final outcome after all retries
+    /// * `Err(ExecutorError)` - Executor-level failure (not task failure)
+    async fn execute(
+        &self,
+        task: &Task,
+        ctx: ExecutionContext,
+    ) -> Result<TaskOutcome, ExecutorError>;
+
+    /// Forcefully cancel a running task.
+    ///
+    /// This is called by the Scheduler when:
+    /// 1. The DAG is cancelled
+    /// 2. A dependent task failed and rollback is triggered
+    /// 3. The task doesn't respond to cooperative cancellation within grace period
+    ///
+    /// Implementation varies by backend:
+    /// - LocalExecutor: Aborts the JoinHandle
+    /// - K8sExecutor: Deletes the Kubernetes Job
+    ///
+    /// # Returns
+    /// * `Ok(true)` - Task was found and cancellation initiated
+    /// * `Ok(false)` - Task not found (already completed or never started)
+    /// * `Err(ExecutorError)` - Failed to cancel
+    async fn cancel_task(&self, task_id: Uuid) -> Result<bool, ExecutorError>;
+
+    /// Maximum concurrent tasks this executor supports.
+    fn max_concurrency(&self) -> usize;
+
+    /// Current number of running tasks.
+    fn running_count(&self) -> usize;
+
+    /// Check if executor has capacity for more tasks.
+    fn has_capacity(&self) -> bool {
+        self.running_count() < self.max_concurrency()
+    }
+}
+
+// ============================================================================
+// ExecutionContext (stub - expanded in E04)
+// ============================================================================
+
+/// Context provided to executor for task execution.
+///
+/// Contains metadata about the execution, event channels, and cancellation support.
+/// Full implementation with CancellationToken in E04.
+#[derive(Debug)]
+pub struct ExecutionContext {
+    /// Unique identifier for this DAG execution.
+    pub execution_id: Uuid,
+
+    /// Name of the DAG being executed.
+    pub dag_name: String,
+
+    /// Unique identifier for this task execution.
+    /// Used by cancel_task() to identify running tasks.
+    pub task_id: Uuid,
+
+    /// Task name (for logging and events).
+    pub task_name: String,
+
+    /// Current attempt number (1-indexed).
+    pub attempt: u32,
+
+    /// Maximum attempts allowed (from RetryConfig).
+    pub max_attempts: u32,
+}
+
+impl ExecutionContext {
+    /// Create a new execution context.
+    pub fn new(
+        execution_id: Uuid,
+        dag_name: impl Into<String>,
+        task_id: Uuid,
+        task_name: impl Into<String>,
+        attempt: u32,
+        max_attempts: u32,
+    ) -> Self {
+        Self {
+            execution_id,
+            dag_name: dag_name.into(),
+            task_id,
+            task_name: task_name.into(),
+            attempt,
+            max_attempts,
+        }
+    }
+}
+
+// ============================================================================
+// TaskOutcome (stub - expanded in E03)
+// ============================================================================
+
+/// Result of task execution (after all retries exhausted).
+#[derive(Debug, Clone)]
+pub enum TaskOutcome {
+    /// Task completed successfully.
+    Completed(serde_json::Value),
+
+    /// Task failed after exhausting retries.
+    Failed {
+        /// Error message from the last attempt.
+        error: String,
+        /// The final attempt number.
+        final_attempt: u32,
+    },
+
+    /// Task timed out.
+    TimedOut {
+        /// Duration in milliseconds before timeout.
+        duration_ms: u64,
+    },
+
+    /// Task was cancelled.
+    Cancelled,
+}
+
+impl TaskOutcome {
+    /// Check if the outcome is successful.
+    pub fn is_success(&self) -> bool {
+        matches!(self, TaskOutcome::Completed(_))
+    }
+
+    /// Get the result value if completed.
+    pub fn into_result(self) -> Option<serde_json::Value> {
+        match self {
+            TaskOutcome::Completed(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+// ============================================================================
+// ExecutorError (stub - expanded in E03)
+// ============================================================================
+
+/// Executor-level errors (not task failures).
+///
+/// These represent failures in the executor itself, not in task logic.
+/// Task failures are returned as `TaskOutcome::Failed`.
+#[derive(Debug, thiserror::Error)]
+pub enum ExecutorError {
+    /// Failed to spawn task (resource exhaustion, etc.).
+    #[error("failed to spawn task: {0}")]
+    SpawnFailed(String),
+
+    /// Task panicked during execution.
+    #[error("task panicked: {0}")]
+    Panic(String),
+
+    /// Internal executor error.
+    #[error("executor error: {0}")]
+    Internal(String),
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_task_outcome_is_success() {
+        assert!(TaskOutcome::Completed(serde_json::json!({})).is_success());
+        assert!(!TaskOutcome::Failed {
+            error: "err".into(),
+            final_attempt: 1
+        }
+        .is_success());
+        assert!(!TaskOutcome::TimedOut { duration_ms: 100 }.is_success());
+        assert!(!TaskOutcome::Cancelled.is_success());
+    }
+
+    #[test]
+    fn test_task_outcome_into_result() {
+        let value = serde_json::json!({"key": "value"});
+        let outcome = TaskOutcome::Completed(value.clone());
+        assert_eq!(outcome.into_result(), Some(value));
+
+        let failed = TaskOutcome::Failed {
+            error: "err".into(),
+            final_attempt: 1,
+        };
+        assert_eq!(failed.into_result(), None);
+    }
+
+    #[test]
+    fn test_executor_error_display() {
+        let err = ExecutorError::SpawnFailed("no resources".into());
+        assert_eq!(format!("{}", err), "failed to spawn task: no resources");
+
+        let err = ExecutorError::Panic("task panicked".into());
+        assert_eq!(format!("{}", err), "task panicked: task panicked");
+
+        let err = ExecutorError::Internal("unknown".into());
+        assert_eq!(format!("{}", err), "executor error: unknown");
+    }
+
+    #[test]
+    fn test_execution_context_new() {
+        let ctx = ExecutionContext::new(Uuid::nil(), "test_dag", Uuid::nil(), "test_task", 1, 3);
+        assert_eq!(ctx.dag_name, "test_dag");
+        assert_eq!(ctx.task_name, "test_task");
+        assert_eq!(ctx.attempt, 1);
+        assert_eq!(ctx.max_attempts, 3);
+    }
+}
