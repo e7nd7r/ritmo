@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Integration tests for schema derivation and validation.
 //!
 //! Tests TaskOutput/TriggerOutput derive macros and schema validation

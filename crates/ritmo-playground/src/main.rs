@@ -1,4 +1,5 @@
 mod cli;
+mod runner;
 
 use clap::Parser;
 use cli::{Cli, Commands, ExecutionMode};

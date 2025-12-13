@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 6.1-6.2: DAG Validation Tests
 //!
 //! Validates runtime validation catches errors like cycles and unknown dependencies.

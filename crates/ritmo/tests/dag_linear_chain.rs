@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 1.2: Linear Chain (A → B → C)
 //!
 //! Validates DAG with linear dependencies where each task depends on the previous.

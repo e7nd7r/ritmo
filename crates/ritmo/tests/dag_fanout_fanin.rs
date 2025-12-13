@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 1.3 & 1.4: Fan-Out and Fan-In Patterns
 //!
 //! Fan-Out: One task branches to multiple parallel tasks

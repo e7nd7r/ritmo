@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 3.1-3.2: Rollback Pairing and Structure
 //!
 //! Validates that rollback tasks are correctly linked to their forward tasks.

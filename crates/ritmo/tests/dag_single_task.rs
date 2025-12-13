@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 1.1: Single Task DAG
 //!
 //! Validates that a DAG with a single task compiles and works correctly.

@@ -9,10 +9,10 @@
 
 mod memory;
 
-#[cfg(feature = "postgres")]
+#[cfg(feature = "postgres-backend")]
 mod postgres;
 
 pub use memory::InMemoryBackend;
 
-#[cfg(feature = "postgres")]
+#[cfg(feature = "postgres-backend")]
 pub use postgres::PostgresBackend;

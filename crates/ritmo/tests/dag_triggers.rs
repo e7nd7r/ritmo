@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Integration tests for DAG trigger registration.
 //!
 //! Tests that the `triggers = [...]` attribute on DAGs properly registers

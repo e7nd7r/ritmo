@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Example snapshot tests for DAG task graphs.
 //!
 //! These tests demonstrate how to use insta for snapshot testing DAG structures.

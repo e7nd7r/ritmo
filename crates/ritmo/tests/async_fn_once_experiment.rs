@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Experiment: Can AsyncFnOnce replace BoxFuture for transactions?
 //!
 //! This test explores whether native async closures (Rust 1.85+) can replace

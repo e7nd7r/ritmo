@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Integration tests for trigger dispatch flow.
 //!
 //! Tests the end-to-end flow from dispatcher → scheduler → trigger execution → DAG scheduling.

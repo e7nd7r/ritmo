@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Tests for output schema validation.
 //!
 //! Verifies that the #[derive(TaskOutput)] works correctly and that

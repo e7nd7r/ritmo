@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Integration tests for StorageBackend implementations.
 //!
 //! These tests verify that both InMemoryBackend and PostgresBackend
@@ -6,11 +7,8 @@
 //! # Running Tests
 //!
 //! ```bash
-//! # Run InMemory tests only (no database needed)
-//! cargo test --test storage_backend
-//!
-//! # Run all tests including Postgres (requires DATABASE_URL)
-//! cargo test --test storage_backend --features postgres
+//! # Run all storage backend tests (requires DATABASE_URL)
+//! cargo test -p pergamini-orchestrator --test storage_backend --features integration
 //! ```
 
 mod common;
@@ -27,10 +25,9 @@ backend_tests!(memory_backend, InMemoryBackend::new(), "mem");
 // See the module docstring in memory.rs for rationale.
 
 // =============================================================================
-// PostgresBackend Tests
+// PostgresBackend Tests (requires DATABASE_URL)
 // =============================================================================
 
-#[cfg(feature = "postgres")]
 mod postgres_setup {
     use pergamini_orchestrator::storage::PostgresBackend;
     use sqlx::postgres::PgPoolOptions;
@@ -65,14 +62,12 @@ mod postgres_setup {
     }
 }
 
-#[cfg(feature = "postgres")]
 backend_tests!(
     postgres_backend,
     postgres_setup::create_postgres_backend().await,
     "pg"
 );
 
-#[cfg(feature = "postgres")]
 rollback_tests!(
     postgres_rollback,
     postgres_setup::create_postgres_backend().await,

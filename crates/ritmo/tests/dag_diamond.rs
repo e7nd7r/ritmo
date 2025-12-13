@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 1.5: Diamond Pattern
 //!
 //! Validates the diamond pattern:

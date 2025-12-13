@@ -8,13 +8,17 @@ description = "Playground CLI for testing the orchestrator"
 
 [dependencies]
 # Orchestrator
-pergamini-orchestrator = { path = "../../libs/orchestrator" }
+pergamini-orchestrator = { path = "../../libs/orchestrator", features = ["postgres-backend"] }
 
 # CLI
 clap = { version = "4", features = ["derive", "env"] }
 
 # Async runtime
 tokio.workspace = true
+tokio-util = "0.7"
+
+# Utilities
+uuid.workspace = true
 
 # Serialization
 serde.workspace = true

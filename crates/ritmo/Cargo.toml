@@ -7,7 +7,8 @@ description = "Generic DAG executor for Pergamini"
 
 [features]
 default = []
-postgres = ["sqlx", "tracing"]
+postgres-backend = ["sqlx", "tracing"]
+integration = ["postgres-backend"]
 
 [dependencies]
 # Serialization

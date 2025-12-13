@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Integration tests for full DAG flow from trigger to completion.
 //!
 //! Tests the complete flow: trigger dispatch → scheduling → task states → dependency resolution.

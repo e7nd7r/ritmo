@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 3.3-3.4: Advanced Rollback Tests
 //!
 //! Tests for rollback chain ordering and partial rollback scenarios.

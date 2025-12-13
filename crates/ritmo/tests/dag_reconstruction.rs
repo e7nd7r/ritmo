@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 7.1-7.4: Graph Reconstruction Tests
 //!
 //! Tests for serializing DAG structure to a model and reconstructing/verifying

@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 4.1-4.4: Payload Tests
 //!
 //! Validates the #[payload] attribute for defining task initial payloads.

@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Test 2.1-2.3: Complex DAG Topology Tests
 //!
 //! Tests for more complex graph structures.

@@ -1,3 +1,4 @@
+#![cfg(feature = "integration")]
 //! Integration tests for Scheduler according to DES-003-T testing scenarios.
 //!
 //! This test file implements the testing scenarios defined in
