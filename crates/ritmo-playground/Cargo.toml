@@ -11,7 +11,7 @@ description = "Playground CLI for testing the orchestrator"
 pergamini-orchestrator = { path = "../../libs/orchestrator" }
 
 # CLI
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 
 # Async runtime
 tokio.workspace = true

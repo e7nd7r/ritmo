@@ -1,0 +1,238 @@
+use clap::{Parser, Subcommand, ValueEnum};
+
+/// Orchestrator Playground CLI
+///
+/// A CLI tool for testing the orchestrator before building the console service.
+/// Supports multiple operational modes: CLI (one-shot), Server (gRPC), Pub/Sub (NATS).
+#[derive(Parser, Debug)]
+#[command(name = "orchestrator-playground")]
+#[command(version, about, long_about = None)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Commands,
+
+    /// Enable verbose output
+    #[arg(short, long, global = true)]
+    pub verbose: bool,
+
+    /// Output in JSON format
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Disable colored output
+    #[arg(long, global = true)]
+    pub no_color: bool,
+
+    /// Database URL (default: from DATABASE_URL env)
+    #[arg(long, global = true, env = "DATABASE_URL")]
+    pub db: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    // ─────────────────────────────────────────────────────────────────────────────
+    // DAEMON COMMANDS
+    // ─────────────────────────────────────────────────────────────────────────────
+    /// Start gRPC server (Server mode)
+    Server {
+        /// gRPC port
+        #[arg(long, default_value = "50051")]
+        port: u16,
+
+        /// HTTP port for health/metrics
+        #[arg(long, default_value = "8080")]
+        http_port: u16,
+
+        /// Bind address
+        #[arg(long, default_value = "0.0.0.0")]
+        host: String,
+    },
+
+    /// Start pub/sub listener (Pub/Sub mode)
+    Pubsub {
+        /// Broker URL
+        #[arg(long, default_value = "nats://localhost:4222")]
+        broker: String,
+
+        /// Subject for incoming triggers
+        #[arg(long, default_value = "triggers.>")]
+        trigger_subject: String,
+
+        /// Subject for outgoing events
+        #[arg(long, default_value = "events.>")]
+        event_subject: String,
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // CLIENT COMMANDS
+    // ─────────────────────────────────────────────────────────────────────────────
+    /// List available test DAGs
+    List {
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+
+    /// Run a DAG and watch progress
+    Run {
+        /// DAG name to run
+        dag: String,
+
+        /// JSON payload for the DAG
+        #[arg(long)]
+        payload: Option<String>,
+
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+
+    /// Show execution status
+    Status {
+        /// Execution ID to check
+        run_id: String,
+
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+
+    /// Resume a failed execution
+    Resume {
+        /// Execution ID to resume
+        run_id: String,
+
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+
+    /// Cancel a running execution
+    Cancel {
+        /// Execution ID to cancel
+        run_id: String,
+
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+
+    /// Show recent executions
+    History {
+        /// Maximum number of entries to show
+        #[arg(long, default_value = "10")]
+        limit: usize,
+
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+
+    /// Fire a trigger manually
+    Trigger {
+        /// Trigger name
+        name: String,
+
+        /// Trigger payload
+        #[arg(long)]
+        payload: Option<String>,
+
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // TEST SUITE COMMANDS
+    // ─────────────────────────────────────────────────────────────────────────────
+    /// Run test suite scenarios
+    Test {
+        /// Test suite to run
+        suite: TestSuite,
+
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // STRESS/CHAOS COMMANDS
+    // ─────────────────────────────────────────────────────────────────────────────
+    /// Run stress test (high load)
+    Stress {
+        /// Stress test scenario
+        scenario: String,
+
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+
+    /// Run chaos test (inject failures)
+    Chaos {
+        /// Chaos test scenario
+        scenario: String,
+
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
+}
+
+/// Execution mode arguments (shared by client commands)
+#[derive(Parser, Debug, Clone)]
+pub struct ExecutionModeArgs {
+    /// Execution mode
+    #[arg(long, default_value = "local")]
+    pub mode: ExecutionMode,
+
+    /// Server host (for server mode)
+    #[arg(long, default_value = "localhost")]
+    pub host: String,
+
+    /// Server port (for server mode)
+    #[arg(long, default_value = "50051")]
+    pub port: u16,
+}
+
+/// Execution mode for client commands
+#[derive(ValueEnum, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExecutionMode {
+    /// Execute locally - runs scheduler in-process
+    #[default]
+    Local,
+    /// Execute via gRPC server
+    Server,
+}
+
+/// Test suite options
+#[derive(ValueEnum, Debug, Clone, Copy)]
+pub enum TestSuite {
+    /// Run basic execution scenarios (5 tests)
+    Basic,
+    /// Run failure/recovery scenarios (13 tests)
+    Recovery,
+    /// Run concurrency scenarios (6 tests)
+    Concurrency,
+    /// Run trigger/dispatcher scenarios (7 tests)
+    Triggers,
+    /// Run event/messaging scenarios (7 tests)
+    Events,
+    /// Run DAG versioning scenarios (11 tests)
+    Versioning,
+    /// Run storage/persistence scenarios (6 tests)
+    Storage,
+    /// Run executor/worker scenarios (6 tests)
+    Executor,
+    /// Run API ergonomics scenarios (8 tests, interactive)
+    Ergonomics,
+    /// Run all test scenarios (~85 tests)
+    All,
+}
+
+impl std::fmt::Display for TestSuite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TestSuite::Basic => write!(f, "basic"),
+            TestSuite::Recovery => write!(f, "recovery"),
+            TestSuite::Concurrency => write!(f, "concurrency"),
+            TestSuite::Triggers => write!(f, "triggers"),
+            TestSuite::Events => write!(f, "events"),
+            TestSuite::Versioning => write!(f, "versioning"),
+            TestSuite::Storage => write!(f, "storage"),
+            TestSuite::Executor => write!(f, "executor"),
+            TestSuite::Ergonomics => write!(f, "ergonomics"),
+            TestSuite::All => write!(f, "all"),
+        }
+    }
+}
