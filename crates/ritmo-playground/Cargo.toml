@@ -1,0 +1,32 @@
+[package]
+name = "orchestrator-playground"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Playground CLI for testing the orchestrator"
+
+[dependencies]
+# Orchestrator
+pergamini-orchestrator = { path = "../../libs/orchestrator" }
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Async runtime
+tokio.workspace = true
+
+# Serialization
+serde.workspace = true
+serde_json.workspace = true
+
+# Error handling
+color-eyre.workspace = true
+thiserror.workspace = true
+
+# Observability
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# Configuration
+dotenvy.workspace = true
