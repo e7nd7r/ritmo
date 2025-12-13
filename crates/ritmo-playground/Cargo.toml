@@ -34,3 +34,7 @@ tracing-subscriber.workspace = true
 
 # Configuration
 dotenvy.workspace = true
+
+# Progress display
+indicatif = "0.17"
+colored = "2"
