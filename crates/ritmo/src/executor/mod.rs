@@ -61,7 +61,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::dag::Task;
-use crate::events::Event;
+use crate::events::{AckError, Event};
 
 // ============================================================================
 // EventReceiver - Wrapper for event channel
@@ -192,6 +192,25 @@ pub trait Executor: Send + Sync + 'static {
     /// the receiver through this method. Events flow:
     /// Worker → Transport → Executor (internal forwarding) → EventReceiver → Scheduler
     fn events(&self) -> &EventReceiver;
+
+    /// Send an acknowledgment to a worker for a specific request.
+    ///
+    /// Called by the Scheduler after persisting state to acknowledge
+    /// that an event was processed. The Executor looks up which worker
+    /// sent the original request and relays the ack via transport.
+    ///
+    /// # Arguments
+    /// * `request_id` - The request_id of the event being acknowledged
+    /// * `result` - Ok(()) for success, or an AckError
+    ///
+    /// # Returns
+    /// * `Ok(())` - Ack was sent (or worker not found, which is fine)
+    /// * `Err(ExecutorError)` - Transport failure
+    async fn send_ack(
+        &self,
+        request_id: Uuid,
+        result: Result<(), AckError>,
+    ) -> Result<(), ExecutorError>;
 }
 
 // ============================================================================

@@ -485,11 +485,18 @@ impl TaskState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
-    /// Task waiting to be executed.
+    /// Task waiting to be executed (dependencies not met or not yet dispatched).
     #[default]
     Pending,
 
-    /// Task currently executing.
+    /// Task dispatched to Worker, waiting for confirmation.
+    ///
+    /// The Scheduler has sent a TaskAssignment but hasn't received
+    /// TaskStarted from the Worker yet. If a task stays in this state
+    /// too long, the Worker may have crashed or never received it.
+    Scheduled,
+
+    /// Task confirmed running by Worker (TaskStarted received).
     Running,
 
     /// Task completed successfully.
@@ -507,6 +514,7 @@ impl TaskStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
             TaskStatus::Pending => "pending",
+            TaskStatus::Scheduled => "scheduled",
             TaskStatus::Running => "running",
             TaskStatus::Completed => "completed",
             TaskStatus::Failed => "failed",
@@ -540,6 +548,7 @@ impl std::str::FromStr for TaskStatus {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "pending" => Ok(TaskStatus::Pending),
+            "scheduled" => Ok(TaskStatus::Scheduled),
             "running" => Ok(TaskStatus::Running),
             "completed" => Ok(TaskStatus::Completed),
             "failed" => Ok(TaskStatus::Failed),

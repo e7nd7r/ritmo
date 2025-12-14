@@ -75,10 +75,11 @@ pub use orchestration::{
     check_execution_status, find_next_rollback_task, find_ready_tasks, find_rollback_tasks,
     get_input_schema_mismatch_tasks, get_schema_mismatch_tasks, handle_dag_failure,
     initialize_execution, initialize_execution_with_id, is_rollback_complete, load_task_states,
-    mark_task_completed, mark_task_failed, mark_task_running, prepare_for_retry, reset_for_retry,
-    update_execution_progress, update_execution_status, update_task_state, validate_compatibility,
-    validate_input_schemas, validate_result_schemas, CompatibilityResult, FailureAction,
-    DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION, TASK_STATES_COLLECTION,
+    mark_task_completed, mark_task_failed, mark_task_scheduled, mark_task_started,
+    prepare_for_retry, reset_for_retry, update_execution_progress, update_execution_status,
+    update_task_state, validate_compatibility, validate_input_schemas, validate_result_schemas,
+    CompatibilityResult, FailureAction, DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION,
+    TASK_STATES_COLLECTION,
 };
 pub use state::{
     ActiveExecution, AttemptStatus, DagExecution, DagStatus, ParseStatusError, TaskAttempt,
@@ -424,8 +425,23 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
     }
 
     /// Handle a single event from the Executor.
+    ///
+    /// After processing events that require acknowledgment (TaskStarted,
+    /// TaskCompleted, TaskFailed), sends an ack back to the Worker via
+    /// the Executor's transport.
     async fn handle_event(&self, event: &Event) -> DagResult<()> {
-        match event {
+        // Extract request_id for events that need acknowledgment
+        let request_id = event.request_id();
+
+        let result = match event {
+            Event::TaskStarted {
+                execution_id,
+                task_name,
+                ..
+            } => {
+                // Transition task from Scheduled to Running
+                self.handle_task_started(*execution_id, task_name).await
+            }
             Event::TaskCompleted {
                 execution_id,
                 task_name,
@@ -433,7 +449,7 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
                 ..
             } => {
                 self.handle_task_completed(*execution_id, task_name, result.clone())
-                    .await?;
+                    .await
             }
             Event::TaskFailed {
                 execution_id,
@@ -446,12 +462,56 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
                 // Only update state if not retrying (Worker handles retries internally)
                 if !will_retry {
                     self.handle_task_failed(*execution_id, task_name, error.clone(), *attempt)
-                        .await?;
+                        .await
+                } else {
+                    Ok(())
                 }
             }
             _ => {
                 // Forward other events to message channel
                 self.send_task_message(event.clone());
+                Ok(())
+            }
+        };
+
+        // Send ack for events that have request_ids
+        if let Some(req_id) = request_id {
+            let ack_result = match &result {
+                Ok(()) => Ok(()),
+                Err(e) => Err(crate::events::AckError::StorageError(e.to_string())),
+            };
+            // Ignore send_ack errors - worker may have disconnected
+            let _ = self.executor.send_ack(req_id, ack_result).await;
+        }
+
+        result
+    }
+
+    /// Handle a TaskStarted event by transitioning task from Scheduled to Running.
+    async fn handle_task_started(
+        &self,
+        execution_id: ExecutionId,
+        task_name: &str,
+    ) -> DagResult<()> {
+        use crate::storage::Filter;
+
+        // Find the task state for this execution and task name
+        let filter = Filter::and(vec![
+            Filter::eq("dag_execution_id", execution_id.to_string()),
+            Filter::eq("task_name", task_name.to_string()),
+        ]);
+
+        let task_states: Vec<TaskState> = self
+            .backend
+            .query(TASK_STATES_COLLECTION, &filter)
+            .await
+            .map_err(SchedulerError::Storage)?;
+
+        if let Some(mut task_state) = task_states.into_iter().next() {
+            // Only transition if currently Scheduled (avoid duplicate transitions)
+            if task_state.status == TaskStatus::Scheduled {
+                mark_task_started(&mut task_state);
+                update_task_state(&self.backend, &task_state).await?;
             }
         }
 
@@ -922,8 +982,8 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
             // Find task definition
             let task = dag.tasks.get(&task_id).expect("task should exist in DAG");
 
-            // Mark as running and persist
-            mark_task_running(task_state);
+            // Mark as scheduled and persist (transitions to Running on TaskStarted)
+            mark_task_scheduled(task_state);
             update_task_state(&self.backend, task_state).await?;
 
             // Create execution context
@@ -1243,6 +1303,8 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
         // Reset tasks based on their status and always_rerun flag
         for task_state in task_states {
             let should_reset = match task_state.status {
+                // Always reset Scheduled tasks (dispatched but never confirmed started)
+                TaskStatus::Scheduled => true,
                 // Always reset Running tasks (interrupted mid-execution)
                 TaskStatus::Running => true,
                 // Reset Completed tasks if they have always_rerun = true

@@ -48,7 +48,8 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::events::{AcknowledgedEvent, Event, EventSender};
+use super::state::WorkerConfig;
+use crate::events::{AckError, AcknowledgedEvent, Event, EventSender};
 use crate::registry::DagRegistry;
 use crate::transport::ClientTransport;
 
@@ -74,6 +75,14 @@ pub enum WorkerError {
     /// Failed to send event via transport.
     #[error("transport error: {0}")]
     TransportError(String),
+
+    /// Acknowledgment failed after retries.
+    #[error("ack failed: {0}")]
+    AckFailed(AckError),
+
+    /// Acknowledgment timed out after retries.
+    #[error("ack timed out after {retries} retries")]
+    AckTimeout { retries: u32 },
 }
 
 /// Worker executes tasks and reports results via transport.
@@ -89,16 +98,27 @@ pub enum WorkerError {
 ///
 /// - **One-shot mode**: Use `run_once()` for K8s Jobs that execute a single task
 /// - **Continuous mode**: Use `run()` for long-running workers that process multiple tasks
+///
+/// # Acknowledgment Flow
+///
+/// When `config.ack_timeout` is set, the Worker waits for acknowledgment from the
+/// Scheduler after sending lifecycle events (TaskStarted, TaskCompleted, TaskFailed).
+/// This ensures the Scheduler has persisted the event before the Worker proceeds.
 pub struct Worker<T: ClientTransport> {
     /// Transport for communicating with the Executor.
     transport: T,
 
     /// Registry containing task definitions for lookup.
     registry: Arc<DagRegistry>,
+
+    /// Configuration for ack waiting and retries.
+    config: WorkerConfig,
 }
 
 impl<T: ClientTransport> Worker<T> {
     /// Create a new Worker with the given transport and registry.
+    ///
+    /// Uses default WorkerConfig (no ack waiting).
     ///
     /// # Arguments
     ///
@@ -114,6 +134,31 @@ impl<T: ClientTransport> Worker<T> {
         Self {
             transport,
             registry,
+            config: WorkerConfig::default(),
+        }
+    }
+
+    /// Create a new Worker with custom configuration.
+    ///
+    /// # Arguments
+    ///
+    /// * `transport` - The transport for communicating with the Executor
+    /// * `registry` - The registry containing task definitions
+    /// * `config` - Configuration for ack waiting and retries
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use std::time::Duration;
+    /// let config = WorkerConfig::default()
+    ///     .with_ack_timeout(Duration::from_secs(10));
+    /// let worker = Worker::with_config(transport, Arc::new(registry), config);
+    /// ```
+    pub fn with_config(transport: T, registry: Arc<DagRegistry>, config: WorkerConfig) -> Self {
+        Self {
+            transport,
+            registry,
+            config,
         }
     }
 
@@ -125,6 +170,82 @@ impl<T: ClientTransport> Worker<T> {
     /// Get a reference to the registry.
     pub fn registry(&self) -> &DagRegistry {
         &self.registry
+    }
+
+    /// Get a reference to the worker configuration.
+    pub fn config(&self) -> &WorkerConfig {
+        &self.config
+    }
+
+    /// Wait for acknowledgment of an event with retry and timeout.
+    ///
+    /// This method implements the ack waiting logic with exponential backoff.
+    /// It waits for an EventAck with a matching request_id from the transport.
+    ///
+    /// # Arguments
+    ///
+    /// * `request_id` - The request_id to wait for
+    /// * `event_stream` - The event stream to receive acks from
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(())` - Ack received successfully
+    /// * `Err(WorkerError::AckFailed)` - Ack received but with error
+    /// * `Err(WorkerError::AckTimeout)` - Timed out waiting for ack
+    ///
+    /// # Note
+    ///
+    /// This requires the Executor and Scheduler to be configured to send acks.
+    /// Without that setup, this method will timeout.
+    #[allow(dead_code)]
+    async fn wait_for_ack(
+        &self,
+        request_id: Uuid,
+        event_stream: &mut (dyn futures::Stream<Item = Result<Event, crate::transport::TransportError>>
+                  + Send
+                  + Unpin),
+    ) -> Result<(), WorkerError> {
+        let max_retries = self.config.ack_max_retries;
+
+        for retry in 0..=max_retries {
+            let timeout = self.config.ack_timeout;
+
+            tokio::select! {
+                // Wait for ack event from transport
+                maybe_event = event_stream.next() => {
+                    match maybe_event {
+                        Some(Ok(Event::EventAck { request_id: ack_id, result, .. }))
+                            if ack_id == request_id =>
+                        {
+                            return result.map_err(WorkerError::AckFailed);
+                        }
+                        Some(Ok(_)) => {
+                            // Other event, keep waiting (recursive call or loop)
+                            continue;
+                        }
+                        Some(Err(e)) => {
+                            return Err(WorkerError::TransportError(e.to_string()));
+                        }
+                        None => {
+                            return Err(WorkerError::TransportError("event stream ended".to_string()));
+                        }
+                    }
+                }
+
+                // Timeout - apply backoff and retry
+                _ = tokio::time::sleep(timeout) => {
+                    if retry < max_retries {
+                        let backoff = self.config.calculate_backoff(retry);
+                        tokio::time::sleep(backoff).await;
+                        // Continue to next retry iteration
+                    }
+                }
+            }
+        }
+
+        Err(WorkerError::AckTimeout {
+            retries: max_retries,
+        })
     }
 
     /// Execute a single task and return its result.

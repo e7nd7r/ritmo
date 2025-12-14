@@ -44,7 +44,7 @@ use uuid::Uuid;
 
 use super::{EventReceiver, ExecutionContext, Executor, ExecutorConfig, ExecutorError};
 use crate::dag::Task;
-use crate::events::Event;
+use crate::events::{AckError, Event};
 use crate::registry::DagRegistry;
 use crate::transport::{ClientConnector, ServerTransport, WorkerId};
 use crate::worker::Worker;
@@ -82,7 +82,6 @@ where
 {
     config: ExecutorConfig,
     running_tasks: Arc<RwLock<HashMap<Uuid, RunningTask>>>,
-    #[allow(dead_code)]
     transport: Arc<S>,
     connector: C,
     registry: Arc<DagRegistry>,
@@ -92,6 +91,9 @@ where
     /// Receiver for task lifecycle events, exposed via `events()`.
     /// Wrapped in Arc for Clone support.
     event_rx: Arc<EventReceiver>,
+    /// Maps request_id to worker_id for ack routing.
+    /// Populated when events with request_ids are received from workers.
+    pending_acks: Arc<RwLock<HashMap<Uuid, WorkerId>>>,
 }
 
 impl<S, C> Clone for LocalExecutor<S, C>
@@ -108,6 +110,7 @@ where
             registry: self.registry.clone(),
             event_tx: self.event_tx.clone(),
             event_rx: self.event_rx.clone(),
+            pending_acks: self.pending_acks.clone(),
         }
     }
 }
@@ -129,18 +132,27 @@ where
         registry: Arc<DagRegistry>,
     ) -> Result<Self, ExecutorError> {
         let transport = Arc::new(transport);
+        let pending_acks = Arc::new(RwLock::new(HashMap::new()));
 
         // Create internal event channel
         let (event_tx, event_rx) = mpsc::channel(EVENT_CHANNEL_BUFFER);
         let event_rx = Arc::new(EventReceiver::new(event_rx));
 
         // Background task: forward events from transport to event_rx
+        // Also track request_id → worker_id for ack routing
         let transport_clone = transport.clone();
         let event_tx_clone = event_tx.clone();
+        let pending_acks_clone = pending_acks.clone();
         tokio::spawn(async move {
             if let Ok(mut stream) = transport_clone.recv().await {
                 while let Some(result) = stream.next().await {
                     if let Ok(worker_event) = result {
+                        // Track request_id → worker_id for ack routing
+                        if let Some(request_id) = worker_event.event.request_id() {
+                            pending_acks_clone
+                                .write()
+                                .insert(request_id, worker_event.worker_id);
+                        }
                         let _ = event_tx_clone.send(worker_event.event).await;
                     }
                 }
@@ -155,6 +167,7 @@ where
             registry,
             event_tx,
             event_rx,
+            pending_acks,
         })
     }
 
@@ -241,5 +254,30 @@ where
 
     fn events(&self) -> &EventReceiver {
         &self.event_rx
+    }
+
+    async fn send_ack(
+        &self,
+        request_id: Uuid,
+        result: Result<(), AckError>,
+    ) -> Result<(), ExecutorError> {
+        // Look up and remove the worker_id for this request
+        let worker_id = self.pending_acks.write().remove(&request_id);
+
+        if let Some(worker_id) = worker_id {
+            let event = Event::EventAck {
+                request_id,
+                result,
+                timestamp: chrono::Utc::now(),
+            };
+
+            self.transport
+                .send(event, worker_id)
+                .await
+                .map_err(|e| ExecutorError::Internal(format!("failed to send ack: {}", e)))?;
+        }
+        // If worker_id not found, the worker may have disconnected - that's OK
+
+        Ok(())
     }
 }

@@ -666,10 +666,10 @@ pub fn find_ready_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<TaskId> {
         .map(|t| t.task_id)
         .collect();
 
-    // Build set of running task IDs (to exclude from ready)
-    let running: HashSet<TaskId> = task_states
+    // Build set of in-progress task IDs (Scheduled or Running - to exclude from ready)
+    let in_progress: HashSet<TaskId> = task_states
         .iter()
-        .filter(|t| t.status == TaskStatus::Running)
+        .filter(|t| t.status == TaskStatus::Scheduled || t.status == TaskStatus::Running)
         .map(|t| t.task_id)
         .collect();
 
@@ -677,8 +677,8 @@ pub fn find_ready_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<TaskId> {
     task_states
         .iter()
         .filter(|state| {
-            // Skip running tasks
-            if running.contains(&state.task_id) {
+            // Skip tasks already scheduled or running
+            if in_progress.contains(&state.task_id) {
                 return false;
             }
 
@@ -780,10 +780,22 @@ pub async fn update_task_state<B: StorageBackend>(
     Ok(())
 }
 
-/// Mark a task as running.
-pub fn mark_task_running(task_state: &mut TaskState) {
-    task_state.status = TaskStatus::Running;
+/// Mark a task as scheduled (dispatched to Worker, waiting for confirmation).
+///
+/// Called when the Scheduler dispatches a task to the Executor.
+/// The task transitions to Running when TaskStarted is received.
+pub fn mark_task_scheduled(task_state: &mut TaskState) {
+    task_state.status = TaskStatus::Scheduled;
     task_state.current_attempt += 1;
+    // Note: started_at is set when TaskStarted is received (mark_task_started)
+}
+
+/// Mark a task as started (Worker confirmed execution began).
+///
+/// Called when TaskStarted event is received from the Worker.
+/// Transitions task from Scheduled to Running.
+pub fn mark_task_started(task_state: &mut TaskState) {
+    task_state.status = TaskStatus::Running;
     task_state.started_at = Some(Utc::now());
 }
 
@@ -940,8 +952,8 @@ pub fn find_next_rollback_task(
         if let Some(state) = task_states.iter().find(|t| t.task_id == *rollback_id) {
             match state.status {
                 TaskStatus::Pending => return Some(*rollback_id),
-                TaskStatus::Running => return None, // Wait for current to finish
-                TaskStatus::Completed => continue,  // Already done, try next
+                TaskStatus::Scheduled | TaskStatus::Running => return None, // Wait for current to finish
+                TaskStatus::Completed => continue, // Already done, try next
                 TaskStatus::Failed | TaskStatus::Skipped => continue, // Skip failed/skipped
             }
         }
@@ -1514,15 +1526,33 @@ mod tests {
     // ========================================================================
 
     #[test]
-    fn test_mark_task_running() {
+    fn test_mark_task_scheduled() {
         let dag = create_simple_dag();
         let execution_id = Uuid::now_v7();
         let mut task_states = create_test_task_states(&dag, execution_id);
 
-        mark_task_running(&mut task_states[0]);
+        mark_task_scheduled(&mut task_states[0]);
+
+        assert_eq!(task_states[0].status, TaskStatus::Scheduled);
+        assert_eq!(task_states[0].current_attempt, 1);
+        // started_at is NOT set until TaskStarted is received
+        assert!(task_states[0].started_at.is_none());
+    }
+
+    #[test]
+    fn test_mark_task_started() {
+        let dag = create_simple_dag();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // First schedule the task
+        mark_task_scheduled(&mut task_states[0]);
+        assert_eq!(task_states[0].status, TaskStatus::Scheduled);
+
+        // Then mark it as started
+        mark_task_started(&mut task_states[0]);
 
         assert_eq!(task_states[0].status, TaskStatus::Running);
-        assert_eq!(task_states[0].current_attempt, 1);
         assert!(task_states[0].started_at.is_some());
     }
 

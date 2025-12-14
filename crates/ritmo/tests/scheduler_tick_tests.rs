@@ -257,10 +257,10 @@ async fn test_scheduler_tick_executes_ready_tasks() {
     let work_done = scheduler.tick(&exec_uuid).await.unwrap();
     assert!(work_done, "tick should have dispatched work");
 
-    // Verify task_a is now Running
+    // Verify task_a is now Scheduled (transitions to Running on TaskStarted)
     let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
     let task_a = tasks.iter().find(|t| t.task_name == "tick_task_a").unwrap();
-    assert_eq!(task_a.status, TaskStatus::Running);
+    assert_eq!(task_a.status, TaskStatus::Scheduled);
 
     // task_b and task_c should still be Pending
     let task_b = tasks.iter().find(|t| t.task_name == "tick_task_b").unwrap();
@@ -290,7 +290,7 @@ async fn test_scheduler_tick_respects_dependencies() {
         .iter()
         .find(|t| t.task_name == "diamond_root")
         .unwrap();
-    assert_eq!(root.status, TaskStatus::Running);
+    assert_eq!(root.status, TaskStatus::Scheduled);
 
     // left and right should still be Pending (waiting for root)
     let left = tasks
@@ -332,9 +332,9 @@ async fn test_scheduler_tick_respects_dependencies() {
         .find(|t| t.task_name == "diamond_join")
         .unwrap();
 
-    // Both left and right should be Running
-    assert_eq!(left.status, TaskStatus::Running);
-    assert_eq!(right.status, TaskStatus::Running);
+    // Both left and right should be Scheduled
+    assert_eq!(left.status, TaskStatus::Scheduled);
+    assert_eq!(right.status, TaskStatus::Scheduled);
     // join should still be Pending (waiting for both left and right)
     assert_eq!(join.status, TaskStatus::Pending);
 
@@ -378,7 +378,7 @@ async fn test_scheduler_tick_respects_dependencies() {
         .iter()
         .find(|t| t.task_name == "diamond_join")
         .unwrap();
-    assert_eq!(join.status, TaskStatus::Running);
+    assert_eq!(join.status, TaskStatus::Scheduled);
 }
 
 /// Test that tick() handles task failure correctly.
@@ -501,13 +501,13 @@ async fn test_scheduler_dag_retry_keeps_running() {
     tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
     scheduler.process_events().await.unwrap();
 
-    // task_b stays Running (Worker handles retry internally, scheduler doesn't change state)
+    // task_b stays Scheduled (Worker handles retry internally, scheduler doesn't change state)
     let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
     let task_b = tasks.iter().find(|t| t.task_name == "tick_task_b").unwrap();
     assert_eq!(
         task_b.status,
-        TaskStatus::Running,
-        "task should stay Running while Worker retries"
+        TaskStatus::Scheduled,
+        "task should stay Scheduled while Worker retries"
     );
 
     // DAG should still be Running (not failed yet)
