@@ -25,7 +25,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::executor::Worker;
+//! use pergamini_orchestrator::worker::Worker;
 //! use pergamini_orchestrator::transport::WebSocketClientTransport;
 //! use pergamini_orchestrator::registry::DagRegistry;
 //!
@@ -327,12 +327,14 @@ impl<T: ClientTransport> Worker<T> {
             })?;
 
         // Emit TaskStarted event
+        let started_request_id = Uuid::now_v7();
         let started_event = Event::TaskStarted {
             execution_id,
             dag_name: dag_name.to_string(),
             task_id,
             task_name: task_name.to_string(),
             attempt_id,
+            request_id: started_request_id,
             attempt,
             max_attempts,
             payload: payload.clone(),
@@ -343,6 +345,8 @@ impl<T: ClientTransport> Worker<T> {
             .send(started_event)
             .await
             .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+        // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
 
         // Create event sender for task execution
         let (tx, mut _rx) = mpsc::channel::<AcknowledgedEvent>(16);
@@ -362,12 +366,14 @@ impl<T: ClientTransport> Worker<T> {
         match result {
             Ok(output) => {
                 // Emit TaskCompleted event
+                let completed_request_id = Uuid::now_v7();
                 let completed_event = Event::TaskCompleted {
                     execution_id,
                     dag_name: dag_name.to_string(),
                     task_id,
                     task_name: task_name.to_string(),
                     attempt_id,
+                    request_id: completed_request_id,
                     attempt,
                     result: output.clone(),
                     payload,
@@ -379,18 +385,22 @@ impl<T: ClientTransport> Worker<T> {
                     .await
                     .map_err(|e| WorkerError::TransportError(e.to_string()))?;
 
+                // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
+
                 Ok(output)
             }
             Err(task_error) => {
                 let error_message = task_error.to_string();
 
                 // Emit TaskFailed event
+                let failed_request_id = Uuid::now_v7();
                 let failed_event = Event::TaskFailed {
                     execution_id,
                     dag_name: dag_name.to_string(),
                     task_id,
                     task_name: task_name.to_string(),
                     attempt_id,
+                    request_id: failed_request_id,
                     error: error_message.clone(),
                     attempt,
                     max_attempts,
@@ -403,6 +413,8 @@ impl<T: ClientTransport> Worker<T> {
                     .send(failed_event)
                     .await
                     .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+                // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
 
                 Err(WorkerError::TaskFailed(error_message))
             }

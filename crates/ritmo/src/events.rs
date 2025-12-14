@@ -17,7 +17,7 @@ use uuid::Uuid;
 const DEFAULT_ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Error returned when acknowledgment fails.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error, Serialize, Deserialize)]
 pub enum AckError {
     /// The channel was closed before the event could be sent.
     #[error("channel closed")]
@@ -34,6 +34,10 @@ pub enum AckError {
     /// Timeout waiting for acknowledgment.
     #[error("timeout waiting for acknowledgment")]
     Timeout,
+
+    /// Storage/persistence error.
+    #[error("storage error: {0}")]
+    StorageError(String),
 }
 
 /// Events emitted by the orchestrator.
@@ -85,6 +89,8 @@ pub enum Event {
         task_name: String,
         /// Unique identifier for this specific attempt.
         attempt_id: Uuid,
+        /// Unique identifier for this request (for ack correlation).
+        request_id: Uuid,
         attempt: u32,
         max_attempts: u32,
         payload: serde_json::Value,
@@ -99,6 +105,8 @@ pub enum Event {
         task_name: String,
         /// Unique identifier for this specific attempt.
         attempt_id: Uuid,
+        /// Unique identifier for this request (for ack correlation).
+        request_id: Uuid,
         attempt: u32,
         result: serde_json::Value,
         payload: serde_json::Value,
@@ -113,6 +121,8 @@ pub enum Event {
         task_name: String,
         /// Unique identifier for this specific attempt.
         attempt_id: Uuid,
+        /// Unique identifier for this request (for ack correlation).
+        request_id: Uuid,
         error: String,
         attempt: u32,
         max_attempts: u32,
@@ -165,11 +175,64 @@ pub enum Event {
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
     },
+
+    /// Event acknowledgment from Scheduler to Worker.
+    ///
+    /// Sent by the Executor (via ServerTransport) after the Scheduler has
+    /// persisted state in a transaction. The Worker uses this to confirm
+    /// that its event was processed.
+    EventAck {
+        /// The request_id of the event being acknowledged.
+        request_id: Uuid,
+        /// Result of the acknowledgment (Ok or error).
+        #[serde(with = "ack_result_serde")]
+        result: Result<(), AckError>,
+        timestamp: DateTime<Utc>,
+    },
+}
+
+/// Custom serde for Result<(), AckError> since Result doesn't derive Serialize/Deserialize.
+mod ack_result_serde {
+    use super::AckError;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "status", content = "error")]
+    enum AckResultRepr {
+        #[serde(rename = "ok")]
+        Ok,
+        #[serde(rename = "error")]
+        Err(AckError),
+    }
+
+    pub fn serialize<S>(value: &Result<(), AckError>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let repr = match value {
+            Ok(()) => AckResultRepr::Ok,
+            Err(e) => AckResultRepr::Err(e.clone()),
+        };
+        repr.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Result<(), AckError>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let repr = AckResultRepr::deserialize(deserializer)?;
+        Ok(match repr {
+            AckResultRepr::Ok => Ok(()),
+            AckResultRepr::Err(e) => Err(e),
+        })
+    }
 }
 
 impl Event {
     /// Get the execution ID for this event.
-    pub fn execution_id(&self) -> Uuid {
+    ///
+    /// Returns `None` for `EventAck` which doesn't have an execution ID.
+    pub fn execution_id(&self) -> Option<Uuid> {
         match self {
             Event::DagStarted { execution_id, .. }
             | Event::DagCompleted { execution_id, .. }
@@ -179,12 +242,15 @@ impl Event {
             | Event::TaskFailed { execution_id, .. }
             | Event::TaskRetrying { execution_id, .. }
             | Event::TaskMessage { execution_id, .. }
-            | Event::TaskAssignment { execution_id, .. } => *execution_id,
+            | Event::TaskAssignment { execution_id, .. } => Some(*execution_id),
+            Event::EventAck { .. } => None,
         }
     }
 
     /// Get the DAG name for this event.
-    pub fn dag_name(&self) -> &str {
+    ///
+    /// Returns `None` for `EventAck` which doesn't have a DAG name.
+    pub fn dag_name(&self) -> Option<&str> {
         match self {
             Event::DagStarted { dag_name, .. }
             | Event::DagCompleted { dag_name, .. }
@@ -194,7 +260,8 @@ impl Event {
             | Event::TaskFailed { dag_name, .. }
             | Event::TaskRetrying { dag_name, .. }
             | Event::TaskMessage { dag_name, .. }
-            | Event::TaskAssignment { dag_name, .. } => dag_name,
+            | Event::TaskAssignment { dag_name, .. } => Some(dag_name),
+            Event::EventAck { .. } => None,
         }
     }
 
@@ -209,8 +276,27 @@ impl Event {
             | Event::TaskFailed { timestamp, .. }
             | Event::TaskRetrying { timestamp, .. }
             | Event::TaskMessage { timestamp, .. }
-            | Event::TaskAssignment { timestamp, .. } => *timestamp,
+            | Event::TaskAssignment { timestamp, .. }
+            | Event::EventAck { timestamp, .. } => *timestamp,
         }
+    }
+
+    /// Get the request ID for this event (for ack correlation).
+    ///
+    /// Returns `Some` for task lifecycle events and `EventAck`, `None` otherwise.
+    pub fn request_id(&self) -> Option<Uuid> {
+        match self {
+            Event::TaskStarted { request_id, .. }
+            | Event::TaskCompleted { request_id, .. }
+            | Event::TaskFailed { request_id, .. }
+            | Event::EventAck { request_id, .. } => Some(*request_id),
+            _ => None,
+        }
+    }
+
+    /// Check if this event is an acknowledgment.
+    pub fn is_ack(&self) -> bool {
+        matches!(self, Event::EventAck { .. })
     }
 }
 
@@ -502,8 +588,68 @@ mod tests {
             timestamp: Utc::now(),
         };
 
-        assert_eq!(event.execution_id(), execution_id);
-        assert_eq!(event.dag_name(), "test_dag");
+        assert_eq!(event.execution_id(), Some(execution_id));
+        assert_eq!(event.dag_name(), Some("test_dag"));
+    }
+
+    #[test]
+    fn test_event_ack() {
+        let request_id = Uuid::now_v7();
+        let event = Event::EventAck {
+            request_id,
+            result: Ok(()),
+            timestamp: Utc::now(),
+        };
+
+        assert_eq!(event.execution_id(), None);
+        assert_eq!(event.dag_name(), None);
+        assert_eq!(event.request_id(), Some(request_id));
+        assert!(event.is_ack());
+    }
+
+    #[test]
+    fn test_event_ack_error() {
+        let request_id = Uuid::now_v7();
+        let event = Event::EventAck {
+            request_id,
+            result: Err(AckError::StorageError("db error".to_string())),
+            timestamp: Utc::now(),
+        };
+
+        // Test serialization roundtrip
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"type\":\"event_ack\""));
+        assert!(json.contains("\"status\":\"error\""));
+
+        let deserialized: Event = serde_json::from_str(&json).unwrap();
+        if let Event::EventAck { result, .. } = deserialized {
+            assert!(matches!(result, Err(AckError::StorageError(_))));
+        } else {
+            panic!("Expected EventAck");
+        }
+    }
+
+    #[test]
+    fn test_task_started_request_id() {
+        let execution_id = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
+        let attempt_id = Uuid::now_v7();
+        let request_id = Uuid::now_v7();
+        let event = Event::TaskStarted {
+            execution_id,
+            dag_name: "test_dag".to_string(),
+            task_id,
+            task_name: "test".to_string(),
+            attempt_id,
+            request_id,
+            attempt: 1,
+            max_attempts: 3,
+            payload: json!({}),
+            timestamp: Utc::now(),
+        };
+
+        assert_eq!(event.request_id(), Some(request_id));
+        assert!(!event.is_ack());
     }
 
     #[test]

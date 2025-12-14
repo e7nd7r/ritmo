@@ -42,11 +42,12 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{EventReceiver, ExecutionContext, Executor, ExecutorConfig, ExecutorError, Worker};
+use super::{EventReceiver, ExecutionContext, Executor, ExecutorConfig, ExecutorError};
 use crate::dag::Task;
 use crate::events::Event;
 use crate::registry::DagRegistry;
 use crate::transport::{ClientConnector, ServerTransport, WorkerId};
+use crate::worker::Worker;
 
 /// Default channel buffer size for event forwarding.
 const EVENT_CHANNEL_BUFFER: usize = 1000;

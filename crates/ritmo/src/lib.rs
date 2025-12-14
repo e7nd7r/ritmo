@@ -45,6 +45,7 @@ pub mod test_utils;
 pub mod transport;
 pub mod trigger;
 pub mod types;
+pub mod worker;
 
 pub use dag::*;
 pub use dispatcher::{
