@@ -78,10 +78,11 @@ pub use orchestration::{
     mark_task_completed, mark_task_failed, mark_task_running, prepare_for_retry, reset_for_retry,
     update_execution_progress, update_execution_status, update_task_state, validate_compatibility,
     validate_input_schemas, validate_result_schemas, CompatibilityResult, FailureAction,
-    DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
+    DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION, TASK_STATES_COLLECTION,
 };
 pub use state::{
-    ActiveExecution, DagExecution, DagStatus, ParseStatusError, TaskState, TaskStatus,
+    ActiveExecution, AttemptStatus, DagExecution, DagStatus, ParseStatusError, TaskAttempt,
+    TaskState, TaskStatus,
 };
 
 use tokio::sync::mpsc;
@@ -596,12 +597,14 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
     /// );
     /// scheduler.send_task_message(event);
     /// ```
+    #[allow(clippy::too_many_arguments)]
     pub fn create_task_message(
         &self,
         execution_id: ExecutionId,
         dag_name: &str,
         task_id: uuid::Uuid,
         task_name: &str,
+        attempt_id: uuid::Uuid,
         message_type: &str,
         payload: serde_json::Value,
     ) -> Event {
@@ -610,6 +613,7 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
             dag_name: dag_name.to_string(),
             task_id,
             task_name: task_name.to_string(),
+            attempt_id,
             message_type: message_type.to_string(),
             payload,
             timestamp: chrono::Utc::now(),
@@ -624,12 +628,14 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
     ///
     /// * `true` if the message was sent successfully
     /// * `false` if no sender configured, channel full, or channel closed
+    #[allow(clippy::too_many_arguments)]
     pub fn emit_task_message(
         &self,
         execution_id: ExecutionId,
         dag_name: &str,
         task_id: uuid::Uuid,
         task_name: &str,
+        attempt_id: uuid::Uuid,
         message_type: &str,
         payload: serde_json::Value,
     ) -> bool {
@@ -638,6 +644,7 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
             dag_name,
             task_id,
             task_name,
+            attempt_id,
             message_type,
             payload,
         );
@@ -925,7 +932,7 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
                 &execution.dag_name,
                 task_state.id, // Use TaskState's UUID
                 &task_state.task_name,
-                task_state.attempt,
+                task_state.current_attempt,
                 task.retry_config.max_attempts,
                 None, // Use executor default timeout
                 CancellationToken::new(),
@@ -943,7 +950,7 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
                     mark_task_failed(
                         task_state,
                         format!("executor error: {}", executor_err),
-                        task_state.attempt,
+                        task_state.current_attempt,
                     );
                     update_task_state(&self.backend, task_state).await?;
                 }
@@ -1204,7 +1211,8 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
                 updated.completed_at = None;
                 updated.result = None;
                 updated.error = None;
-                updated.attempt = 0;
+                updated.current_attempt = 0;
+                updated.current_attempt_id = None;
 
                 self.backend
                     .set(TASK_STATES_COLLECTION, &updated.storage_key(), &updated)
@@ -1250,7 +1258,8 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
                 updated.completed_at = None;
                 updated.result = None;
                 updated.error = None;
-                updated.attempt = 0;
+                updated.current_attempt = 0;
+                updated.current_attempt_id = None;
 
                 self.backend
                     .set(TASK_STATES_COLLECTION, &updated.storage_key(), &updated)
@@ -1502,6 +1511,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
             task_name: "test".to_string(),
+            attempt_id: Uuid::now_v7(),
             message_type: "progress".to_string(),
             payload: serde_json::json!({}),
             timestamp: chrono::Utc::now(),
@@ -1524,6 +1534,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
             task_name: "test".to_string(),
+            attempt_id: Uuid::now_v7(),
             message_type: "progress".to_string(),
             payload: serde_json::json!({"percent": 50}),
             timestamp: chrono::Utc::now(),
@@ -1557,6 +1568,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
             task_name: "test".to_string(),
+            attempt_id: Uuid::now_v7(),
             message_type: "progress".to_string(),
             payload: serde_json::json!({}),
             timestamp: chrono::Utc::now(),
@@ -1580,6 +1592,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
             task_name: "test".to_string(),
+            attempt_id: Uuid::now_v7(),
             message_type: "progress".to_string(),
             payload: serde_json::json!({}),
             timestamp: chrono::Utc::now(),
@@ -1600,12 +1613,14 @@ mod tests {
 
         let execution_id = Uuid::now_v7();
         let task_id = Uuid::now_v7();
+        let attempt_id = Uuid::now_v7();
 
         let event = scheduler.create_task_message(
             execution_id,
             "my_dag",
             task_id,
             "my_task",
+            attempt_id,
             "checkpoint",
             serde_json::json!({"step": 3}),
         );
@@ -1641,12 +1656,14 @@ mod tests {
 
         let execution_id = Uuid::now_v7();
         let task_id = Uuid::now_v7();
+        let attempt_id = Uuid::now_v7();
 
         let sent = scheduler.emit_task_message(
             execution_id,
             "worker_dag",
             task_id,
             "worker_task",
+            attempt_id,
             "status",
             serde_json::json!({"status": "running"}),
         );
@@ -1683,6 +1700,7 @@ mod tests {
             "test_dag",
             Uuid::now_v7(),
             "task",
+            Uuid::now_v7(),
             "progress",
             serde_json::json!({}),
         );
@@ -2458,7 +2476,7 @@ mod tests {
         let task_a_after = tasks_after.iter().find(|t| t.task_name == "A").unwrap();
         assert_eq!(task_a_after.status, TaskStatus::Failed);
         assert_eq!(task_a_after.error, Some("connection refused".to_string()));
-        assert_eq!(task_a_after.attempt, 3);
+        assert_eq!(task_a_after.current_attempt, 3);
         assert!(task_a_after.completed_at.is_some());
     }
 

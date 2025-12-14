@@ -409,6 +409,9 @@ pub const DAG_EXECUTIONS_COLLECTION: &str = "dag_executions";
 /// Collection name for task states in storage.
 pub const TASK_STATES_COLLECTION: &str = "task_states";
 
+/// Collection name for task attempts in storage.
+pub const TASK_ATTEMPTS_COLLECTION: &str = "task_attempts";
+
 /// Initialize a new DAG execution with all task states.
 ///
 /// Creates:
@@ -467,7 +470,8 @@ pub async fn initialize_execution<B: StorageBackend>(
             payload: task.payload.clone(),
             result: None,
             error: None,
-            attempt: 0,
+            current_attempt: 0,
+            current_attempt_id: None,
             max_attempts: task.retry_config.max_attempts,
             created_at: now,
             started_at: None,
@@ -566,7 +570,8 @@ pub async fn initialize_execution_with_id<B: StorageBackend>(
             payload: task.payload.clone(),
             result: None,
             error: None,
-            attempt: 0,
+            current_attempt: 0,
+            current_attempt_id: None,
             max_attempts: task.retry_config.max_attempts,
             created_at: now,
             started_at: None,
@@ -778,7 +783,7 @@ pub async fn update_task_state<B: StorageBackend>(
 /// Mark a task as running.
 pub fn mark_task_running(task_state: &mut TaskState) {
     task_state.status = TaskStatus::Running;
-    task_state.attempt += 1;
+    task_state.current_attempt += 1;
     task_state.started_at = Some(Utc::now());
 }
 
@@ -798,7 +803,7 @@ pub fn mark_task_completed(task_state: &mut TaskState, result: serde_json::Value
 pub fn mark_task_failed(task_state: &mut TaskState, error: String, attempt: u32) {
     task_state.status = TaskStatus::Failed;
     task_state.error = Some(error);
-    task_state.attempt = attempt;
+    task_state.current_attempt = attempt;
     task_state.completed_at = Some(Utc::now());
 }
 
@@ -1236,7 +1241,8 @@ pub fn reset_for_retry(task_states: &mut [TaskState]) {
         state.status = TaskStatus::Pending;
         state.result = None;
         state.error = None;
-        state.attempt = 0;
+        state.current_attempt = 0;
+        state.current_attempt_id = None;
         state.started_at = None;
         state.completed_at = None;
         // Update created_at to reflect retry timing
@@ -1297,7 +1303,8 @@ mod tests {
                 payload: task.payload.clone(),
                 result: None,
                 error: None,
-                attempt: 0,
+                current_attempt: 0,
+                current_attempt_id: None,
                 max_attempts: task.retry_config.max_attempts,
                 created_at: Utc::now(),
                 started_at: None,
@@ -1330,7 +1337,7 @@ mod tests {
         for state in task_states.iter_mut() {
             if state.task_id == id {
                 state.status = TaskStatus::Failed;
-                state.attempt = attempt;
+                state.current_attempt = attempt;
                 state.max_attempts = max_attempts;
                 return;
             }
@@ -1498,7 +1505,7 @@ mod tests {
         for state in &task_states {
             assert_eq!(state.dag_execution_id, execution.id);
             assert_eq!(state.status, TaskStatus::Pending);
-            assert_eq!(state.attempt, 0);
+            assert_eq!(state.current_attempt, 0);
         }
     }
 
@@ -1515,7 +1522,7 @@ mod tests {
         mark_task_running(&mut task_states[0]);
 
         assert_eq!(task_states[0].status, TaskStatus::Running);
-        assert_eq!(task_states[0].attempt, 1);
+        assert_eq!(task_states[0].current_attempt, 1);
         assert!(task_states[0].started_at.is_some());
     }
 
@@ -1543,7 +1550,7 @@ mod tests {
 
         assert_eq!(task_states[0].status, TaskStatus::Failed);
         assert_eq!(task_states[0].error, Some("Connection refused".to_string()));
-        assert_eq!(task_states[0].attempt, 3);
+        assert_eq!(task_states[0].current_attempt, 3);
         assert!(task_states[0].completed_at.is_some());
     }
 
@@ -2467,13 +2474,13 @@ mod tests {
         // Mark tasks with various states
         task_states[0].status = TaskStatus::Completed;
         task_states[0].result = Some(json!({"key": "value"}));
-        task_states[0].attempt = 2;
+        task_states[0].current_attempt = 2;
         task_states[0].started_at = Some(Utc::now());
         task_states[0].completed_at = Some(Utc::now());
 
         task_states[1].status = TaskStatus::Failed;
         task_states[1].error = Some("Connection refused".to_string());
-        task_states[1].attempt = 3;
+        task_states[1].current_attempt = 3;
 
         reset_for_retry(&mut task_states);
 
@@ -2481,7 +2488,7 @@ mod tests {
             assert_eq!(state.status, TaskStatus::Pending);
             assert!(state.result.is_none());
             assert!(state.error.is_none());
-            assert_eq!(state.attempt, 0);
+            assert_eq!(state.current_attempt, 0);
             assert!(state.started_at.is_none());
             assert!(state.completed_at.is_none());
         }
@@ -2580,7 +2587,7 @@ mod tests {
         for state in task_states.iter_mut() {
             if state.task_name == "B" {
                 state.status = TaskStatus::Failed;
-                state.attempt = 3;
+                state.current_attempt = 3;
                 state.max_attempts = 3;
                 state.error = Some("Connection refused".to_string());
             }

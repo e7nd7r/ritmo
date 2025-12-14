@@ -435,6 +435,7 @@ mod tests {
             "test_dag",
             Uuid::now_v7(),
             "my_task",
+            Uuid::now_v7(),
             json!({}),
             tx,
         );

@@ -209,6 +209,143 @@ impl std::str::FromStr for DagStatus {
     }
 }
 
+/// A single execution attempt of a task.
+///
+/// Each time a task is dispatched for execution, a new `TaskAttempt` is created.
+/// This enables idempotent event handling (events reference attempt ID) and
+/// provides a full history of all execution attempts.
+///
+/// # Example
+///
+/// ```
+/// use pergamini_orchestrator::scheduler::state::{TaskAttempt, AttemptStatus};
+/// use chrono::Utc;
+/// use uuid::Uuid;
+///
+/// let attempt = TaskAttempt {
+///     id: Uuid::now_v7(),
+///     task_state_id: Uuid::now_v7(),
+///     attempt: 1,
+///     status: AttemptStatus::Running,
+///     result: None,
+///     error: None,
+///     created_at: Utc::now(),
+///     started_at: Some(Utc::now()),
+///     completed_at: None,
+/// };
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TaskAttempt {
+    /// Unique identifier for this attempt.
+    pub id: Uuid,
+
+    /// Reference to the parent TaskState.
+    pub task_state_id: Uuid,
+
+    /// Attempt number (1-based).
+    pub attempt: u32,
+
+    /// Current status of this attempt.
+    pub status: AttemptStatus,
+
+    /// Result on success.
+    pub result: Option<serde_json::Value>,
+
+    /// Error message on failure.
+    pub error: Option<String>,
+
+    /// When this attempt was created/dispatched.
+    pub created_at: DateTime<Utc>,
+
+    /// When execution started (worker picked it up).
+    pub started_at: Option<DateTime<Utc>>,
+
+    /// When this attempt completed (success or failure).
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+impl TaskAttempt {
+    /// Check if the attempt is in a terminal state.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.status,
+            AttemptStatus::Completed | AttemptStatus::Failed | AttemptStatus::Cancelled
+        )
+    }
+
+    /// Generate storage key for this attempt.
+    ///
+    /// Format: `{task_state_id}:{attempt}`
+    pub fn storage_key(&self) -> String {
+        format!("{}:{}", self.task_state_id, self.attempt)
+    }
+}
+
+/// Status of a task attempt.
+///
+/// Represents the lifecycle states an individual attempt can be in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptStatus {
+    /// Dispatched to executor, waiting for worker.
+    #[default]
+    Dispatched,
+
+    /// Worker started execution.
+    Running,
+
+    /// Completed successfully.
+    Completed,
+
+    /// Failed (may retry with new attempt).
+    Failed,
+
+    /// Cancelled (e.g., due to DAG cancellation).
+    Cancelled,
+}
+
+impl AttemptStatus {
+    /// Get the status as a string slice.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AttemptStatus::Dispatched => "dispatched",
+            AttemptStatus::Running => "running",
+            AttemptStatus::Completed => "completed",
+            AttemptStatus::Failed => "failed",
+            AttemptStatus::Cancelled => "cancelled",
+        }
+    }
+
+    /// Check if this is a terminal state.
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            AttemptStatus::Completed | AttemptStatus::Failed | AttemptStatus::Cancelled
+        )
+    }
+}
+
+impl std::fmt::Display for AttemptStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+impl std::str::FromStr for AttemptStatus {
+    type Err = ParseStatusError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "dispatched" => Ok(AttemptStatus::Dispatched),
+            "running" => Ok(AttemptStatus::Running),
+            "completed" => Ok(AttemptStatus::Completed),
+            "failed" => Ok(AttemptStatus::Failed),
+            "cancelled" => Ok(AttemptStatus::Cancelled),
+            _ => Err(ParseStatusError(s.to_string())),
+        }
+    }
+}
+
 /// Persistent task state record.
 ///
 /// Represents the state of a single task within a DAG execution,
@@ -235,7 +372,8 @@ impl std::str::FromStr for DagStatus {
 ///     payload: serde_json::json!({}),
 ///     result: None,
 ///     error: None,
-///     attempt: 0,
+///     current_attempt: 0,
+///     current_attempt_id: None,
 ///     max_attempts: 3,
 ///     created_at: Utc::now(),
 ///     started_at: None,
@@ -291,7 +429,13 @@ pub struct TaskState {
     pub error: Option<String>,
 
     /// Current attempt number (0 = not yet attempted).
-    pub attempt: u32,
+    pub current_attempt: u32,
+
+    /// ID of the current TaskAttempt (if any).
+    ///
+    /// This is set when a task is dispatched and cleared when it completes or fails.
+    /// Used to correlate events with the specific attempt.
+    pub current_attempt_id: Option<Uuid>,
 
     /// Maximum retry attempts for this task.
     pub max_attempts: u32,
@@ -317,7 +461,7 @@ impl TaskState {
 
     /// Check if the task can be retried.
     pub fn can_retry(&self) -> bool {
-        self.attempt < self.max_attempts && matches!(self.status, TaskStatus::Failed)
+        self.current_attempt < self.max_attempts && matches!(self.status, TaskStatus::Failed)
     }
 
     /// Calculate task duration if started.
@@ -749,7 +893,8 @@ mod tests {
             payload: serde_json::json!({}),
             result: None,
             error: None,
-            attempt: 0,
+            current_attempt: 0,
+            current_attempt_id: None,
             max_attempts: 3,
             created_at: Utc::now(),
             started_at: None,
@@ -783,17 +928,17 @@ mod tests {
 
         // Can't retry while pending
         task.status = TaskStatus::Pending;
-        task.attempt = 1;
+        task.current_attempt = 1;
         assert!(!task.can_retry());
 
         // Can retry when failed and attempts remain
         task.status = TaskStatus::Failed;
-        task.attempt = 1;
+        task.current_attempt = 1;
         task.max_attempts = 3;
         assert!(task.can_retry());
 
         // Can't retry when max attempts reached
-        task.attempt = 3;
+        task.current_attempt = 3;
         assert!(!task.can_retry());
     }
 
@@ -851,6 +996,132 @@ mod tests {
         let json = serde_json::to_string(&task).unwrap();
         let parsed: TaskState = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.error, task.error);
+    }
+
+    // ========================================================================
+    // TaskAttempt Tests
+    // ========================================================================
+
+    fn create_test_attempt() -> TaskAttempt {
+        TaskAttempt {
+            id: Uuid::nil(),
+            task_state_id: Uuid::nil(),
+            attempt: 1,
+            status: AttemptStatus::Dispatched,
+            result: None,
+            error: None,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    #[test]
+    fn test_task_attempt_is_terminal() {
+        let mut attempt = create_test_attempt();
+
+        attempt.status = AttemptStatus::Dispatched;
+        assert!(!attempt.is_terminal());
+
+        attempt.status = AttemptStatus::Running;
+        assert!(!attempt.is_terminal());
+
+        attempt.status = AttemptStatus::Completed;
+        assert!(attempt.is_terminal());
+
+        attempt.status = AttemptStatus::Failed;
+        assert!(attempt.is_terminal());
+
+        attempt.status = AttemptStatus::Cancelled;
+        assert!(attempt.is_terminal());
+    }
+
+    #[test]
+    fn test_task_attempt_storage_key() {
+        let mut attempt = create_test_attempt();
+        attempt.task_state_id = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+        attempt.attempt = 3;
+
+        assert_eq!(
+            attempt.storage_key(),
+            "550e8400-e29b-41d4-a716-446655440000:3"
+        );
+    }
+
+    #[test]
+    fn test_task_attempt_serialization() {
+        let attempt = create_test_attempt();
+        let json = serde_json::to_string(&attempt).unwrap();
+        let parsed: TaskAttempt = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.attempt, attempt.attempt);
+        assert_eq!(parsed.status, attempt.status);
+    }
+
+    // ========================================================================
+    // AttemptStatus Tests
+    // ========================================================================
+
+    #[test]
+    fn test_attempt_status_default() {
+        assert_eq!(AttemptStatus::default(), AttemptStatus::Dispatched);
+    }
+
+    #[test]
+    fn test_attempt_status_as_str() {
+        assert_eq!(AttemptStatus::Dispatched.as_str(), "dispatched");
+        assert_eq!(AttemptStatus::Running.as_str(), "running");
+        assert_eq!(AttemptStatus::Completed.as_str(), "completed");
+        assert_eq!(AttemptStatus::Failed.as_str(), "failed");
+        assert_eq!(AttemptStatus::Cancelled.as_str(), "cancelled");
+    }
+
+    #[test]
+    fn test_attempt_status_display() {
+        assert_eq!(format!("{}", AttemptStatus::Running), "running");
+    }
+
+    #[test]
+    fn test_attempt_status_from_str() {
+        assert_eq!(
+            "dispatched".parse::<AttemptStatus>().unwrap(),
+            AttemptStatus::Dispatched
+        );
+        assert_eq!(
+            "running".parse::<AttemptStatus>().unwrap(),
+            AttemptStatus::Running
+        );
+        assert_eq!(
+            "completed".parse::<AttemptStatus>().unwrap(),
+            AttemptStatus::Completed
+        );
+        assert_eq!(
+            "failed".parse::<AttemptStatus>().unwrap(),
+            AttemptStatus::Failed
+        );
+        assert_eq!(
+            "cancelled".parse::<AttemptStatus>().unwrap(),
+            AttemptStatus::Cancelled
+        );
+        assert!("invalid".parse::<AttemptStatus>().is_err());
+    }
+
+    #[test]
+    fn test_attempt_status_is_terminal() {
+        assert!(!AttemptStatus::Dispatched.is_terminal());
+        assert!(!AttemptStatus::Running.is_terminal());
+        assert!(AttemptStatus::Completed.is_terminal());
+        assert!(AttemptStatus::Failed.is_terminal());
+        assert!(AttemptStatus::Cancelled.is_terminal());
+    }
+
+    #[test]
+    fn test_attempt_status_serialization() {
+        let status = AttemptStatus::Running;
+        let json = serde_json::to_string(&status).unwrap();
+        assert_eq!(json, "\"running\"");
+
+        let parsed: AttemptStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, status);
     }
 
     // ========================================================================

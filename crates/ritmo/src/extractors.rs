@@ -387,6 +387,7 @@ mod tests {
             "test_dag",
             Uuid::now_v7(),
             "test_task",
+            Uuid::now_v7(),
             json!({}),
             tx,
         );

@@ -192,6 +192,7 @@ impl<T: ClientTransport> Worker<T> {
 
         let max_attempts = task.retry_config.max_attempts;
         let attempt = 1; // run_once is always attempt 1
+        let attempt_id = Uuid::now_v7(); // Generate new attempt ID for run_once
 
         // Delegate to shared implementation
         self.execute_assigned_task(
@@ -199,6 +200,7 @@ impl<T: ClientTransport> Worker<T> {
             task_name,
             task_id,
             execution_id,
+            attempt_id,
             attempt,
             max_attempts,
             payload,
@@ -262,6 +264,7 @@ impl<T: ClientTransport> Worker<T> {
             dag_name,
             task_id,
             task_name,
+            attempt_id,
             attempt,
             max_attempts,
             payload,
@@ -275,6 +278,7 @@ impl<T: ClientTransport> Worker<T> {
                     &task_name,
                     task_id,
                     execution_id,
+                    attempt_id,
                     attempt,
                     max_attempts,
                     payload,
@@ -295,6 +299,7 @@ impl<T: ClientTransport> Worker<T> {
         task_name: &str,
         task_id: Uuid,
         execution_id: Uuid,
+        attempt_id: Uuid,
         attempt: u32,
         max_attempts: u32,
         payload: serde_json::Value,
@@ -327,6 +332,7 @@ impl<T: ClientTransport> Worker<T> {
             dag_name: dag_name.to_string(),
             task_id,
             task_name: task_name.to_string(),
+            attempt_id,
             attempt,
             max_attempts,
             payload: payload.clone(),
@@ -345,6 +351,7 @@ impl<T: ClientTransport> Worker<T> {
             dag_name,
             task_id,
             task_name,
+            attempt_id,
             payload.clone(),
             tx,
         );
@@ -360,6 +367,7 @@ impl<T: ClientTransport> Worker<T> {
                     dag_name: dag_name.to_string(),
                     task_id,
                     task_name: task_name.to_string(),
+                    attempt_id,
                     attempt,
                     result: output.clone(),
                     payload,
@@ -382,6 +390,7 @@ impl<T: ClientTransport> Worker<T> {
                     dag_name: dag_name.to_string(),
                     task_id,
                     task_name: task_name.to_string(),
+                    attempt_id,
                     error: error_message.clone(),
                     attempt,
                     max_attempts,
@@ -764,6 +773,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id,
             task_name: "success_task".to_string(),
+            attempt_id: Uuid::now_v7(),
             attempt: 1,
             max_attempts: 3,
             payload: json!({}),
@@ -798,6 +808,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
             task_name: "success_task".to_string(),
+            attempt_id: Uuid::now_v7(),
             attempt: 1,
             max_attempts: 3,
             payload: json!({}),
@@ -809,6 +820,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
             task_name: "success_task".to_string(),
+            attempt_id: Uuid::now_v7(),
             attempt: 1,
             max_attempts: 3,
             payload: json!({}),
@@ -841,6 +853,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
             task_name: "fail_task".to_string(),
+            attempt_id: Uuid::now_v7(),
             attempt: 1,
             max_attempts: 3,
             payload: json!({}),
@@ -904,6 +917,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id,
             task_name: "fail_task".to_string(),
+            attempt_id: Uuid::now_v7(),
             attempt: 2,
             max_attempts: 3,
             payload: json!({}),

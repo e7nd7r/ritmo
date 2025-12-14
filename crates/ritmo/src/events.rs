@@ -83,6 +83,8 @@ pub enum Event {
         dag_name: String,
         task_id: Uuid,
         task_name: String,
+        /// Unique identifier for this specific attempt.
+        attempt_id: Uuid,
         attempt: u32,
         max_attempts: u32,
         payload: serde_json::Value,
@@ -95,6 +97,8 @@ pub enum Event {
         dag_name: String,
         task_id: Uuid,
         task_name: String,
+        /// Unique identifier for this specific attempt.
+        attempt_id: Uuid,
         attempt: u32,
         result: serde_json::Value,
         payload: serde_json::Value,
@@ -107,6 +111,8 @@ pub enum Event {
         dag_name: String,
         task_id: Uuid,
         task_name: String,
+        /// Unique identifier for this specific attempt.
+        attempt_id: Uuid,
         error: String,
         attempt: u32,
         max_attempts: u32,
@@ -121,6 +127,8 @@ pub enum Event {
         dag_name: String,
         task_id: Uuid,
         task_name: String,
+        /// Unique identifier for the attempt being retried.
+        attempt_id: Uuid,
         attempt: u32,
         max_attempts: u32,
         delay_ms: u64,
@@ -134,6 +142,8 @@ pub enum Event {
         dag_name: String,
         task_id: Uuid,
         task_name: String,
+        /// Unique identifier for the attempt emitting the message.
+        attempt_id: Uuid,
         message_type: String,
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
@@ -148,6 +158,8 @@ pub enum Event {
         dag_name: String,
         task_id: Uuid,
         task_name: String,
+        /// Unique identifier for this specific attempt.
+        attempt_id: Uuid,
         attempt: u32,
         max_attempts: u32,
         payload: serde_json::Value,
@@ -223,6 +235,7 @@ pub struct EventSender {
     dag_name: String,
     task_id: Uuid,
     task_name: String,
+    attempt_id: Uuid,
     task_payload: serde_json::Value,
     tx: mpsc::Sender<AcknowledgedEvent>,
 }
@@ -236,6 +249,7 @@ impl EventSender {
         dag_name: impl Into<String>,
         task_id: Uuid,
         task_name: impl Into<String>,
+        attempt_id: Uuid,
         task_payload: serde_json::Value,
         tx: mpsc::Sender<AcknowledgedEvent>,
     ) -> Self {
@@ -244,6 +258,7 @@ impl EventSender {
             dag_name: dag_name.into(),
             task_id,
             task_name: task_name.into(),
+            attempt_id,
             task_payload,
             tx,
         }
@@ -286,6 +301,7 @@ impl EventSender {
             dag_name: self.dag_name.clone(),
             task_id: self.task_id,
             task_name: self.task_name.clone(),
+            attempt_id: self.attempt_id,
             message_type: message_type.into(),
             payload,
             timestamp: Utc::now(),
@@ -324,6 +340,11 @@ impl EventSender {
         &self.task_name
     }
 
+    /// Get the attempt ID this sender is associated with.
+    pub fn attempt_id(&self) -> Uuid {
+        self.attempt_id
+    }
+
     /// Get the task payload this sender was initialized with.
     pub fn task_payload(&self) -> &serde_json::Value {
         &self.task_payload
@@ -344,6 +365,7 @@ mod tests {
             "test_dag",
             Uuid::now_v7(),
             "test_task",
+            Uuid::now_v7(),
             json!({"tenant_id": "123"}),
             tx,
         );
@@ -370,6 +392,7 @@ mod tests {
             "test_dag",
             Uuid::now_v7(),
             "test_task",
+            Uuid::now_v7(),
             json!({"tenant_id": "123"}),
             tx,
         );
@@ -398,6 +421,7 @@ mod tests {
             "test_dag",
             Uuid::now_v7(),
             "test_task",
+            Uuid::now_v7(),
             json!({"tenant_id": "123"}),
             tx,
         );
@@ -418,6 +442,7 @@ mod tests {
             "test_dag",
             Uuid::now_v7(),
             "test_task",
+            Uuid::now_v7(),
             json!({"tenant_id": "123"}),
             tx,
         );
@@ -441,12 +466,14 @@ mod tests {
         let (tx, _rx) = mpsc::channel::<AcknowledgedEvent>(10);
         let execution_id = Uuid::now_v7();
         let task_id = Uuid::now_v7();
+        let attempt_id = Uuid::now_v7();
 
         let sender = EventSender::new(
             execution_id,
             "my_dag",
             task_id,
             "my_task",
+            attempt_id,
             json!({"key": "value"}),
             tx,
         );
@@ -455,6 +482,7 @@ mod tests {
         assert_eq!(sender.dag_name(), "my_dag");
         assert_eq!(sender.task_id(), task_id);
         assert_eq!(sender.task_name(), "my_task");
+        assert_eq!(sender.attempt_id(), attempt_id);
         assert_eq!(sender.task_payload(), &json!({"key": "value"}));
     }
 
@@ -462,11 +490,13 @@ mod tests {
     fn test_event_execution_id() {
         let execution_id = Uuid::now_v7();
         let task_id = Uuid::now_v7();
+        let attempt_id = Uuid::now_v7();
         let event = Event::TaskMessage {
             execution_id,
             dag_name: "test_dag".to_string(),
             task_id,
             task_name: "test".to_string(),
+            attempt_id,
             message_type: "progress".to_string(),
             payload: json!({}),
             timestamp: Utc::now(),
@@ -483,6 +513,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
             task_name: "test_task".to_string(),
+            attempt_id: Uuid::now_v7(),
             message_type: "progress".to_string(),
             payload: json!({"percent": 50}),
             timestamp: Utc::now(),
@@ -492,6 +523,7 @@ mod tests {
         assert!(json.contains("\"type\":\"task_message\""));
         assert!(json.contains("\"message_type\":\"progress\""));
         assert!(json.contains("\"dag_name\":\"test_dag\""));
+        assert!(json.contains("\"attempt_id\":"));
     }
 
     #[test]

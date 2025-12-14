@@ -420,6 +420,7 @@ mod tests {
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
             task_name: task_name.to_string(),
+            attempt_id: Uuid::now_v7(),
             attempt: 1,
             max_attempts: 3,
             payload: serde_json::json!({}),
