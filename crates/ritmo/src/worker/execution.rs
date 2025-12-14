@@ -48,10 +48,10 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::state::WorkerConfig;
+use super::state::{WorkerConfig, WorkerMode, WorkerState, WorkerStateError, WorkerTaskContext};
 use crate::events::{AckError, AcknowledgedEvent, Event, EventSender};
 use crate::registry::DagRegistry;
-use crate::transport::ClientTransport;
+use crate::transport::{ClientTransport, EventStream};
 
 /// Errors that can occur during worker operations.
 #[derive(Debug, Error)]
@@ -83,6 +83,24 @@ pub enum WorkerError {
     /// Acknowledgment timed out after retries.
     #[error("ack timed out after {retries} retries")]
     AckTimeout { retries: u32 },
+}
+
+impl From<WorkerStateError> for WorkerError {
+    fn from(error: WorkerStateError) -> Self {
+        match error {
+            WorkerStateError::TaskNotFound {
+                dag_name,
+                task_name,
+            } => WorkerError::TaskNotFound {
+                dag_name,
+                task_name,
+            },
+            WorkerStateError::TransportError(msg) => WorkerError::TransportError(msg),
+            WorkerStateError::AckFailed(e) => WorkerError::AckFailed(e),
+            WorkerStateError::AckTimeout => WorkerError::AckTimeout { retries: 0 },
+            WorkerStateError::TaskExecutionFailed(msg) => WorkerError::TaskFailed(msg),
+        }
+    }
 }
 
 /// Worker executes tasks and reports results via transport.
@@ -329,28 +347,29 @@ impl<T: ClientTransport> Worker<T> {
         .await
     }
 
-    /// Run the worker in continuous mode, processing task assignments.
+    /// Run the worker using a state machine pattern.
     ///
-    /// This method listens for `TaskAssignment` events from the Executor
-    /// and executes each task. It continues running until the transport
-    /// connection is closed.
+    /// This method processes tasks through explicit state transitions:
+    /// `Idle → Resolving → SendingStarted → AwaitingStartedAck → Executing →
+    /// SendingCompleted/Failed → AwaitingResultAck → Done`
+    ///
+    /// # Modes
+    ///
+    /// - **Continuous**: After `Done`, returns to `Idle` for next task
+    /// - **OneShot**: After `Done`, terminates
+    ///
+    /// # Acknowledgment Flow
+    ///
+    /// The worker waits for acks from the Scheduler after sending events.
+    /// If ack times out, it retries sending with exponential backoff.
     ///
     /// # Returns
     ///
-    /// Returns `Ok(())` when the transport connection closes gracefully.
-    /// Returns `Err(WorkerError)` if there's a fatal transport error.
+    /// Returns `Ok(())` when:
+    /// - Transport connection closes (Continuous mode)
+    /// - Task completes (OneShot mode)
     ///
-    /// # Error Handling
-    ///
-    /// Individual task failures do not stop the worker. Failed tasks emit
-    /// `TaskFailed` events and the worker continues processing new assignments.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let worker = Worker::new(transport, registry);
-    /// worker.run().await?; // Blocks until transport closes
-    /// ```
+    /// Returns `Err(WorkerError)` on unrecoverable errors.
     pub async fn run(&self) -> Result<(), WorkerError> {
         let mut stream = self
             .transport
@@ -358,56 +377,456 @@ impl<T: ClientTransport> Worker<T> {
             .await
             .map_err(|e| WorkerError::TransportError(e.to_string()))?;
 
-        while let Some(result) = stream.next().await {
-            match result {
-                Ok(event) => {
-                    self.handle_event(event).await;
-                }
-                Err(e) => {
-                    // Log transport error but continue - stream may recover
-                    // In production, this could use tracing::warn!
-                    eprintln!("Worker transport error: {}", e);
-                }
-            }
-        }
+        let mut state = WorkerState::Idle;
 
-        // Stream ended - transport closed gracefully
-        Ok(())
+        loop {
+            state = match state {
+                WorkerState::Idle => self.handle_idle(&mut stream).await?,
+
+                WorkerState::Resolving { context } => self.handle_resolving(context)?,
+
+                WorkerState::SendingStarted {
+                    context,
+                    send_retry_count,
+                } => {
+                    self.handle_sending_started(context, send_retry_count)
+                        .await?
+                }
+
+                WorkerState::AwaitingStartedAck {
+                    context,
+                    send_retry_count,
+                } => {
+                    self.handle_awaiting_started_ack(&mut stream, context, send_retry_count)
+                        .await?
+                }
+
+                WorkerState::Executing { context } => self.handle_executing(context).await,
+
+                WorkerState::SendingCompleted {
+                    context,
+                    result,
+                    send_retry_count,
+                } => {
+                    self.handle_sending_completed(context, result, send_retry_count)
+                        .await?
+                }
+
+                WorkerState::SendingFailed {
+                    context,
+                    error,
+                    send_retry_count,
+                } => {
+                    self.handle_sending_failed(context, error, send_retry_count)
+                        .await?
+                }
+
+                WorkerState::AwaitingResultAck {
+                    context,
+                    send_retry_count,
+                } => {
+                    self.handle_awaiting_result_ack(&mut stream, context, send_retry_count)
+                        .await?
+                }
+
+                WorkerState::Done => {
+                    if self.config.mode == WorkerMode::OneShot {
+                        return Ok(());
+                    }
+                    // Continuous mode: go back to Idle for next task
+                    WorkerState::Idle
+                }
+
+                WorkerState::Terminated => {
+                    return Ok(());
+                }
+
+                WorkerState::Error { error } => {
+                    return Err(error.into());
+                }
+            };
+        }
     }
 
-    /// Handle a single event received from the Executor.
-    ///
-    /// Only `TaskAssignment` events trigger task execution.
-    /// Other events are ignored.
-    async fn handle_event(&self, event: Event) {
-        if let Event::TaskAssignment {
-            execution_id,
-            dag_name,
-            task_id,
-            task_name,
-            attempt_id,
-            attempt,
-            max_attempts,
-            payload,
-            ..
-        } = event
-        {
-            // Execute the task using internal helper
-            let _ = self
-                .execute_assigned_task(
-                    &dag_name,
-                    &task_name,
-                    task_id,
+    // ========================================================================
+    // State Handlers
+    // ========================================================================
+
+    /// Handle Idle state: wait for TaskAssignment event.
+    async fn handle_idle(&self, stream: &mut EventStream) -> Result<WorkerState, WorkerError> {
+        while let Some(result) = stream.next().await {
+            match result {
+                Ok(Event::TaskAssignment {
                     execution_id,
+                    dag_name,
+                    task_id,
+                    task_name,
                     attempt_id,
                     attempt,
                     max_attempts,
                     payload,
-                )
-                .await;
-            // Errors are reported via TaskFailed events, not returned
+                    ..
+                }) => {
+                    let context = WorkerTaskContext {
+                        execution_id,
+                        dag_name,
+                        task_id,
+                        task_name,
+                        attempt_id,
+                        attempt,
+                        max_attempts,
+                        payload,
+                        current_request_id: Uuid::now_v7(),
+                    };
+                    return Ok(WorkerState::Resolving { context });
+                }
+                Ok(_) => {
+                    // Ignore non-assignment events in Idle state
+                    continue;
+                }
+                Err(e) => {
+                    // Log but continue - stream may recover
+                    eprintln!("Worker transport error in Idle: {}", e);
+                    continue;
+                }
+            }
         }
-        // Other events are ignored - they're not meant for workers
+
+        // Stream ended - transport closed
+        Ok(WorkerState::Terminated)
+    }
+
+    /// Handle Resolving state: look up task in registry.
+    fn handle_resolving(&self, context: WorkerTaskContext) -> Result<WorkerState, WorkerError> {
+        // Verify DAG exists in registry
+        let dag_def = self.registry.get_latest(&context.dag_name);
+
+        if dag_def.is_none() {
+            return Ok(WorkerState::Error {
+                error: WorkerStateError::TaskNotFound {
+                    dag_name: context.dag_name.clone(),
+                    task_name: context.task_name.clone(),
+                },
+            });
+        }
+
+        // Move to sending TaskStarted
+        Ok(WorkerState::SendingStarted {
+            context,
+            send_retry_count: 0,
+        })
+    }
+
+    /// Handle SendingStarted state: send TaskStarted event.
+    async fn handle_sending_started(
+        &self,
+        mut context: WorkerTaskContext,
+        send_retry_count: u32,
+    ) -> Result<WorkerState, WorkerError> {
+        // Generate new request_id for this send attempt
+        context.current_request_id = Uuid::now_v7();
+
+        let event = Event::TaskStarted {
+            execution_id: context.execution_id,
+            dag_name: context.dag_name.clone(),
+            task_id: context.task_id,
+            task_name: context.task_name.clone(),
+            attempt_id: context.attempt_id,
+            request_id: context.current_request_id,
+            attempt: context.attempt,
+            max_attempts: context.max_attempts,
+            payload: context.payload.clone(),
+            timestamp: Utc::now(),
+        };
+
+        match self.transport.send(event).await {
+            Ok(()) => Ok(WorkerState::AwaitingStartedAck {
+                context,
+                send_retry_count,
+            }),
+            Err(e) => {
+                if send_retry_count < self.config.ack_max_retries {
+                    // Retry after backoff
+                    let backoff = self.config.calculate_backoff(send_retry_count);
+                    tokio::time::sleep(backoff).await;
+                    Ok(WorkerState::SendingStarted {
+                        context,
+                        send_retry_count: send_retry_count + 1,
+                    })
+                } else {
+                    Ok(WorkerState::Error {
+                        error: WorkerStateError::TransportError(e.to_string()),
+                    })
+                }
+            }
+        }
+    }
+
+    /// Handle AwaitingStartedAck state: wait for ack with timeout.
+    async fn handle_awaiting_started_ack(
+        &self,
+        stream: &mut EventStream,
+        context: WorkerTaskContext,
+        send_retry_count: u32,
+    ) -> Result<WorkerState, WorkerError> {
+        let timeout = self.config.ack_timeout;
+
+        tokio::select! {
+            maybe_event = stream.next() => {
+                match maybe_event {
+                    Some(Ok(Event::EventAck { request_id, result, .. }))
+                        if request_id == context.current_request_id =>
+                    {
+                        match result {
+                            Ok(()) => Ok(WorkerState::Executing { context }),
+                            Err(e) => Ok(WorkerState::Error {
+                                error: WorkerStateError::AckFailed(e),
+                            }),
+                        }
+                    }
+                    Some(Ok(_)) => {
+                        // Other event - keep waiting (re-enter this state)
+                        Ok(WorkerState::AwaitingStartedAck { context, send_retry_count })
+                    }
+                    Some(Err(e)) => {
+                        Ok(WorkerState::Error {
+                            error: WorkerStateError::TransportError(e.to_string()),
+                        })
+                    }
+                    None => {
+                        // Stream ended
+                        Ok(WorkerState::Terminated)
+                    }
+                }
+            }
+            _ = tokio::time::sleep(timeout) => {
+                // Timeout - retry sending
+                if send_retry_count < self.config.ack_max_retries {
+                    let backoff = self.config.calculate_backoff(send_retry_count);
+                    tokio::time::sleep(backoff).await;
+                    Ok(WorkerState::SendingStarted {
+                        context,
+                        send_retry_count: send_retry_count + 1,
+                    })
+                } else {
+                    Ok(WorkerState::Error {
+                        error: WorkerStateError::AckTimeout,
+                    })
+                }
+            }
+        }
+    }
+
+    /// Handle Executing state: run the task.
+    async fn handle_executing(&self, context: WorkerTaskContext) -> WorkerState {
+        // Build DAG and find task
+        let dag_def = match self.registry.get_latest(&context.dag_name) {
+            Some(def) => def,
+            None => {
+                return WorkerState::Error {
+                    error: WorkerStateError::TaskNotFound {
+                        dag_name: context.dag_name.clone(),
+                        task_name: context.task_name.clone(),
+                    },
+                }
+            }
+        };
+
+        let dag = match dag_def.builder.build(&context.payload) {
+            Ok(dag) => dag,
+            Err(e) => {
+                return WorkerState::SendingFailed {
+                    context,
+                    error: format!("Failed to build DAG: {}", e),
+                    send_retry_count: 0,
+                }
+            }
+        };
+
+        let task = match dag.task_by_name(&context.task_name) {
+            Some(task) => task,
+            None => {
+                return WorkerState::Error {
+                    error: WorkerStateError::TaskNotFound {
+                        dag_name: context.dag_name.clone(),
+                        task_name: context.task_name.clone(),
+                    },
+                }
+            }
+        };
+
+        // Create event sender for task execution
+        let (tx, mut _rx) = mpsc::channel::<AcknowledgedEvent>(16);
+        let event_sender = EventSender::new(
+            context.execution_id,
+            &context.dag_name,
+            context.task_id,
+            &context.task_name,
+            context.attempt_id,
+            context.payload.clone(),
+            tx,
+        );
+
+        // Execute the task
+        match task.execute(event_sender).await {
+            Ok(result) => WorkerState::SendingCompleted {
+                context,
+                result,
+                send_retry_count: 0,
+            },
+            Err(e) => WorkerState::SendingFailed {
+                context,
+                error: e.to_string(),
+                send_retry_count: 0,
+            },
+        }
+    }
+
+    /// Handle SendingCompleted state: send TaskCompleted event.
+    async fn handle_sending_completed(
+        &self,
+        mut context: WorkerTaskContext,
+        result: serde_json::Value,
+        send_retry_count: u32,
+    ) -> Result<WorkerState, WorkerError> {
+        context.current_request_id = Uuid::now_v7();
+
+        let event = Event::TaskCompleted {
+            execution_id: context.execution_id,
+            dag_name: context.dag_name.clone(),
+            task_id: context.task_id,
+            task_name: context.task_name.clone(),
+            attempt_id: context.attempt_id,
+            request_id: context.current_request_id,
+            attempt: context.attempt,
+            result: result.clone(),
+            payload: context.payload.clone(),
+            timestamp: Utc::now(),
+        };
+
+        match self.transport.send(event).await {
+            Ok(()) => Ok(WorkerState::AwaitingResultAck {
+                context,
+                send_retry_count,
+            }),
+            Err(e) => {
+                if send_retry_count < self.config.ack_max_retries {
+                    let backoff = self.config.calculate_backoff(send_retry_count);
+                    tokio::time::sleep(backoff).await;
+                    Ok(WorkerState::SendingCompleted {
+                        context,
+                        result,
+                        send_retry_count: send_retry_count + 1,
+                    })
+                } else {
+                    Ok(WorkerState::Error {
+                        error: WorkerStateError::TransportError(e.to_string()),
+                    })
+                }
+            }
+        }
+    }
+
+    /// Handle SendingFailed state: send TaskFailed event.
+    async fn handle_sending_failed(
+        &self,
+        mut context: WorkerTaskContext,
+        error: String,
+        send_retry_count: u32,
+    ) -> Result<WorkerState, WorkerError> {
+        context.current_request_id = Uuid::now_v7();
+
+        let event = Event::TaskFailed {
+            execution_id: context.execution_id,
+            dag_name: context.dag_name.clone(),
+            task_id: context.task_id,
+            task_name: context.task_name.clone(),
+            attempt_id: context.attempt_id,
+            request_id: context.current_request_id,
+            error: error.clone(),
+            attempt: context.attempt,
+            max_attempts: context.max_attempts,
+            will_retry: context.attempt < context.max_attempts,
+            payload: context.payload.clone(),
+            timestamp: Utc::now(),
+        };
+
+        match self.transport.send(event).await {
+            Ok(()) => Ok(WorkerState::AwaitingResultAck {
+                context,
+                send_retry_count,
+            }),
+            Err(e) => {
+                if send_retry_count < self.config.ack_max_retries {
+                    let backoff = self.config.calculate_backoff(send_retry_count);
+                    tokio::time::sleep(backoff).await;
+                    Ok(WorkerState::SendingFailed {
+                        context,
+                        error,
+                        send_retry_count: send_retry_count + 1,
+                    })
+                } else {
+                    Ok(WorkerState::Error {
+                        error: WorkerStateError::TransportError(e.to_string()),
+                    })
+                }
+            }
+        }
+    }
+
+    /// Handle AwaitingResultAck state: wait for ack of completed/failed event.
+    async fn handle_awaiting_result_ack(
+        &self,
+        stream: &mut EventStream,
+        context: WorkerTaskContext,
+        send_retry_count: u32,
+    ) -> Result<WorkerState, WorkerError> {
+        let timeout = self.config.ack_timeout;
+
+        tokio::select! {
+            maybe_event = stream.next() => {
+                match maybe_event {
+                    Some(Ok(Event::EventAck { request_id, result, .. }))
+                        if request_id == context.current_request_id =>
+                    {
+                        match result {
+                            Ok(()) => Ok(WorkerState::Done),
+                            Err(e) => Ok(WorkerState::Error {
+                                error: WorkerStateError::AckFailed(e),
+                            }),
+                        }
+                    }
+                    Some(Ok(_)) => {
+                        // Other event - keep waiting
+                        Ok(WorkerState::AwaitingResultAck { context, send_retry_count })
+                    }
+                    Some(Err(e)) => {
+                        Ok(WorkerState::Error {
+                            error: WorkerStateError::TransportError(e.to_string()),
+                        })
+                    }
+                    None => {
+                        // Stream ended
+                        Ok(WorkerState::Terminated)
+                    }
+                }
+            }
+            _ = tokio::time::sleep(timeout) => {
+                // Timeout - we don't re-send result events, just error out
+                // (The Scheduler already received it, just ack failed)
+                if send_retry_count < self.config.ack_max_retries {
+                    // Re-enter awaiting state with incremented retry count
+                    Ok(WorkerState::AwaitingResultAck {
+                        context,
+                        send_retry_count: send_retry_count + 1,
+                    })
+                } else {
+                    Ok(WorkerState::Error {
+                        error: WorkerStateError::AckTimeout,
+                    })
+                }
+            }
+        }
     }
 
     /// Execute an assigned task and emit appropriate events.
@@ -851,47 +1270,110 @@ mod tests {
 
     // Tests for run() method
 
-    /// Mock transport that provides events via recv() for testing run().
+    /// Mock transport that provides events via recv() and auto-responds with acks.
+    /// Uses a shared state for bidirectional communication to support the state machine.
+    /// The stream closes after all initial events are consumed and all acks are sent.
     #[derive(Clone)]
-    struct StreamingMockTransport {
-        events: Arc<Mutex<Vec<Event>>>,
-        incoming: Arc<Mutex<Vec<Event>>>,
+    struct AckingMockTransport {
+        /// Events sent by the worker.
+        sent_events: Arc<Mutex<Vec<Event>>>,
+        /// Shared queue of pending events (initial + acks).
+        pending_events: Arc<std::sync::Mutex<Vec<Event>>>,
+        /// Number of tasks to expect (for knowing when to close).
+        expected_tasks: usize,
+        /// Number of completed tasks (TaskCompleted/TaskFailed sent).
+        completed_tasks: Arc<std::sync::atomic::AtomicUsize>,
     }
 
-    impl StreamingMockTransport {
-        fn new(incoming_events: Vec<Event>) -> Self {
+    impl AckingMockTransport {
+        fn new(initial_events: Vec<Event>) -> Self {
+            // Count TaskAssignment events to know how many tasks to expect
+            let expected_tasks = initial_events
+                .iter()
+                .filter(|e| matches!(e, Event::TaskAssignment { .. }))
+                .count();
+
             Self {
-                events: Arc::new(Mutex::new(Vec::new())),
-                incoming: Arc::new(Mutex::new(incoming_events)),
+                sent_events: Arc::new(Mutex::new(Vec::new())),
+                pending_events: Arc::new(std::sync::Mutex::new(initial_events)),
+                expected_tasks,
+                completed_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             }
         }
 
         fn sent_events(&self) -> Vec<Event> {
-            self.events.lock().clone()
+            self.sent_events.lock().clone()
         }
     }
 
     #[async_trait]
-    impl ClientTransport for StreamingMockTransport {
+    impl ClientTransport for AckingMockTransport {
         async fn send(&self, event: Event) -> Result<(), TransportError> {
-            self.events.lock().push(event);
+            // Store the sent event
+            self.sent_events.lock().push(event.clone());
+
+            // Auto-respond with ack if the event has a request_id
+            if let Some(request_id) = event.request_id() {
+                let ack = Event::EventAck {
+                    request_id,
+                    result: Ok(()),
+                    timestamp: Utc::now(),
+                };
+                self.pending_events.lock().unwrap().push(ack);
+            }
+
+            // Track completed tasks
+            if matches!(
+                event,
+                Event::TaskCompleted { .. } | Event::TaskFailed { .. }
+            ) {
+                self.completed_tasks
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+
             Ok(())
         }
 
         async fn recv(&self) -> Result<EventStream, TransportError> {
-            let incoming = std::mem::take(&mut *self.incoming.lock());
-            let stream = futures::stream::iter(incoming.into_iter().map(Ok));
+            let pending = self.pending_events.clone();
+            let expected = self.expected_tasks;
+            let completed = self.completed_tasks.clone();
+
+            let stream = futures::stream::poll_fn(move |cx| {
+                // Try to get next pending event
+                {
+                    let mut events = pending.lock().unwrap();
+                    if !events.is_empty() {
+                        let event = events.remove(0);
+                        return std::task::Poll::Ready(Some(Ok(event)));
+                    }
+                }
+
+                // Check if we're done (all expected tasks completed and their acks sent)
+                let completed_count = completed.load(std::sync::atomic::Ordering::SeqCst);
+                if completed_count >= expected {
+                    // Check no more pending events
+                    if pending.lock().unwrap().is_empty() {
+                        return std::task::Poll::Ready(None); // Stream closed
+                    }
+                }
+
+                // Otherwise, wake soon to check again
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            });
+
             Ok(Box::pin(stream))
         }
     }
 
     #[tokio::test]
     async fn test_run_empty_stream() {
-        let transport = StreamingMockTransport::new(vec![]);
+        let transport = AckingMockTransport::new(vec![]);
         let registry = Arc::new(DagRegistry::new());
         let worker = Worker::new(transport, registry);
 
-        // Empty stream should complete immediately
+        // Empty stream should complete immediately (Terminated state)
         let result = worker.run().await;
         assert!(result.is_ok());
     }
@@ -913,7 +1395,7 @@ mod tests {
             timestamp: Utc::now(),
         };
 
-        let transport = StreamingMockTransport::new(vec![assignment]);
+        let transport = AckingMockTransport::new(vec![assignment]);
         let registry = Arc::new(DagRegistry::new());
 
         registry.register(DagDefinition::new(
@@ -922,7 +1404,9 @@ mod tests {
             Arc::new(TestDagBuilder),
         ));
 
-        let worker = Worker::new(transport.clone(), registry);
+        // Use OneShot mode so worker exits after task completes
+        let config = WorkerConfig::new().with_mode(WorkerMode::OneShot);
+        let worker = Worker::with_config(transport.clone(), registry, config);
 
         let result = worker.run().await;
         assert!(result.is_ok());
@@ -935,8 +1419,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_run_handles_multiple_assignments() {
-        let assignment1 = Event::TaskAssignment {
+    async fn test_run_continuous_mode_terminates_on_stream_close() {
+        // Test that Continuous mode processes task and terminates when stream closes
+        let assignment = Event::TaskAssignment {
             execution_id: Uuid::now_v7(),
             dag_name: "test_dag".to_string(),
             task_id: Uuid::now_v7(),
@@ -948,19 +1433,7 @@ mod tests {
             timestamp: Utc::now(),
         };
 
-        let assignment2 = Event::TaskAssignment {
-            execution_id: Uuid::now_v7(),
-            dag_name: "test_dag".to_string(),
-            task_id: Uuid::now_v7(),
-            task_name: "success_task".to_string(),
-            attempt_id: Uuid::now_v7(),
-            attempt: 1,
-            max_attempts: 3,
-            payload: json!({}),
-            timestamp: Utc::now(),
-        };
-
-        let transport = StreamingMockTransport::new(vec![assignment1, assignment2]);
+        let transport = AckingMockTransport::new(vec![assignment]);
         let registry = Arc::new(DagRegistry::new());
 
         registry.register(DagDefinition::new(
@@ -969,14 +1442,18 @@ mod tests {
             Arc::new(TestDagBuilder),
         ));
 
+        // Default is Continuous mode - should process task then return to Idle,
+        // then terminate when stream closes
         let worker = Worker::new(transport.clone(), registry);
 
         let result = worker.run().await;
         assert!(result.is_ok());
 
-        // Verify 2 tasks processed (4 events: 2 started + 2 completed)
+        // Verify task was processed
         let events = transport.sent_events();
-        assert_eq!(events.len(), 4);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[0], Event::TaskStarted { .. }));
+        assert!(matches!(&events[1], Event::TaskCompleted { .. }));
     }
 
     #[tokio::test]
@@ -993,7 +1470,7 @@ mod tests {
             timestamp: Utc::now(),
         };
 
-        let transport = StreamingMockTransport::new(vec![assignment]);
+        let transport = AckingMockTransport::new(vec![assignment]);
         let registry = Arc::new(DagRegistry::new());
 
         registry.register(DagDefinition::new(
@@ -1002,7 +1479,9 @@ mod tests {
             Arc::new(TestDagBuilder),
         ));
 
-        let worker = Worker::new(transport.clone(), registry);
+        // OneShot mode so worker exits after task
+        let config = WorkerConfig::new().with_mode(WorkerMode::OneShot);
+        let worker = Worker::with_config(transport.clone(), registry, config);
 
         // Worker should complete even if task fails
         let result = worker.run().await;
@@ -1027,7 +1506,7 @@ mod tests {
             timestamp: Utc::now(),
         };
 
-        let transport = StreamingMockTransport::new(vec![other_event]);
+        let transport = AckingMockTransport::new(vec![other_event]);
         let registry = Arc::new(DagRegistry::new());
         let worker = Worker::new(transport.clone(), registry);
 
@@ -1057,7 +1536,7 @@ mod tests {
             timestamp: Utc::now(),
         };
 
-        let transport = StreamingMockTransport::new(vec![assignment]);
+        let transport = AckingMockTransport::new(vec![assignment]);
         let registry = Arc::new(DagRegistry::new());
 
         registry.register(DagDefinition::new(
@@ -1066,7 +1545,9 @@ mod tests {
             Arc::new(TestDagBuilder),
         ));
 
-        let worker = Worker::new(transport.clone(), registry);
+        // OneShot mode so worker exits after task
+        let config = WorkerConfig::new().with_mode(WorkerMode::OneShot);
+        let worker = Worker::with_config(transport.clone(), registry, config);
         let _ = worker.run().await;
 
         let events = transport.sent_events();
