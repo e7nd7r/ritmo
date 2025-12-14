@@ -519,6 +519,7 @@ pub async fn initialize_execution<B: StorageBackend>(
 /// * `dag` - The DAG to execute
 /// * `config` - Scheduler configuration
 /// * `execution_id` - The execution ID to use
+/// * `payload` - The payload used to build the DAG (stored for tick() to rebuild)
 ///
 /// # Returns
 ///
@@ -528,6 +529,7 @@ pub async fn initialize_execution_with_id<B: StorageBackend>(
     dag: &Dag,
     config: &SchedulerConfig,
     execution_id: Uuid,
+    payload: serde_json::Value,
 ) -> Result<DagExecution, SchedulerError> {
     let now = Utc::now();
 
@@ -541,7 +543,7 @@ pub async fn initialize_execution_with_id<B: StorageBackend>(
         tasks_failed: 0,
         attempt: 1,
         max_attempts: config.dag_retry.max_attempts.max(dag.max_attempts),
-        payload: serde_json::json!({}),
+        payload,
         created_at: now,
         started_at: None,
         completed_at: None,
@@ -788,9 +790,15 @@ pub fn mark_task_completed(task_state: &mut TaskState, result: serde_json::Value
 }
 
 /// Mark a task as failed with an error.
-pub fn mark_task_failed(task_state: &mut TaskState, error: String) {
+/// Mark a task as failed.
+///
+/// Sets status to Failed and records the error message and actual attempt count
+/// from the executor. This is called when `will_retry: false`, meaning the
+/// executor has exhausted all retries.
+pub fn mark_task_failed(task_state: &mut TaskState, error: String, attempt: u32) {
     task_state.status = TaskStatus::Failed;
     task_state.error = Some(error);
+    task_state.attempt = attempt;
     task_state.completed_at = Some(Utc::now());
 }
 
@@ -1531,10 +1539,11 @@ mod tests {
         let execution_id = Uuid::now_v7();
         let mut task_states = create_test_task_states(&dag, execution_id);
 
-        mark_task_failed(&mut task_states[0], "Connection refused".to_string());
+        mark_task_failed(&mut task_states[0], "Connection refused".to_string(), 3);
 
         assert_eq!(task_states[0].status, TaskStatus::Failed);
         assert_eq!(task_states[0].error, Some("Connection refused".to_string()));
+        assert_eq!(task_states[0].attempt, 3);
         assert!(task_states[0].completed_at.is_some());
     }
 

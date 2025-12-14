@@ -1,0 +1,564 @@
+#![cfg(feature = "integration")]
+//! Integration tests for Scheduler tick() behavior.
+//!
+//! Tests the scheduler's tick loop: task dispatching, dependency resolution,
+//! failure handling, DAG completion, retries, and cancellation.
+
+mod common;
+
+use std::sync::Arc;
+
+use pergamini_orchestrator::events::Event;
+use pergamini_orchestrator::scheduler::{DagStatus, Scheduler, SchedulerConfig, TaskStatus};
+use pergamini_orchestrator::storage::InMemoryBackend;
+use pergamini_orchestrator::transport::{
+    ChannelClientFactory, ChannelServerTransport, ClientTransport, WorkerId,
+};
+use pergamini_orchestrator::{
+    dag, task, EventSender, ExecutionId, TaskResult, Trigger, TriggerContext, TriggerError,
+    TriggerEvent,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::oneshot;
+
+// ============================================================================
+// Test Triggers and DAGs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TickTestInput {
+    test_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TickTestOutput {
+    test_id: String,
+    execution_id: uuid::Uuid,
+}
+
+struct TickTestTrigger;
+
+#[async_trait::async_trait]
+impl Trigger for TickTestTrigger {
+    type Input = TickTestInput;
+    type Output = TickTestOutput;
+
+    async fn execute(
+        input: Self::Input,
+        ctx: TriggerContext,
+    ) -> Result<Self::Output, TriggerError> {
+        Ok(TickTestOutput {
+            test_id: input.test_id,
+            execution_id: ctx.execution_id,
+        })
+    }
+}
+
+/// Simple linear DAG: task_a → task_b → task_c
+#[dag(name = "tick_linear", version = "1.0", triggers = [TickTestTrigger])]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TickLinearDag {
+    pub test_id: String,
+    pub execution_id: uuid::Uuid,
+}
+
+#[task(dag = TickLinearDag, idempotent = true)]
+async fn tick_task_a(_ctx: &TickLinearDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({"task": "a", "status": "done"}))
+}
+
+#[task(dag = TickLinearDag, depends_on = [tick_task_a], idempotent = true)]
+async fn tick_task_b(_ctx: &TickLinearDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({"task": "b", "status": "done"}))
+}
+
+#[task(dag = TickLinearDag, depends_on = [tick_task_b], idempotent = true)]
+async fn tick_task_c(_ctx: &TickLinearDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({"task": "c", "status": "done"}))
+}
+
+/// Diamond DAG: root → [left, right] → join
+#[dag(name = "tick_diamond", version = "1.0", triggers = [TickTestTrigger])]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TickDiamondDag {
+    pub test_id: String,
+    pub execution_id: uuid::Uuid,
+}
+
+#[task(dag = TickDiamondDag, idempotent = true)]
+async fn diamond_root(
+    _ctx: &TickDiamondDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"task": "root"}))
+}
+
+#[task(dag = TickDiamondDag, depends_on = [diamond_root], idempotent = true)]
+async fn diamond_left(
+    _ctx: &TickDiamondDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"task": "left"}))
+}
+
+#[task(dag = TickDiamondDag, depends_on = [diamond_root], idempotent = true)]
+async fn diamond_right(
+    _ctx: &TickDiamondDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"task": "right"}))
+}
+
+#[task(dag = TickDiamondDag, depends_on = [diamond_left, diamond_right], idempotent = true)]
+async fn diamond_join(
+    _ctx: &TickDiamondDag,
+    _events: EventSender,
+) -> TaskResult<serde_json::Value> {
+    Ok(json!({"task": "join"}))
+}
+
+// ============================================================================
+// Test Helpers
+// ============================================================================
+
+/// Create a scheduler with channel transport for event injection.
+async fn create_scheduler_with_events() -> (
+    Scheduler<
+        InMemoryBackend,
+        pergamini_orchestrator::executor::LocalExecutor<
+            ChannelServerTransport,
+            ChannelClientFactory,
+        >,
+    >,
+    ChannelClientFactory,
+) {
+    use pergamini_orchestrator::executor::{ExecutorConfig, LocalExecutor};
+    use pergamini_orchestrator::registry::DagRegistry;
+
+    let (transport, factory) = ChannelServerTransport::new();
+    let factory_clone = factory.clone();
+    let registry = Arc::new(DagRegistry::new());
+
+    let executor = LocalExecutor::new(ExecutorConfig::default(), transport, factory, registry)
+        .await
+        .expect("Failed to create executor");
+
+    let scheduler = Scheduler::new(InMemoryBackend::new(), executor, SchedulerConfig::default());
+    (scheduler, factory_clone)
+}
+
+/// Trigger a DAG and return the execution ID.
+async fn trigger_dag<S, E>(
+    scheduler: &Scheduler<S, E>,
+    dag_name: &str,
+    test_id: &str,
+) -> ExecutionId
+where
+    S: pergamini_orchestrator::storage::StorageBackend,
+    E: pergamini_orchestrator::executor::Executor,
+{
+    let execution_id = ExecutionId::new();
+    let (response_tx, response_rx) = oneshot::channel();
+
+    let event = TriggerEvent {
+        execution_id,
+        dag_name: dag_name.to_string(),
+        trigger_name: "TickTestTrigger".to_string(),
+        input: json!({"test_id": test_id}),
+        response_tx,
+    };
+
+    scheduler.handle_trigger_event(event).await;
+    response_rx.await.unwrap().expect("trigger should succeed");
+    execution_id
+}
+
+/// Inject a TaskCompleted event.
+async fn complete_task(
+    factory: &ChannelClientFactory,
+    execution_id: uuid::Uuid,
+    dag_name: &str,
+    task_name: &str,
+    result: serde_json::Value,
+) {
+    let client = factory.create_client(WorkerId::new());
+    let event = Event::TaskCompleted {
+        execution_id,
+        dag_name: dag_name.to_string(),
+        task_id: uuid::Uuid::now_v7(),
+        task_name: task_name.to_string(),
+        attempt: 1,
+        result,
+        payload: json!({}),
+        timestamp: chrono::Utc::now(),
+    };
+    client.send(event).await.unwrap();
+    // Give background task time to forward the event
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+}
+
+/// Inject a TaskFailed event.
+///
+/// When `will_retry: false`, sends `attempt: max_attempts` to indicate retries exhausted.
+/// When `will_retry: true`, sends `attempt: 1` to indicate retries remaining.
+async fn fail_task(
+    factory: &ChannelClientFactory,
+    execution_id: uuid::Uuid,
+    dag_name: &str,
+    task_name: &str,
+    error: &str,
+    will_retry: bool,
+) {
+    let max_attempts = 3;
+    // When will_retry is false, retries are exhausted (attempt == max_attempts)
+    let attempt = if will_retry { 1 } else { max_attempts };
+
+    let client = factory.create_client(WorkerId::new());
+    let event = Event::TaskFailed {
+        execution_id,
+        dag_name: dag_name.to_string(),
+        task_id: uuid::Uuid::now_v7(),
+        task_name: task_name.to_string(),
+        error: error.to_string(),
+        attempt,
+        max_attempts,
+        will_retry,
+        payload: json!({}),
+        timestamp: chrono::Utc::now(),
+    };
+    client.send(event).await.unwrap();
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+/// Test that tick() dispatches ready tasks (tasks with no pending dependencies).
+#[tokio::test]
+async fn test_scheduler_tick_executes_ready_tasks() {
+    let (scheduler, _factory) = create_scheduler_with_events().await;
+
+    // Trigger the linear DAG
+    let execution_id = trigger_dag(&scheduler, "tick_linear", "ready_tasks_test").await;
+    let exec_uuid = execution_id.as_uuid();
+
+    // Verify initial state: all tasks Pending
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    assert_eq!(tasks.len(), 3);
+    assert!(tasks.iter().all(|t| t.status == TaskStatus::Pending));
+
+    // First tick should dispatch task_a (no dependencies)
+    let work_done = scheduler.tick(&exec_uuid).await.unwrap();
+    assert!(work_done, "tick should have dispatched work");
+
+    // Verify task_a is now Running
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_a = tasks.iter().find(|t| t.task_name == "tick_task_a").unwrap();
+    assert_eq!(task_a.status, TaskStatus::Running);
+
+    // task_b and task_c should still be Pending
+    let task_b = tasks.iter().find(|t| t.task_name == "tick_task_b").unwrap();
+    let task_c = tasks.iter().find(|t| t.task_name == "tick_task_c").unwrap();
+    assert_eq!(task_b.status, TaskStatus::Pending);
+    assert_eq!(task_c.status, TaskStatus::Pending);
+
+    // Execution should be Running now
+    let execution = scheduler.get_execution(&exec_uuid).await.unwrap().unwrap();
+    assert_eq!(execution.status, DagStatus::Running);
+}
+
+/// Test that tick() respects task dependencies.
+#[tokio::test]
+async fn test_scheduler_tick_respects_dependencies() {
+    let (scheduler, factory) = create_scheduler_with_events().await;
+
+    // Trigger the diamond DAG
+    let execution_id = trigger_dag(&scheduler, "tick_diamond", "deps_test").await;
+    let exec_uuid = execution_id.as_uuid();
+
+    // First tick dispatches root
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let root = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_root")
+        .unwrap();
+    assert_eq!(root.status, TaskStatus::Running);
+
+    // left and right should still be Pending (waiting for root)
+    let left = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_left")
+        .unwrap();
+    let right = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_right")
+        .unwrap();
+    assert_eq!(left.status, TaskStatus::Pending);
+    assert_eq!(right.status, TaskStatus::Pending);
+
+    // Complete root task
+    complete_task(
+        &factory,
+        exec_uuid,
+        "tick_diamond",
+        "diamond_root",
+        json!({"done": true}),
+    )
+    .await;
+    scheduler.process_events().await.unwrap();
+
+    // Second tick should dispatch both left and right
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let left = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_left")
+        .unwrap();
+    let right = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_right")
+        .unwrap();
+    let join = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_join")
+        .unwrap();
+
+    // Both left and right should be Running
+    assert_eq!(left.status, TaskStatus::Running);
+    assert_eq!(right.status, TaskStatus::Running);
+    // join should still be Pending (waiting for both left and right)
+    assert_eq!(join.status, TaskStatus::Pending);
+
+    // Complete only left
+    complete_task(
+        &factory,
+        exec_uuid,
+        "tick_diamond",
+        "diamond_left",
+        json!({}),
+    )
+    .await;
+    scheduler.process_events().await.unwrap();
+
+    // Tick again - join should NOT be dispatched (right still running)
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let join = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_join")
+        .unwrap();
+    assert_eq!(join.status, TaskStatus::Pending);
+
+    // Complete right
+    complete_task(
+        &factory,
+        exec_uuid,
+        "tick_diamond",
+        "diamond_right",
+        json!({}),
+    )
+    .await;
+    scheduler.process_events().await.unwrap();
+
+    // Now tick should dispatch join
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let join = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_join")
+        .unwrap();
+    assert_eq!(join.status, TaskStatus::Running);
+}
+
+/// Test that tick() handles task failure correctly.
+#[tokio::test]
+async fn test_scheduler_tick_handles_task_failure() {
+    let (scheduler, factory) = create_scheduler_with_events().await;
+
+    // Trigger the linear DAG
+    let execution_id = trigger_dag(&scheduler, "tick_linear", "failure_test").await;
+    let exec_uuid = execution_id.as_uuid();
+
+    // First tick dispatches task_a
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    // Fail task_a (final failure, no retry)
+    fail_task(
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_a",
+        "simulated failure",
+        false,
+    )
+    .await;
+    scheduler.process_events().await.unwrap();
+
+    // Verify task_a is Failed
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_a = tasks.iter().find(|t| t.task_name == "tick_task_a").unwrap();
+    assert_eq!(task_a.status, TaskStatus::Failed);
+    assert!(task_a.error.as_ref().unwrap().contains("simulated failure"));
+
+    // Tick again - should detect DAG failure
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    // DAG should be Failed (task_b and task_c cannot proceed)
+    let execution = scheduler.get_execution(&exec_uuid).await.unwrap().unwrap();
+    assert_eq!(execution.status, DagStatus::Failed);
+}
+
+/// Test that tick() completes the DAG when all tasks finish successfully.
+#[tokio::test]
+async fn test_scheduler_tick_completes_dag() {
+    let (scheduler, factory) = create_scheduler_with_events().await;
+
+    // Trigger the linear DAG
+    let execution_id = trigger_dag(&scheduler, "tick_linear", "complete_test").await;
+    let exec_uuid = execution_id.as_uuid();
+
+    // Run through all tasks
+    // Tick 1: dispatch task_a
+    scheduler.tick(&exec_uuid).await.unwrap();
+    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_a", json!({})).await;
+    scheduler.process_events().await.unwrap();
+
+    // Tick 2: dispatch task_b
+    scheduler.tick(&exec_uuid).await.unwrap();
+    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_b", json!({})).await;
+    scheduler.process_events().await.unwrap();
+
+    // Tick 3: dispatch task_c
+    scheduler.tick(&exec_uuid).await.unwrap();
+    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_c", json!({})).await;
+    scheduler.process_events().await.unwrap();
+
+    // Final tick to update status
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    // Verify all tasks completed
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    assert!(
+        tasks.iter().all(|t| t.status == TaskStatus::Completed),
+        "All tasks should be completed"
+    );
+
+    // Verify DAG is Completed
+    let execution = scheduler.get_execution(&exec_uuid).await.unwrap().unwrap();
+    assert_eq!(execution.status, DagStatus::Completed);
+}
+
+/// Test that task retry events (will_retry=true) keep the DAG running.
+///
+/// When a task fails with will_retry=true, the Worker handles the retry internally.
+/// The scheduler doesn't update task state - it stays Running while Worker retries.
+#[tokio::test]
+async fn test_scheduler_dag_retry_keeps_running() {
+    let (scheduler, factory) = create_scheduler_with_events().await;
+
+    // Trigger the linear DAG
+    let execution_id = trigger_dag(&scheduler, "tick_linear", "dag_retry_test").await;
+    let exec_uuid = execution_id.as_uuid();
+
+    // First tick dispatches task_a
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    // Complete task_a successfully
+    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_a", json!({})).await;
+    scheduler.process_events().await.unwrap();
+
+    // Second tick dispatches task_b
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    // Fail task_b with retry=true (Worker will retry - scheduler doesn't change state)
+    let client = factory.create_client(WorkerId::new());
+    let event = Event::TaskFailed {
+        execution_id: exec_uuid,
+        dag_name: "tick_linear".to_string(),
+        task_id: uuid::Uuid::now_v7(),
+        task_name: "tick_task_b".to_string(),
+        error: "temporary failure".to_string(),
+        attempt: 1,
+        max_attempts: 3,
+        will_retry: true,
+        payload: json!({}),
+        timestamp: chrono::Utc::now(),
+    };
+    client.send(event).await.unwrap();
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    scheduler.process_events().await.unwrap();
+
+    // task_b stays Running (Worker handles retry internally, scheduler doesn't change state)
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_b = tasks.iter().find(|t| t.task_name == "tick_task_b").unwrap();
+    assert_eq!(
+        task_b.status,
+        TaskStatus::Running,
+        "task should stay Running while Worker retries"
+    );
+
+    // DAG should still be Running (not failed yet)
+    let execution = scheduler.get_execution(&exec_uuid).await.unwrap().unwrap();
+    assert_eq!(execution.status, DagStatus::Running);
+}
+
+// NOTE: test_scheduler_cancellation_propagates is blocked by DES005-S04
+// (Scheduler.cancel() and DagStatus::Cancelled not yet implemented)
+
+/// Test tick returns false when no work can be done.
+#[tokio::test]
+async fn test_scheduler_tick_returns_false_when_blocked() {
+    let (scheduler, _factory) = create_scheduler_with_events().await;
+
+    // Trigger the linear DAG
+    let execution_id = trigger_dag(&scheduler, "tick_linear", "blocked_test").await;
+    let exec_uuid = execution_id.as_uuid();
+
+    // First tick dispatches task_a
+    let work_done = scheduler.tick(&exec_uuid).await.unwrap();
+    assert!(work_done);
+
+    // Second tick should return false (task_a still running, no other tasks ready)
+    let work_done = scheduler.tick(&exec_uuid).await.unwrap();
+    assert!(!work_done, "tick should return false when blocked");
+}
+
+/// Test that tick handles already-completed DAGs gracefully.
+#[tokio::test]
+async fn test_scheduler_tick_on_completed_dag() {
+    let (scheduler, factory) = create_scheduler_with_events().await;
+
+    // Trigger and complete a simple DAG
+    let execution_id = trigger_dag(&scheduler, "tick_linear", "already_done").await;
+    let exec_uuid = execution_id.as_uuid();
+
+    // Complete all tasks quickly
+    scheduler.tick(&exec_uuid).await.unwrap();
+    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_a", json!({})).await;
+    scheduler.process_events().await.unwrap();
+
+    scheduler.tick(&exec_uuid).await.unwrap();
+    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_b", json!({})).await;
+    scheduler.process_events().await.unwrap();
+
+    scheduler.tick(&exec_uuid).await.unwrap();
+    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_c", json!({})).await;
+    scheduler.process_events().await.unwrap();
+
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    // Verify completed
+    let execution = scheduler.get_execution(&exec_uuid).await.unwrap().unwrap();
+    assert_eq!(execution.status, DagStatus::Completed);
+
+    // Tick on completed DAG should return false
+    let work_done = scheduler.tick(&exec_uuid).await.unwrap();
+    assert!(!work_done, "tick should return false for completed DAG");
+}
