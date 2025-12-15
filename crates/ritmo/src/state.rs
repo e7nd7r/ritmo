@@ -109,7 +109,7 @@ impl DagExecution {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.status,
-            DagStatus::Completed | DagStatus::Failed | DagStatus::RolledBack
+            DagStatus::Completed | DagStatus::Failed | DagStatus::RolledBack | DagStatus::Cancelled
         )
     }
 
@@ -158,6 +158,13 @@ pub enum DagStatus {
 
     /// Rollback completed, execution ended.
     RolledBack,
+
+    /// Execution was cancelled by user request.
+    ///
+    /// This is a terminal state. Cancelled executions cannot be resumed or retried.
+    /// Any running tasks are stopped, and no rollback is performed unless
+    /// explicitly requested.
+    Cancelled,
 }
 
 impl DagStatus {
@@ -170,6 +177,7 @@ impl DagStatus {
             DagStatus::Failed => "failed",
             DagStatus::RollingBack => "rolling_back",
             DagStatus::RolledBack => "rolled_back",
+            DagStatus::Cancelled => "cancelled",
         }
     }
 
@@ -177,7 +185,7 @@ impl DagStatus {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            DagStatus::Completed | DagStatus::Failed | DagStatus::RolledBack
+            DagStatus::Completed | DagStatus::Failed | DagStatus::RolledBack | DagStatus::Cancelled
         )
     }
 
@@ -204,6 +212,7 @@ impl std::str::FromStr for DagStatus {
             "failed" => Ok(DagStatus::Failed),
             "rolling_back" => Ok(DagStatus::RollingBack),
             "rolled_back" => Ok(DagStatus::RolledBack),
+            "cancelled" => Ok(DagStatus::Cancelled),
             _ => Err(ParseStatusError(s.to_string())),
         }
     }
@@ -686,6 +695,7 @@ mod tests {
         assert_eq!(DagStatus::Failed.as_str(), "failed");
         assert_eq!(DagStatus::RollingBack.as_str(), "rolling_back");
         assert_eq!(DagStatus::RolledBack.as_str(), "rolled_back");
+        assert_eq!(DagStatus::Cancelled.as_str(), "cancelled");
     }
 
     #[test]
@@ -710,6 +720,10 @@ mod tests {
             "rolled_back".parse::<DagStatus>().unwrap(),
             DagStatus::RolledBack
         );
+        assert_eq!(
+            "cancelled".parse::<DagStatus>().unwrap(),
+            DagStatus::Cancelled
+        );
         assert!("invalid".parse::<DagStatus>().is_err());
     }
 
@@ -721,6 +735,7 @@ mod tests {
         assert!(DagStatus::Failed.is_terminal());
         assert!(!DagStatus::RollingBack.is_terminal());
         assert!(DagStatus::RolledBack.is_terminal());
+        assert!(DagStatus::Cancelled.is_terminal());
     }
 
     #[test]
@@ -731,6 +746,7 @@ mod tests {
         assert!(!DagStatus::Failed.is_active());
         assert!(DagStatus::RollingBack.is_active());
         assert!(!DagStatus::RolledBack.is_active());
+        assert!(!DagStatus::Cancelled.is_active());
     }
 
     #[test]
@@ -866,6 +882,9 @@ mod tests {
         assert!(exec.is_terminal());
 
         exec.status = DagStatus::RolledBack;
+        assert!(exec.is_terminal());
+
+        exec.status = DagStatus::Cancelled;
         assert!(exec.is_terminal());
     }
 

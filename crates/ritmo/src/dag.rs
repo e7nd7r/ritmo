@@ -78,6 +78,9 @@ pub struct TaskNode {
     /// Whether this task should always re-run on resume.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_rerun: bool,
+    /// Whether to run rollback before retrying this task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rollback_on_retry: bool,
     /// Output schema for validating task results on resume.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<OutputSchema>,
@@ -179,6 +182,16 @@ pub struct Task {
     /// Default is `false` - completed tasks are preserved on resume.
     pub always_rerun: bool,
 
+    /// Whether to run rollback before retrying this task.
+    ///
+    /// Only applicable to idempotent tasks that also have a rollback task defined.
+    /// When `true`, the scheduler will execute the rollback task before each retry
+    /// attempt. This is useful for tasks that are idempotent but may leave partial
+    /// state that should be cleaned up before retrying.
+    ///
+    /// Default is `false` - retries proceed without rollback.
+    pub rollback_on_retry: bool,
+
     /// The executor function.
     executor: TaskExecutor,
 }
@@ -210,6 +223,7 @@ impl Task {
             is_idempotent: false,
             is_rollback: false,
             always_rerun: false,
+            rollback_on_retry: false,
             executor: Box::new(executor),
         }
     }
@@ -241,6 +255,12 @@ impl Task {
     /// Set whether this task should always re-run on resume.
     pub fn with_always_rerun(mut self, always_rerun: bool) -> Self {
         self.always_rerun = always_rerun;
+        self
+    }
+
+    /// Set whether to run rollback before retrying this task.
+    pub fn with_rollback_on_retry(mut self, rollback_on_retry: bool) -> Self {
+        self.rollback_on_retry = rollback_on_retry;
         self
     }
 
@@ -492,6 +512,7 @@ impl Dag {
                     is_idempotent: task.is_idempotent,
                     is_rollback: task.is_rollback,
                     always_rerun: task.always_rerun,
+                    rollback_on_retry: task.rollback_on_retry,
                     output_schema: task.output_schema.clone(),
                 }
             })
@@ -1168,6 +1189,7 @@ mod tests {
                     is_idempotent: false,
                     is_rollback: false,
                     always_rerun: false,
+                    rollback_on_retry: false,
                     output_schema: None,
                 },
                 TaskNode {
@@ -1177,6 +1199,7 @@ mod tests {
                     is_idempotent: true,
                     is_rollback: true,
                     always_rerun: false,
+                    rollback_on_retry: false,
                     output_schema: None,
                 },
             ],
