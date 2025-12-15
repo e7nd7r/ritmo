@@ -460,8 +460,14 @@ impl TaskState {
     }
 
     /// Check if the task can be retried.
+    ///
+    /// With the new retry model:
+    /// - `RetryPending` = task failed but has retries available (Scheduler will redispatch)
+    /// - `Failed` = task failed with no retries left (terminal)
+    ///
+    /// So this returns true only for `RetryPending` tasks.
     pub fn can_retry(&self) -> bool {
-        self.current_attempt < self.max_attempts && matches!(self.status, TaskStatus::Failed)
+        matches!(self.status, TaskStatus::RetryPending)
     }
 
     /// Calculate task duration if started.
@@ -473,9 +479,9 @@ impl TaskState {
 
     /// Generate storage key for this task state.
     ///
-    /// Format: `{dag_execution_id}:{task_id}`
+    /// Uses the TaskState's unique ID for direct lookups.
     pub fn storage_key(&self) -> String {
-        format!("{}:{}", self.dag_execution_id, self.task_id.0)
+        self.id.to_string()
     }
 }
 
@@ -488,6 +494,13 @@ pub enum TaskStatus {
     /// Task waiting to be executed (dependencies not met or not yet dispatched).
     #[default]
     Pending,
+
+    /// Task failed but has retries available.
+    ///
+    /// Distinguished from `Pending` to indicate this task has been attempted
+    /// before and failed. The Scheduler will redispatch on the next tick.
+    /// The `current_attempt` and `error` fields contain failure information.
+    RetryPending,
 
     /// Task dispatched to Worker, waiting for confirmation.
     ///
@@ -514,6 +527,7 @@ impl TaskStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
             TaskStatus::Pending => "pending",
+            TaskStatus::RetryPending => "retry_pending",
             TaskStatus::Scheduled => "scheduled",
             TaskStatus::Running => "running",
             TaskStatus::Completed => "completed",
@@ -548,6 +562,7 @@ impl std::str::FromStr for TaskStatus {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "pending" => Ok(TaskStatus::Pending),
+            "retry_pending" => Ok(TaskStatus::RetryPending),
             "scheduled" => Ok(TaskStatus::Scheduled),
             "running" => Ok(TaskStatus::Running),
             "completed" => Ok(TaskStatus::Completed),
@@ -740,6 +755,8 @@ mod tests {
     #[test]
     fn test_task_status_as_str() {
         assert_eq!(TaskStatus::Pending.as_str(), "pending");
+        assert_eq!(TaskStatus::RetryPending.as_str(), "retry_pending");
+        assert_eq!(TaskStatus::Scheduled.as_str(), "scheduled");
         assert_eq!(TaskStatus::Running.as_str(), "running");
         assert_eq!(TaskStatus::Completed.as_str(), "completed");
         assert_eq!(TaskStatus::Failed.as_str(), "failed");
@@ -756,6 +773,14 @@ mod tests {
         assert_eq!(
             "pending".parse::<TaskStatus>().unwrap(),
             TaskStatus::Pending
+        );
+        assert_eq!(
+            "retry_pending".parse::<TaskStatus>().unwrap(),
+            TaskStatus::RetryPending
+        );
+        assert_eq!(
+            "scheduled".parse::<TaskStatus>().unwrap(),
+            TaskStatus::Scheduled
         );
         assert_eq!(
             "running".parse::<TaskStatus>().unwrap(),
@@ -776,6 +801,8 @@ mod tests {
     #[test]
     fn test_task_status_is_terminal() {
         assert!(!TaskStatus::Pending.is_terminal());
+        assert!(!TaskStatus::RetryPending.is_terminal()); // Has retries available
+        assert!(!TaskStatus::Scheduled.is_terminal());
         assert!(!TaskStatus::Running.is_terminal());
         assert!(TaskStatus::Completed.is_terminal());
         assert!(TaskStatus::Failed.is_terminal());
@@ -785,6 +812,8 @@ mod tests {
     #[test]
     fn test_task_status_is_success() {
         assert!(!TaskStatus::Pending.is_success());
+        assert!(!TaskStatus::RetryPending.is_success());
+        assert!(!TaskStatus::Scheduled.is_success());
         assert!(!TaskStatus::Running.is_success());
         assert!(TaskStatus::Completed.is_success());
         assert!(!TaskStatus::Failed.is_success());
@@ -937,30 +966,26 @@ mod tests {
 
         // Can't retry while pending
         task.status = TaskStatus::Pending;
-        task.current_attempt = 1;
         assert!(!task.can_retry());
 
-        // Can retry when failed and attempts remain
+        // Can't retry when in Failed status (terminal)
         task.status = TaskStatus::Failed;
-        task.current_attempt = 1;
-        task.max_attempts = 3;
+        assert!(!task.can_retry());
+
+        // Can retry when in RetryPending status
+        task.status = TaskStatus::RetryPending;
         assert!(task.can_retry());
 
-        // Can't retry when max attempts reached
-        task.current_attempt = 3;
+        // Can't retry when completed
+        task.status = TaskStatus::Completed;
         assert!(!task.can_retry());
     }
 
     #[test]
     fn test_task_state_storage_key() {
-        let mut task = create_test_task_state();
-        task.dag_execution_id = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
-        task.task_id = TaskId(123);
-
-        assert_eq!(
-            task.storage_key(),
-            "550e8400-e29b-41d4-a716-446655440000:123"
-        );
+        let task = create_test_task_state();
+        // Storage key is now the TaskState's unique ID
+        assert_eq!(task.storage_key(), task.id.to_string());
     }
 
     #[test]

@@ -24,7 +24,7 @@ mod rollback;
 // Re-export from initialization
 pub use initialization::{
     initialize_execution, initialize_execution_with_id, load_task_states,
-    DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
+    DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION, TASK_STATES_COLLECTION,
 };
 
 // Re-export from resolution
@@ -32,8 +32,8 @@ pub use resolution::{check_execution_status, find_ready_tasks};
 
 // Re-export from state_updates
 pub use state_updates::{
-    mark_task_completed, mark_task_failed, mark_task_scheduled, mark_task_started,
-    update_execution_progress, update_execution_status, update_task_state,
+    mark_task_failed, mark_task_scheduled, update_execution_progress, update_execution_status,
+    update_task_state,
 };
 
 // Re-export from validation

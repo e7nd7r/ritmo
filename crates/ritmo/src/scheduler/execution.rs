@@ -3,6 +3,9 @@
 //! This module contains methods for scheduling and running DAG executions,
 //! including the main `tick()` loop and convenience methods.
 
+use chrono::Utc;
+use uuid::Uuid;
+
 use super::{DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError};
 use crate::dispatcher::TriggerReceiver;
 use crate::executor::{ExecutionContext, Executor};
@@ -10,8 +13,10 @@ use crate::orchestration::{
     check_execution_status, find_ready_tasks, initialize_execution, initialize_execution_with_id,
     load_task_states, mark_task_failed, mark_task_scheduled, update_execution_progress,
     update_execution_status, update_task_state, DAG_EXECUTIONS_COLLECTION,
+    TASK_ATTEMPTS_COLLECTION,
 };
 use crate::registry::get_global_registry;
+use crate::state::{AttemptStatus, TaskAttempt};
 use crate::storage::StorageBackend;
 use tokio_util::sync::CancellationToken;
 
@@ -196,16 +201,39 @@ where
             // Find task definition
             let task = dag.tasks.get(&task_id).expect("task should exist in DAG");
 
-            // Mark as scheduled and persist (transitions to Running on TaskStarted)
+            // Mark as scheduled (increments current_attempt)
             mark_task_scheduled(task_state);
+
+            // Create TaskAttempt for this dispatch
+            let now = Utc::now();
+            let attempt = TaskAttempt {
+                id: Uuid::now_v7(),
+                task_state_id: task_state.id,
+                attempt: task_state.current_attempt,
+                status: AttemptStatus::Dispatched,
+                result: None,
+                error: None,
+                created_at: now,
+                started_at: None,
+                completed_at: None,
+            };
+
+            // Update task state to reference this attempt
+            task_state.current_attempt_id = Some(attempt.id);
+
+            // Persist both TaskAttempt and TaskState
+            self.backend
+                .set(TASK_ATTEMPTS_COLLECTION, &attempt.id.to_string(), &attempt)
+                .await?;
             update_task_state(&self.backend, task_state).await?;
 
-            // Create execution context
+            // Create execution context with attempt_id
             let ctx = ExecutionContext::new(
                 *execution_id,
                 &execution.dag_name,
                 task_state.id, // Use TaskState's UUID
                 &task_state.task_name,
+                attempt.id, // Pass the attempt ID
                 task_state.current_attempt,
                 task.retry_config.max_attempts,
                 None, // Use executor default timeout
@@ -217,7 +245,7 @@ where
             // Task completion will be reported via events
             match self.executor.execute(task, ctx).await {
                 Ok(()) => {
-                    // Task started successfully, state already marked as Running
+                    // Task started successfully, state already marked as Scheduled
                 }
                 Err(executor_err) => {
                     // Failed to start task - use current attempt count

@@ -236,19 +236,16 @@ pub async fn initialize_execution_with_id<B: StorageBackend>(
 pub async fn load_task_states<B: StorageBackend>(
     backend: &B,
     execution_id: Uuid,
-    dag: &Dag,
+    _dag: &Dag,
 ) -> Result<Vec<TaskState>, SchedulerError> {
-    let mut states = Vec::with_capacity(dag.tasks.len());
+    use crate::storage::Filter;
 
-    for task in dag.tasks.values() {
-        let key = format!("{}:{}", execution_id, task.id.0);
-        if let Some(state) = backend
-            .get::<TaskState>(TASK_STATES_COLLECTION, &key)
-            .await?
-        {
-            states.push(state);
-        }
-    }
+    // Query all task states for this execution
+    let filter = Filter::eq("dag_execution_id", execution_id.to_string());
+    let states: Vec<TaskState> = backend
+        .query(TASK_STATES_COLLECTION, &filter)
+        .await
+        .map_err(SchedulerError::Storage)?;
 
     Ok(states)
 }

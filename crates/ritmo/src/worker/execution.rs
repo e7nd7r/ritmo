@@ -746,7 +746,6 @@ impl<T: ClientTransport> Worker<T> {
             error: error.clone(),
             attempt: context.attempt,
             max_attempts: context.max_attempts,
-            will_retry: context.attempt < context.max_attempts,
             payload: context.payload.clone(),
             timestamp: Utc::now(),
         };
@@ -932,7 +931,7 @@ impl<T: ClientTransport> Worker<T> {
             Err(task_error) => {
                 let error_message = task_error.to_string();
 
-                // Emit TaskFailed event
+                // Emit TaskFailed event - Scheduler decides on retries
                 let failed_request_id = Uuid::now_v7();
                 let failed_event = Event::TaskFailed {
                     execution_id,
@@ -944,7 +943,6 @@ impl<T: ClientTransport> Worker<T> {
                     error: error_message.clone(),
                     attempt,
                     max_attempts,
-                    will_retry: attempt < max_attempts,
                     payload,
                     timestamp: Utc::now(),
                 };
@@ -1552,17 +1550,16 @@ mod tests {
 
         let events = transport.sent_events();
 
-        // Verify TaskFailed has will_retry=true (attempt 2 < max_attempts 3)
+        // Verify TaskFailed has correct attempt info (Scheduler decides on retries)
         if let Event::TaskFailed {
             attempt,
             max_attempts,
-            will_retry,
             ..
         } = &events[1]
         {
             assert_eq!(*attempt, 2);
             assert_eq!(*max_attempts, 3);
-            assert!(*will_retry);
+            // Note: will_retry removed - Scheduler owns retry decisions
         } else {
             panic!("Expected TaskFailed event");
         }

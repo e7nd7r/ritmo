@@ -57,7 +57,7 @@ pub fn find_ready_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<TaskId> {
             // Check if task can run
             let can_run = match state.status {
                 TaskStatus::Pending => true,
-                TaskStatus::Failed => state.can_retry(),
+                TaskStatus::RetryPending => true, // Task failed but has retries available
                 _ => false,
             };
 
@@ -81,8 +81,11 @@ pub fn find_ready_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<TaskId> {
 ///
 /// Returns:
 /// - `Some(DagStatus::Completed)` if all tasks completed
-/// - `Some(DagStatus::Failed)` if any task failed and can't be retried
+/// - `Some(DagStatus::Failed)` if any task is in terminal Failed status
 /// - `None` if execution should continue
+///
+/// Note: With the new retry model, `Failed` is always terminal (no retries left).
+/// Tasks with retries available are in `RetryPending` status.
 pub fn check_execution_status(dag: &Dag, task_states: &[TaskState]) -> Option<DagStatus> {
     let non_rollback_count = dag.tasks.values().filter(|t| !t.is_rollback).count();
 
@@ -91,9 +94,10 @@ pub fn check_execution_status(dag: &Dag, task_states: &[TaskState]) -> Option<Da
         .filter(|t| !t.is_rollback && t.status == TaskStatus::Completed)
         .count();
 
+    // Failed is now always terminal (no retries left)
     let failed_count = task_states
         .iter()
-        .filter(|t| !t.is_rollback && t.status == TaskStatus::Failed && !t.can_retry())
+        .filter(|t| !t.is_rollback && t.status == TaskStatus::Failed)
         .count();
 
     if completed_count == non_rollback_count {
@@ -129,9 +133,14 @@ mod tests {
         let id = get_task_id(dag, name);
         for state in task_states.iter_mut() {
             if state.task_id == id {
-                state.status = TaskStatus::Failed;
                 state.current_attempt = attempt;
                 state.max_attempts = max_attempts;
+                // Use RetryPending if retries available, Failed if exhausted
+                state.status = if attempt < max_attempts {
+                    TaskStatus::RetryPending
+                } else {
+                    TaskStatus::Failed
+                };
                 return;
             }
         }

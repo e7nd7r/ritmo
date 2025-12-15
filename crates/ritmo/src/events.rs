@@ -113,7 +113,10 @@ pub enum Event {
         timestamp: DateTime<Utc>,
     },
 
-    /// Task failed (may or may not retry).
+    /// Task failed.
+    ///
+    /// The Scheduler decides whether to retry based on attempt count.
+    /// Worker just reports the failure - it does not retry.
     TaskFailed {
         execution_id: Uuid,
         dag_name: String,
@@ -126,7 +129,6 @@ pub enum Event {
         error: String,
         attempt: u32,
         max_attempts: u32,
-        will_retry: bool,
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
     },

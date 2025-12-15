@@ -175,21 +175,40 @@ where
 }
 
 /// Inject a TaskCompleted event.
-async fn complete_task(
+///
+/// Looks up the task's current_attempt_id from the scheduler, which was set when tick() dispatched the task.
+async fn complete_task<S, E>(
+    scheduler: &Scheduler<S, E>,
     factory: &ChannelClientFactory,
     execution_id: uuid::Uuid,
     dag_name: &str,
     task_name: &str,
     result: serde_json::Value,
-) {
+) where
+    S: pergamini_orchestrator::storage::StorageBackend,
+    E: pergamini_orchestrator::executor::Executor,
+{
+    // Get the attempt_id that was created by tick()
+    let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task = tasks
+        .iter()
+        .find(|t| t.task_name == task_name)
+        .unwrap_or_else(|| panic!("Task '{}' not found", task_name));
+    let attempt_id = task.current_attempt_id.unwrap_or_else(|| {
+        panic!(
+            "Task '{}' has no attempt_id - was it dispatched by tick()?",
+            task_name
+        )
+    });
+
     let client = factory.create_client(WorkerId::new());
     let event = Event::TaskCompleted {
         execution_id,
         dag_name: dag_name.to_string(),
         task_id: uuid::Uuid::now_v7(),
         task_name: task_name.to_string(),
-        attempt: 1,
-        attempt_id: uuid::Uuid::now_v7(),
+        attempt: task.current_attempt,
+        attempt_id,
         request_id: uuid::Uuid::now_v7(),
         result,
         payload: json!({}),
@@ -202,19 +221,34 @@ async fn complete_task(
 
 /// Inject a TaskFailed event.
 ///
-/// When `will_retry: false`, sends `attempt: max_attempts` to indicate retries exhausted.
-/// When `will_retry: true`, sends `attempt: 1` to indicate retries remaining.
-async fn fail_task(
+/// Looks up the task's current_attempt_id from the scheduler.
+/// The Scheduler decides on retries based on current_attempt vs max_attempts.
+async fn fail_task<S, E>(
+    scheduler: &Scheduler<S, E>,
     factory: &ChannelClientFactory,
     execution_id: uuid::Uuid,
     dag_name: &str,
     task_name: &str,
     error: &str,
-    will_retry: bool,
-) {
-    let max_attempts = 3;
-    // When will_retry is false, retries are exhausted (attempt == max_attempts)
-    let attempt = if will_retry { 1 } else { max_attempts };
+) where
+    S: pergamini_orchestrator::storage::StorageBackend,
+    E: pergamini_orchestrator::executor::Executor,
+{
+    // Get the attempt_id that was created by tick()
+    let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task = tasks
+        .iter()
+        .find(|t| t.task_name == task_name)
+        .unwrap_or_else(|| panic!("Task '{}' not found", task_name));
+    let attempt_id = task.current_attempt_id.unwrap_or_else(|| {
+        panic!(
+            "Task '{}' has no attempt_id - was it dispatched by tick()?",
+            task_name
+        )
+    });
+
+    let attempt = task.current_attempt;
+    let max_attempts = task.max_attempts;
 
     let client = factory.create_client(WorkerId::new());
     let event = Event::TaskFailed {
@@ -224,10 +258,9 @@ async fn fail_task(
         task_name: task_name.to_string(),
         error: error.to_string(),
         attempt,
-        attempt_id: uuid::Uuid::now_v7(),
+        attempt_id,
         request_id: uuid::Uuid::now_v7(),
         max_attempts,
-        will_retry,
         payload: json!({}),
         timestamp: chrono::Utc::now(),
     };
@@ -306,6 +339,7 @@ async fn test_scheduler_tick_respects_dependencies() {
 
     // Complete root task
     complete_task(
+        &scheduler,
         &factory,
         exec_uuid,
         "tick_diamond",
@@ -340,6 +374,7 @@ async fn test_scheduler_tick_respects_dependencies() {
 
     // Complete only left
     complete_task(
+        &scheduler,
         &factory,
         exec_uuid,
         "tick_diamond",
@@ -361,6 +396,7 @@ async fn test_scheduler_tick_respects_dependencies() {
 
     // Complete right
     complete_task(
+        &scheduler,
         &factory,
         exec_uuid,
         "tick_diamond",
@@ -381,7 +417,12 @@ async fn test_scheduler_tick_respects_dependencies() {
     assert_eq!(join.status, TaskStatus::Scheduled);
 }
 
-/// Test that tick() handles task failure correctly.
+/// Test that tick() handles task failure correctly with retry exhaustion.
+///
+/// Scheduler owns retry logic:
+/// - First failure: task goes to Pending (retries available)
+/// - After exhausting retries: task goes to Failed
+/// - DAG fails when critical task fails
 #[tokio::test]
 async fn test_scheduler_tick_handles_task_failure() {
     let (scheduler, factory) = create_scheduler_with_events().await;
@@ -390,26 +431,58 @@ async fn test_scheduler_tick_handles_task_failure() {
     let execution_id = trigger_dag(&scheduler, "tick_linear", "failure_test").await;
     let exec_uuid = execution_id.as_uuid();
 
-    // First tick dispatches task_a
+    // First tick dispatches task_a (attempt 1)
     scheduler.tick(&exec_uuid).await.unwrap();
 
-    // Fail task_a (final failure, no retry)
+    // Get max_attempts from task state
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_a = tasks.iter().find(|t| t.task_name == "tick_task_a").unwrap();
+    let max_attempts = task_a.max_attempts;
+
+    // Fail task_a - should go to RetryPending (retry available)
     fail_task(
+        &scheduler,
         &factory,
         exec_uuid,
         "tick_linear",
         "tick_task_a",
-        "simulated failure",
-        false,
+        "attempt 1 failed",
     )
     .await;
     scheduler.process_events().await.unwrap();
 
-    // Verify task_a is Failed
+    // After first failure, task should be RetryPending (ready for retry)
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_a = tasks.iter().find(|t| t.task_name == "tick_task_a").unwrap();
+    assert_eq!(
+        task_a.status,
+        TaskStatus::RetryPending,
+        "Task should be RetryPending for retry after first failure"
+    );
+
+    // Exhaust remaining retries
+    for attempt in 2..=max_attempts {
+        // Tick dispatches retry
+        scheduler.tick(&exec_uuid).await.unwrap();
+
+        // Fail again
+        fail_task(
+            &scheduler,
+            &factory,
+            exec_uuid,
+            "tick_linear",
+            "tick_task_a",
+            &format!("attempt {} failed", attempt),
+        )
+        .await;
+        scheduler.process_events().await.unwrap();
+    }
+
+    // After exhausting retries, task should be Failed
     let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
     let task_a = tasks.iter().find(|t| t.task_name == "tick_task_a").unwrap();
     assert_eq!(task_a.status, TaskStatus::Failed);
-    assert!(task_a.error.as_ref().unwrap().contains("simulated failure"));
+    assert!(task_a.error.is_some());
 
     // Tick again - should detect DAG failure
     scheduler.tick(&exec_uuid).await.unwrap();
@@ -431,17 +504,41 @@ async fn test_scheduler_tick_completes_dag() {
     // Run through all tasks
     // Tick 1: dispatch task_a
     scheduler.tick(&exec_uuid).await.unwrap();
-    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_a", json!({})).await;
+    complete_task(
+        &scheduler,
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_a",
+        json!({}),
+    )
+    .await;
     scheduler.process_events().await.unwrap();
 
     // Tick 2: dispatch task_b
     scheduler.tick(&exec_uuid).await.unwrap();
-    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_b", json!({})).await;
+    complete_task(
+        &scheduler,
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_b",
+        json!({}),
+    )
+    .await;
     scheduler.process_events().await.unwrap();
 
     // Tick 3: dispatch task_c
     scheduler.tick(&exec_uuid).await.unwrap();
-    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_c", json!({})).await;
+    complete_task(
+        &scheduler,
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_c",
+        json!({}),
+    )
+    .await;
     scheduler.process_events().await.unwrap();
 
     // Final tick to update status
@@ -459,10 +556,13 @@ async fn test_scheduler_tick_completes_dag() {
     assert_eq!(execution.status, DagStatus::Completed);
 }
 
-/// Test that task retry events (will_retry=true) keep the DAG running.
+/// Test Scheduler owns retry logic: DAG stays Running while retries available.
 ///
-/// When a task fails with will_retry=true, the Worker handles the retry internally.
-/// The scheduler doesn't update task state - it stays Running while Worker retries.
+/// With the new retry model:
+/// - Worker NEVER retries - it just reports failures
+/// - Scheduler handles all failures and decides on retries
+/// - When task fails with retries available, it goes to RetryPending
+/// - DAG stays Running (not Failed) while retries are available
 #[tokio::test]
 async fn test_scheduler_dag_retry_keeps_running() {
     let (scheduler, factory) = create_scheduler_with_events().await;
@@ -475,42 +575,42 @@ async fn test_scheduler_dag_retry_keeps_running() {
     scheduler.tick(&exec_uuid).await.unwrap();
 
     // Complete task_a successfully
-    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_a", json!({})).await;
+    complete_task(
+        &scheduler,
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_a",
+        json!({}),
+    )
+    .await;
     scheduler.process_events().await.unwrap();
 
     // Second tick dispatches task_b
     scheduler.tick(&exec_uuid).await.unwrap();
 
-    // Fail task_b with retry=true (Worker will retry - scheduler doesn't change state)
-    let client = factory.create_client(WorkerId::new());
-    let event = Event::TaskFailed {
-        execution_id: exec_uuid,
-        dag_name: "tick_linear".to_string(),
-        task_id: uuid::Uuid::now_v7(),
-        task_name: "tick_task_b".to_string(),
-        error: "temporary failure".to_string(),
-        attempt: 1,
-        attempt_id: uuid::Uuid::now_v7(),
-        request_id: uuid::Uuid::now_v7(),
-        max_attempts: 3,
-        will_retry: true,
-        payload: json!({}),
-        timestamp: chrono::Utc::now(),
-    };
-    client.send(event).await.unwrap();
-    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    // Fail task_b - Scheduler handles failure and decides on retries
+    fail_task(
+        &scheduler,
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_b",
+        "temporary failure",
+    )
+    .await;
     scheduler.process_events().await.unwrap();
 
-    // task_b stays Scheduled (Worker handles retry internally, scheduler doesn't change state)
+    // task_b goes to RetryPending (Scheduler will redispatch on next tick)
     let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
     let task_b = tasks.iter().find(|t| t.task_name == "tick_task_b").unwrap();
     assert_eq!(
         task_b.status,
-        TaskStatus::Scheduled,
-        "task should stay Scheduled while Worker retries"
+        TaskStatus::RetryPending,
+        "task should be RetryPending - Scheduler will retry on next tick"
     );
 
-    // DAG should still be Running (not failed yet)
+    // DAG should still be Running (not failed - task has retries available)
     let execution = scheduler.get_execution(&exec_uuid).await.unwrap().unwrap();
     assert_eq!(execution.status, DagStatus::Running);
 }
@@ -547,15 +647,39 @@ async fn test_scheduler_tick_on_completed_dag() {
 
     // Complete all tasks quickly
     scheduler.tick(&exec_uuid).await.unwrap();
-    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_a", json!({})).await;
+    complete_task(
+        &scheduler,
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_a",
+        json!({}),
+    )
+    .await;
     scheduler.process_events().await.unwrap();
 
     scheduler.tick(&exec_uuid).await.unwrap();
-    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_b", json!({})).await;
+    complete_task(
+        &scheduler,
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_b",
+        json!({}),
+    )
+    .await;
     scheduler.process_events().await.unwrap();
 
     scheduler.tick(&exec_uuid).await.unwrap();
-    complete_task(&factory, exec_uuid, "tick_linear", "tick_task_c", json!({})).await;
+    complete_task(
+        &scheduler,
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_c",
+        json!({}),
+    )
+    .await;
     scheduler.process_events().await.unwrap();
 
     scheduler.tick(&exec_uuid).await.unwrap();

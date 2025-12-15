@@ -10,11 +10,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use common::create_test_scheduler;
-use pergamini_orchestrator::dag::{Dag, Task};
+use pergamini_orchestrator::dag::Dag;
 use pergamini_orchestrator::scheduler::{DagStatus, Scheduler, TaskStatus};
 use pergamini_orchestrator::schema::{OutputSchema, SchemaField, SchemaType};
 use pergamini_orchestrator::storage::{InMemoryBackend, StorageBackend};
-use pergamini_orchestrator::types::RetryConfig;
 use pergamini_orchestrator::{
     dag, task, ChannelDispatch, Dispatcher, EventSender, ExecutionId, TaskResult, Trigger,
     TriggerContext, TriggerError, TriggerEvent, TriggerReceiver,
@@ -689,52 +688,59 @@ async fn test_resume_resets_schema_mismatches() {
 }
 
 // ============================================================================
-// Helper Functions (replicate test_utils locally)
+// Registered Test DAGs (using macros for automatic registration)
 // ============================================================================
 
-fn dummy_executor(
-    _events: EventSender,
-) -> futures::future::BoxFuture<'static, TaskResult<serde_json::Value>> {
-    Box::pin(async { Ok(json!({})) })
+/// Simple DAG with 3 tasks: A → B, C (fan-out)
+/// Used by event loop tests that require tick() to resolve DAG from registry.
+#[dag(name = "simple", version = "1.0")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SimpleDag {}
+
+#[task(dag = SimpleDag, idempotent = true)]
+async fn simple_task_a(_ctx: &SimpleDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({}))
 }
 
-fn create_diamond_dag() -> Dag {
-    let mut dag = Dag::new("diamond").with_version("1.0");
-
-    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_d = Task::new("D", json!({}), RetryConfig::default(), None, dummy_executor);
-
-    let id_a = dag.add_task(task_a);
-    let id_b = dag.add_task(task_b);
-    let id_c = dag.add_task(task_c);
-    let id_d = dag.add_task(task_d);
-
-    dag.add_dependency(id_b, id_a);
-    dag.add_dependency(id_c, id_a);
-    dag.add_dependency(id_d, id_b);
-    dag.add_dependency(id_d, id_c);
-
-    dag
+#[task(dag = SimpleDag, depends_on = [simple_task_a], idempotent = true)]
+async fn simple_task_b(_ctx: &SimpleDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({}))
 }
 
-fn create_simple_dag() -> Dag {
-    let mut dag = Dag::new("simple").with_version("1.0");
-
-    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
-
-    let id_a = dag.add_task(task_a);
-    let id_b = dag.add_task(task_b);
-    let id_c = dag.add_task(task_c);
-
-    dag.add_dependency(id_b, id_a);
-    dag.add_dependency(id_c, id_a);
-
-    dag
+#[task(dag = SimpleDag, depends_on = [simple_task_a], idempotent = true)]
+async fn simple_task_c(_ctx: &SimpleDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({}))
 }
+
+/// Diamond DAG: A → B, C → D
+/// Used by event loop tests that require tick() to resolve DAG from registry.
+#[dag(name = "diamond", version = "1.0")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DiamondDag {}
+
+#[task(dag = DiamondDag, idempotent = true)]
+async fn diamond_task_a(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({}))
+}
+
+#[task(dag = DiamondDag, depends_on = [diamond_task_a], idempotent = true)]
+async fn diamond_task_b(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({}))
+}
+
+#[task(dag = DiamondDag, depends_on = [diamond_task_a], idempotent = true)]
+async fn diamond_task_c(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({}))
+}
+
+#[task(dag = DiamondDag, depends_on = [diamond_task_b, diamond_task_c], idempotent = true)]
+async fn diamond_task_d(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    Ok(json!({}))
+}
+
+// ============================================================================
+// Helper Functions
+// ============================================================================
 
 fn get_task_id(dag: &Dag, name: &str) -> pergamini_orchestrator::types::TaskId {
     dag.tasks
@@ -783,32 +789,33 @@ async fn test_event_loop_task_completed_updates_state() {
     use pergamini_orchestrator::transport::{ClientTransport, WorkerId};
 
     let (scheduler, factory) = create_scheduler_with_event_injection().await;
-    let dag = create_simple_dag();
+    let dag = SimpleDag {}.into_dag();
 
     // Schedule the DAG
     let execution_id = scheduler.schedule(&dag).await.unwrap();
 
-    // Set task A to Running (simulating tick() dispatched it)
-    let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
-    let task_a = tasks.iter_mut().find(|t| t.task_name == "A").unwrap();
-    task_a.status = TaskStatus::Running;
-    task_a.started_at = Some(chrono::Utc::now());
-    scheduler
-        .backend()
-        .set(TASK_STATES_COLLECTION, &task_a.storage_key(), task_a)
-        .await
+    // Run tick() to dispatch simple_task_a (creates TaskAttempt)
+    scheduler.tick(&execution_id).await.unwrap();
+
+    // Get simple_task_a's attempt_id that was created by tick()
+    let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_a = tasks
+        .iter()
+        .find(|t| t.task_name == "simple_task_a")
         .unwrap();
+    let attempt_id = task_a
+        .current_attempt_id
+        .expect("tick() should set attempt_id");
 
     // Inject a TaskCompleted event via the transport
-    // Note: Event uses Uuid for task_id, not TaskId - use a dummy UUID
     let client = factory.create_client(WorkerId::new());
     let completed_event = Event::TaskCompleted {
         execution_id,
         dag_name: "simple".to_string(),
         task_id: uuid::Uuid::now_v7(),
-        task_name: "A".to_string(),
+        task_name: "simple_task_a".to_string(),
         attempt: 1,
-        attempt_id: uuid::Uuid::now_v7(),
+        attempt_id,
         request_id: uuid::Uuid::now_v7(),
         result: json!({"output": "done"}),
         payload: json!({}),
@@ -823,63 +830,99 @@ async fn test_event_loop_task_completed_updates_state() {
     let events_processed = scheduler.process_events().await.unwrap();
     assert_eq!(events_processed, 1, "Should have processed 1 event");
 
-    // Verify task A is now Completed
+    // Verify simple_task_a is now Completed
     let tasks_after = scheduler.get_task_states(&execution_id).await.unwrap();
-    let task_a_after = tasks_after.iter().find(|t| t.task_name == "A").unwrap();
+    let task_a_after = tasks_after
+        .iter()
+        .find(|t| t.task_name == "simple_task_a")
+        .unwrap();
     assert_eq!(task_a_after.status, TaskStatus::Completed);
     assert_eq!(task_a_after.result, Some(json!({"output": "done"})));
 }
 
 /// Integration test: TaskFailed event updates task state via process_events()
+///
+/// This test exhausts all retries to verify terminal failure handling.
+/// The Scheduler decides on retries based on current_attempt vs max_attempts.
 #[tokio::test]
 async fn test_event_loop_task_failed_updates_state() {
     use pergamini_orchestrator::events::Event;
     use pergamini_orchestrator::transport::{ClientTransport, WorkerId};
 
     let (scheduler, factory) = create_scheduler_with_event_injection().await;
-    let dag = create_simple_dag();
+    let dag = SimpleDag {}.into_dag();
 
     let execution_id = scheduler.schedule(&dag).await.unwrap();
 
-    // Set task A to Running
-    let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
-    let task_a = tasks.iter_mut().find(|t| t.task_name == "A").unwrap();
-    task_a.status = TaskStatus::Running;
-    task_a.started_at = Some(chrono::Utc::now());
-    scheduler
-        .backend()
-        .set(TASK_STATES_COLLECTION, &task_a.storage_key(), task_a)
-        .await
+    // Get max_attempts from task definition
+    let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_a = tasks
+        .iter()
+        .find(|t| t.task_name == "simple_task_a")
         .unwrap();
+    let max_attempts = task_a.max_attempts;
 
-    // Inject a TaskFailed event (final failure, will_retry=false)
-    let client = factory.create_client(WorkerId::new());
-    let failed_event = Event::TaskFailed {
-        execution_id,
-        dag_name: "simple".to_string(),
-        task_id: uuid::Uuid::now_v7(),
-        task_name: "A".to_string(),
-        error: "connection timeout".to_string(),
-        attempt: 3,
-        attempt_id: uuid::Uuid::now_v7(),
-        request_id: uuid::Uuid::now_v7(),
-        max_attempts: 3,
-        will_retry: false,
-        payload: json!({}),
-        timestamp: chrono::Utc::now(),
-    };
-    client.send(failed_event).await.unwrap();
+    // Exhaust all retries by failing each attempt
+    for attempt_num in 1..=max_attempts {
+        // Run tick() to dispatch the task (creates new TaskAttempt)
+        scheduler.tick(&execution_id).await.unwrap();
 
-    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+        // Get the current attempt_id
+        let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+        let task_a = tasks
+            .iter()
+            .find(|t| t.task_name == "simple_task_a")
+            .unwrap();
+        let attempt_id = task_a
+            .current_attempt_id
+            .expect("tick() should set attempt_id");
 
-    let events_processed = scheduler.process_events().await.unwrap();
-    assert_eq!(events_processed, 1);
+        // Inject a TaskFailed event
+        let client = factory.create_client(WorkerId::new());
+        let failed_event = Event::TaskFailed {
+            execution_id,
+            dag_name: "simple".to_string(),
+            task_id: uuid::Uuid::now_v7(),
+            task_name: "simple_task_a".to_string(),
+            error: format!("attempt {} failed", attempt_num),
+            attempt: attempt_num,
+            attempt_id,
+            request_id: uuid::Uuid::now_v7(),
+            max_attempts,
+            payload: json!({}),
+            timestamp: chrono::Utc::now(),
+        };
+        client.send(failed_event).await.unwrap();
 
-    // Verify task A is now Failed
-    let tasks_after = scheduler.get_task_states(&execution_id).await.unwrap();
-    let task_a_after = tasks_after.iter().find(|t| t.task_name == "A").unwrap();
-    assert_eq!(task_a_after.status, TaskStatus::Failed);
-    assert_eq!(task_a_after.error, Some("connection timeout".to_string()));
+        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+        scheduler.process_events().await.unwrap();
+
+        // Check intermediate status
+        let tasks_after = scheduler.get_task_states(&execution_id).await.unwrap();
+        let task_a_after = tasks_after
+            .iter()
+            .find(|t| t.task_name == "simple_task_a")
+            .unwrap();
+
+        if attempt_num < max_attempts {
+            // Still has retries - should be RetryPending
+            assert_eq!(
+                task_a_after.status,
+                TaskStatus::RetryPending,
+                "attempt {} of {} should be RetryPending",
+                attempt_num,
+                max_attempts
+            );
+        } else {
+            // Final attempt - should be Failed
+            assert_eq!(
+                task_a_after.status,
+                TaskStatus::Failed,
+                "final attempt should be Failed"
+            );
+            assert!(task_a_after.error.is_some());
+        }
+    }
 }
 
 /// Integration test: Multiple events processed in sequence
@@ -889,29 +932,32 @@ async fn test_event_loop_multiple_tasks_complete() {
     use pergamini_orchestrator::transport::{ClientTransport, WorkerId};
 
     let (scheduler, factory) = create_scheduler_with_event_injection().await;
-    let dag = create_diamond_dag(); // A → B, C → D
+    let dag = DiamondDag {}.into_dag(); // A → B, C → D
 
     let execution_id = scheduler.schedule(&dag).await.unwrap();
 
-    // Set A to Running, then complete it
-    let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
-    let task_a = tasks.iter_mut().find(|t| t.task_name == "A").unwrap();
-    task_a.status = TaskStatus::Running;
-    scheduler
-        .backend()
-        .set(TASK_STATES_COLLECTION, &task_a.storage_key(), task_a)
-        .await
-        .unwrap();
+    // tick() dispatches diamond_task_a (creates TaskAttempt)
+    scheduler.tick(&execution_id).await.unwrap();
 
-    // Complete task A
+    // Get diamond_task_a's attempt_id
+    let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_a = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_task_a")
+        .unwrap();
+    let attempt_id_a = task_a
+        .current_attempt_id
+        .expect("tick() should set attempt_id");
+
+    // Complete diamond_task_a
     let client = factory.create_client(WorkerId::new());
     let event_a = Event::TaskCompleted {
         execution_id,
         dag_name: "diamond".to_string(),
         task_id: uuid::Uuid::now_v7(),
-        task_name: "A".to_string(),
+        task_name: "diamond_task_a".to_string(),
         attempt: 1,
-        attempt_id: uuid::Uuid::now_v7(),
+        attempt_id: attempt_id_a,
         request_id: uuid::Uuid::now_v7(),
         result: json!({"a": "done"}),
         payload: json!({}),
@@ -922,23 +968,26 @@ async fn test_event_loop_multiple_tasks_complete() {
     tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
     scheduler.process_events().await.unwrap();
 
-    // Now set B to Running and complete it
-    let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
-    let task_b = tasks.iter_mut().find(|t| t.task_name == "B").unwrap();
-    task_b.status = TaskStatus::Running;
-    scheduler
-        .backend()
-        .set(TASK_STATES_COLLECTION, &task_b.storage_key(), task_b)
-        .await
+    // tick() again to dispatch B and C (now ready after A completed)
+    scheduler.tick(&execution_id).await.unwrap();
+
+    // Get diamond_task_b's attempt_id
+    let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+    let task_b = tasks
+        .iter()
+        .find(|t| t.task_name == "diamond_task_b")
         .unwrap();
+    let attempt_id_b = task_b
+        .current_attempt_id
+        .expect("tick() should set attempt_id for B");
 
     let event_b = Event::TaskCompleted {
         execution_id,
         dag_name: "diamond".to_string(),
         task_id: uuid::Uuid::now_v7(),
-        task_name: "B".to_string(),
+        task_name: "diamond_task_b".to_string(),
         attempt: 1,
-        attempt_id: uuid::Uuid::now_v7(),
+        attempt_id: attempt_id_b,
         request_id: uuid::Uuid::now_v7(),
         result: json!({"b": "done"}),
         payload: json!({}),
@@ -949,57 +998,66 @@ async fn test_event_loop_multiple_tasks_complete() {
     tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
     scheduler.process_events().await.unwrap();
 
-    // Verify both A and B are Completed
+    // Verify A and B are Completed, C is Scheduled (was dispatched by tick)
     let tasks_final = scheduler.get_task_states(&execution_id).await.unwrap();
-    let a_final = tasks_final.iter().find(|t| t.task_name == "A").unwrap();
-    let b_final = tasks_final.iter().find(|t| t.task_name == "B").unwrap();
-    let c_final = tasks_final.iter().find(|t| t.task_name == "C").unwrap();
+    let a_final = tasks_final
+        .iter()
+        .find(|t| t.task_name == "diamond_task_a")
+        .unwrap();
+    let b_final = tasks_final
+        .iter()
+        .find(|t| t.task_name == "diamond_task_b")
+        .unwrap();
+    let c_final = tasks_final
+        .iter()
+        .find(|t| t.task_name == "diamond_task_c")
+        .unwrap();
 
     assert_eq!(a_final.status, TaskStatus::Completed);
     assert_eq!(b_final.status, TaskStatus::Completed);
-    assert_eq!(c_final.status, TaskStatus::Pending); // C wasn't touched
+    assert_eq!(c_final.status, TaskStatus::Scheduled); // C was dispatched by tick()
 }
 
 // ============================================================================
-// Tests: Dependency Resolution with programmatic DAGs
+// Tests: Dependency Resolution with macro DAGs
 // ============================================================================
 
 #[tokio::test]
 async fn test_diamond_dag_resolution() {
-    let dag = create_diamond_dag();
+    let dag = DiamondDag {}.into_dag();
 
-    // Initially only A should be ready
+    // Initially only diamond_task_a should be ready
     let ready = dag.ready_tasks(&HashSet::new());
     assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].name, "A");
+    assert_eq!(ready[0].name, "diamond_task_a");
 
     // After A, both B and C ready
-    let id_a = get_task_id(&dag, "A");
+    let id_a = get_task_id(&dag, "diamond_task_a");
     let mut completed = HashSet::new();
     completed.insert(id_a);
 
     let ready = dag.ready_tasks(&completed);
     assert_eq!(ready.len(), 2);
     let names: Vec<&str> = ready.iter().map(|t| t.name.as_str()).collect();
-    assert!(names.contains(&"B"));
-    assert!(names.contains(&"C"));
+    assert!(names.contains(&"diamond_task_b"));
+    assert!(names.contains(&"diamond_task_c"));
 
     // After A and B, only C ready (D needs both B and C)
-    let id_b = get_task_id(&dag, "B");
+    let id_b = get_task_id(&dag, "diamond_task_b");
     completed.insert(id_b);
 
     let ready = dag.ready_tasks(&completed);
     let names: Vec<&str> = ready.iter().map(|t| t.name.as_str()).collect();
-    assert!(names.contains(&"C"));
-    assert!(!names.contains(&"D"));
+    assert!(names.contains(&"diamond_task_c"));
+    assert!(!names.contains(&"diamond_task_d"));
 
     // After A, B, C → D ready
-    let id_c = get_task_id(&dag, "C");
+    let id_c = get_task_id(&dag, "diamond_task_c");
     completed.insert(id_c);
 
     let ready = dag.ready_tasks(&completed);
     assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].name, "D");
+    assert_eq!(ready[0].name, "diamond_task_d");
 }
 
 #[tokio::test]
@@ -1007,7 +1065,7 @@ async fn test_simple_dag_scheduling() {
     let backend = InMemoryBackend::new();
     let scheduler = create_test_scheduler(backend).await;
 
-    let dag = create_simple_dag();
+    let dag = SimpleDag {}.into_dag();
     let execution_id = scheduler.schedule(&dag).await.unwrap();
 
     let execution = scheduler

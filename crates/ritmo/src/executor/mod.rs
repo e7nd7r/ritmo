@@ -298,6 +298,10 @@ pub struct ExecutionContext {
     /// Task name (for logging and events).
     pub task_name: String,
 
+    /// Unique identifier for this specific attempt.
+    /// Used for idempotent event handling and attempt tracking.
+    pub attempt_id: Uuid,
+
     /// Current attempt number (1-indexed).
     pub attempt: u32,
 
@@ -330,6 +334,7 @@ impl ExecutionContext {
         dag_name: impl Into<String>,
         task_id: Uuid,
         task_name: impl Into<String>,
+        attempt_id: Uuid,
         attempt: u32,
         max_attempts: u32,
         timeout: Option<Duration>,
@@ -341,6 +346,7 @@ impl ExecutionContext {
             dag_name: dag_name.into(),
             task_id,
             task_name: task_name.into(),
+            attempt_id,
             attempt,
             max_attempts,
             timeout,
@@ -609,11 +615,13 @@ mod tests {
     #[test]
     fn test_execution_context_new() {
         let token = CancellationToken::new();
+        let attempt_id = Uuid::now_v7();
         let ctx = ExecutionContext::new(
             Uuid::nil(),
             "test_dag",
             Uuid::nil(),
             "test_task",
+            attempt_id,
             1,
             3,
             Some(Duration::from_secs(60)),
@@ -622,6 +630,7 @@ mod tests {
         );
         assert_eq!(ctx.dag_name, "test_dag");
         assert_eq!(ctx.task_name, "test_task");
+        assert_eq!(ctx.attempt_id, attempt_id);
         assert_eq!(ctx.attempt, 1);
         assert_eq!(ctx.max_attempts, 3);
         assert_eq!(ctx.timeout, Some(Duration::from_secs(60)));
@@ -639,6 +648,7 @@ mod tests {
             "test_dag",
             Uuid::nil(),
             "test_task",
+            Uuid::now_v7(),
             1,
             3,
             None,

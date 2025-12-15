@@ -61,30 +61,13 @@ pub async fn update_task_state<B: StorageBackend>(
 pub fn mark_task_scheduled(task_state: &mut TaskState) {
     task_state.status = TaskStatus::Scheduled;
     task_state.current_attempt += 1;
-    // Note: started_at is set when TaskStarted is received (mark_task_started)
+    // Note: started_at is set when TaskStarted event is processed
 }
 
-/// Mark a task as started (Worker confirmed execution began).
+/// Mark a task as terminally failed.
 ///
-/// Called when TaskStarted event is received from the Worker.
-/// Transitions task from Scheduled to Running.
-pub fn mark_task_started(task_state: &mut TaskState) {
-    task_state.status = TaskStatus::Running;
-    task_state.started_at = Some(Utc::now());
-}
-
-/// Mark a task as completed with a result.
-pub fn mark_task_completed(task_state: &mut TaskState, result: serde_json::Value) {
-    task_state.status = TaskStatus::Completed;
-    task_state.result = Some(result);
-    task_state.completed_at = Some(Utc::now());
-}
-
-/// Mark a task as failed.
-///
-/// Sets status to Failed and records the error message and actual attempt count
-/// from the executor. This is called when `will_retry: false`, meaning the
-/// executor has exhausted all retries.
+/// Sets status to Failed and records the error message and actual attempt count.
+/// This is called when all retries have been exhausted (Scheduler decides).
 pub fn mark_task_failed(task_state: &mut TaskState, error: String, attempt: u32) {
     task_state.status = TaskStatus::Failed;
     task_state.error = Some(error);
@@ -130,37 +113,6 @@ mod tests {
         assert_eq!(task_states[0].current_attempt, 1);
         // started_at is NOT set until TaskStarted is received
         assert!(task_states[0].started_at.is_none());
-    }
-
-    #[test]
-    fn test_mark_task_started() {
-        let dag = create_simple_dag();
-        let execution_id = Uuid::now_v7();
-        let mut task_states = create_test_task_states(&dag, execution_id);
-
-        // First schedule the task
-        mark_task_scheduled(&mut task_states[0]);
-        assert_eq!(task_states[0].status, TaskStatus::Scheduled);
-
-        // Then mark it as started
-        mark_task_started(&mut task_states[0]);
-
-        assert_eq!(task_states[0].status, TaskStatus::Running);
-        assert!(task_states[0].started_at.is_some());
-    }
-
-    #[test]
-    fn test_mark_task_completed() {
-        let dag = create_simple_dag();
-        let execution_id = Uuid::now_v7();
-        let mut task_states = create_test_task_states(&dag, execution_id);
-
-        let result = json!({"key": "value"});
-        mark_task_completed(&mut task_states[0], result.clone());
-
-        assert_eq!(task_states[0].status, TaskStatus::Completed);
-        assert_eq!(task_states[0].result, Some(result));
-        assert!(task_states[0].completed_at.is_some());
     }
 
     #[test]

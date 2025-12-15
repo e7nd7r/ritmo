@@ -124,7 +124,7 @@ pub fn find_next_rollback_task(
     for (rollback_id, _forward_name) in rollback_order {
         if let Some(state) = task_states.iter().find(|t| t.task_id == *rollback_id) {
             match state.status {
-                TaskStatus::Pending => return Some(*rollback_id),
+                TaskStatus::Pending | TaskStatus::RetryPending => return Some(*rollback_id),
                 TaskStatus::Scheduled | TaskStatus::Running => return None, // Wait for current to finish
                 TaskStatus::Completed => continue, // Already done, try next
                 TaskStatus::Failed | TaskStatus::Skipped => continue, // Skip failed/skipped
