@@ -1,0 +1,43 @@
+//! Orchestration logic for the Scheduler.
+//!
+//! This module contains the coordination and state management logic for DAG execution:
+//! - Dependency resolution (determining which tasks are ready to run)
+//! - State transitions (marking tasks as running/completed/failed)
+//! - Retry and rollback coordination (DAG-level failure handling)
+//!
+//! Note: This module does NOT execute tasks - it only coordinates *what* should run.
+//! Actual task execution is handled by Executor implementations (threads, k8s, etc.).
+
+mod initialization;
+mod resolution;
+mod state_updates;
+mod validation;
+
+// Modules ready for integration (see DES003-16 Trello card)
+#[allow(dead_code)]
+mod input;
+#[allow(dead_code)]
+mod retry;
+#[allow(dead_code)]
+mod rollback;
+
+// Re-export from initialization
+pub use initialization::{
+    initialize_execution, initialize_execution_with_id, load_task_states,
+    DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
+};
+
+// Re-export from resolution
+pub use resolution::{check_execution_status, find_ready_tasks};
+
+// Re-export from state_updates
+pub use state_updates::{
+    mark_task_completed, mark_task_failed, mark_task_scheduled, mark_task_started,
+    update_execution_progress, update_execution_status, update_task_state,
+};
+
+// Re-export from validation
+pub use validation::{get_schema_mismatch_tasks, validate_compatibility};
+
+// Re-export from input (for integration tests)
+pub use input::get_input_schema_mismatch_tasks;

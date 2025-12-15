@@ -42,7 +42,7 @@ use crate::types::TaskId;
 /// # Example
 ///
 /// ```
-/// use pergamini_orchestrator::scheduler::state::{DagExecution, DagStatus};
+/// use pergamini_orchestrator::state::{DagExecution, DagStatus};
 /// use chrono::Utc;
 /// use uuid::Uuid;
 ///
@@ -218,7 +218,7 @@ impl std::str::FromStr for DagStatus {
 /// # Example
 ///
 /// ```
-/// use pergamini_orchestrator::scheduler::state::{TaskAttempt, AttemptStatus};
+/// use pergamini_orchestrator::state::{TaskAttempt, AttemptStatus};
 /// use chrono::Utc;
 /// use uuid::Uuid;
 ///
@@ -354,7 +354,7 @@ impl std::str::FromStr for AttemptStatus {
 /// # Example
 ///
 /// ```
-/// use pergamini_orchestrator::scheduler::state::{TaskState, TaskStatus};
+/// use pergamini_orchestrator::state::{TaskState, TaskStatus};
 /// use pergamini_orchestrator::types::TaskId;
 /// use chrono::Utc;
 /// use uuid::Uuid;
@@ -578,7 +578,7 @@ impl std::error::Error for ParseStatusError {}
 /// # Example
 ///
 /// ```
-/// use pergamini_orchestrator::scheduler::state::{ActiveExecution, DagStatus};
+/// use pergamini_orchestrator::state::{ActiveExecution, DagStatus};
 /// use uuid::Uuid;
 /// use chrono::Utc;
 ///

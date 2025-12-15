@@ -3,13 +3,14 @@
 //! This module contains methods for processing events from the Executor
 //! and updating task states accordingly.
 
-use super::{
-    mark_task_completed, mark_task_failed, mark_task_started, update_task_state, DagResult,
-    ExecutionId, SchedulerError, TaskState, TaskStatus, TASK_STATES_COLLECTION,
-};
+use super::{DagResult, ExecutionId, SchedulerError, TaskState, TaskStatus};
 use crate::dispatcher::TriggerReceiver;
 use crate::events::Event;
 use crate::executor::Executor;
+use crate::orchestration::{
+    mark_task_completed, mark_task_failed, mark_task_started, update_task_state,
+    TASK_STATES_COLLECTION,
+};
 use crate::storage::{Filter, StorageBackend};
 
 use super::Scheduler;

@@ -34,9 +34,11 @@ pub mod error;
 pub mod events;
 pub mod executor;
 pub mod extractors;
+mod orchestration;
 pub mod registry;
 pub mod scheduler;
 pub mod schema;
+pub mod state;
 pub mod storage;
 pub mod task_context;
 pub mod task_registry;
@@ -60,6 +62,12 @@ pub use task_context::TaskContext;
 pub use task_registry::*;
 pub use trigger::{Trigger, TriggerContext, TriggerError};
 pub use types::*;
+
+// Re-export orchestration items for integration tests
+pub use orchestration::{
+    get_input_schema_mismatch_tasks, get_schema_mismatch_tasks, validate_compatibility,
+    DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
+};
 
 // Re-export registry types at crate root for convenience
 pub use registry::{

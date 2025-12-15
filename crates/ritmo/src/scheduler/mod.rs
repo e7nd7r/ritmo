@@ -69,25 +69,15 @@ mod error;
 mod execution;
 mod handlers;
 mod messages;
-pub mod orchestration;
 mod queries;
 mod recovery;
-pub mod state;
 mod triggers;
 
 pub use config::{DagRetryConfig, SchedulerConfig};
 pub use error::{DagOutcome, DagResult, SchedulerError};
-pub use orchestration::{
-    check_execution_status, find_next_rollback_task, find_ready_tasks, find_rollback_tasks,
-    get_input_schema_mismatch_tasks, get_schema_mismatch_tasks, handle_dag_failure,
-    initialize_execution, initialize_execution_with_id, is_rollback_complete, load_task_states,
-    mark_task_completed, mark_task_failed, mark_task_scheduled, mark_task_started,
-    prepare_for_retry, reset_for_retry, update_execution_progress, update_execution_status,
-    update_task_state, validate_compatibility, validate_input_schemas, validate_result_schemas,
-    CompatibilityResult, FailureAction, DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION,
-    TASK_STATES_COLLECTION,
-};
-pub use state::{
+
+// Re-export state types for backwards compatibility
+pub use crate::state::{
     ActiveExecution, AttemptStatus, DagExecution, DagStatus, ParseStatusError, TaskAttempt,
     TaskState, TaskStatus,
 };

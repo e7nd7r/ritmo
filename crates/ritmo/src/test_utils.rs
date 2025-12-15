@@ -310,6 +310,81 @@ pub fn create_complex_dag() -> Dag {
 }
 
 // ============================================================================
+// Task State Helpers
+// ============================================================================
+
+use chrono::Utc;
+use uuid::Uuid;
+
+use crate::state::{TaskState, TaskStatus};
+
+/// Create TaskState records for all tasks in a DAG.
+///
+/// All task states are initialized to `Pending` status.
+///
+/// # Arguments
+///
+/// * `dag` - The DAG containing task definitions
+/// * `execution_id` - The execution ID to associate with task states
+///
+/// # Example
+///
+/// ```ignore
+/// let dag = create_simple_dag();
+/// let execution_id = Uuid::now_v7();
+/// let task_states = create_test_task_states(&dag, execution_id);
+/// ```
+pub fn create_test_task_states(dag: &Dag, execution_id: Uuid) -> Vec<TaskState> {
+    dag.tasks
+        .values()
+        .map(|task| TaskState {
+            id: Uuid::now_v7(),
+            dag_execution_id: execution_id,
+            task_id: task.id,
+            task_name: task.name.clone(),
+            status: TaskStatus::Pending,
+            rollback_task: task.rollback_task.clone(),
+            is_idempotent: task.is_idempotent,
+            is_rollback: task.is_rollback,
+            always_rerun: task.always_rerun,
+            payload: task.payload.clone(),
+            result: None,
+            error: None,
+            current_attempt: 0,
+            current_attempt_id: None,
+            max_attempts: task.retry_config.max_attempts,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+        })
+        .collect()
+}
+
+/// Set a task's status by name.
+///
+/// # Panics
+///
+/// Panics if the task is not found in the task states.
+///
+/// # Example
+///
+/// ```ignore
+/// let dag = create_simple_dag();
+/// let mut task_states = create_test_task_states(&dag, execution_id);
+/// set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+/// ```
+pub fn set_task_status(task_states: &mut [TaskState], dag: &Dag, name: &str, status: TaskStatus) {
+    let id = get_task_id(dag, name);
+    for state in task_states.iter_mut() {
+        if state.task_id == id {
+            state.status = status;
+            return;
+        }
+    }
+    panic!("Task state for {} not found", name);
+}
+
+// ============================================================================
 // Helper functions
 // ============================================================================
 
