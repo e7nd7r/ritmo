@@ -216,6 +216,140 @@ pub fn is_rollback_complete(
     })
 }
 
+/// Build a rollback DAG with inverted dependencies for parallel rollback execution.
+///
+/// The rollback DAG inverts the dependency order:
+/// - If A → B in original (B depends on A), then rollback_A → rollback_B in inverse
+///   (rollback_A depends on rollback_B completing first)
+///
+/// Idempotent tasks without rollback are skipped - dependencies are computed transitively.
+///
+/// # Arguments
+///
+/// * `original_dag` - The original DAG definition
+/// * `task_states` - Current state of all tasks
+///
+/// # Returns
+///
+/// A new DAG containing only rollback tasks with inverted dependencies.
+/// Only includes rollback tasks for completed forward tasks.
+///
+/// # Example
+///
+/// ```text
+/// Original:     A → B → C → D
+///               (B is idempotent with no rollback)
+///
+/// Inverse:      rollback_D (no deps)
+///               rollback_C depends on rollback_D
+///               rollback_A depends on rollback_C (skips B)
+/// ```
+#[allow(dead_code)] // Used in Phase 4 (DAG-level rollback)
+pub fn build_rollback_dag(original_dag: &Dag, task_states: &[TaskState]) -> Dag {
+    use crate::dag::Task;
+    use crate::EventSender;
+    use crate::TaskResult;
+    use futures::future::BoxFuture;
+    use serde_json::json;
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    fn dummy_executor(_: EventSender) -> BoxFuture<'static, TaskResult<serde_json::Value>> {
+        Box::pin(async { Ok(json!({})) })
+    }
+
+    let mut rollback_dag =
+        Dag::new(format!("{}_rollback", original_dag.name)).with_version(&original_dag.version);
+
+    // Find completed forward tasks that have rollback tasks defined
+    let completed_with_rollback: Vec<_> = task_states
+        .iter()
+        .filter(|state| !state.is_rollback && state.status == TaskStatus::Completed)
+        .filter_map(|state| {
+            let forward_task = original_dag.tasks.get(&state.task_id)?;
+            let rollback_name = state.rollback_task.as_ref()?;
+            let rollback_task = original_dag
+                .tasks
+                .values()
+                .find(|t| &t.name == rollback_name && t.is_rollback)?;
+            Some((forward_task.id, rollback_task))
+        })
+        .collect();
+
+    // Create a set of forward task IDs that have rollback
+    let has_rollback: HashSet<TaskId> = completed_with_rollback
+        .iter()
+        .map(|(forward_id, _)| *forward_id)
+        .collect();
+
+    // Create a map from forward task ID to rollback task ID
+    let forward_to_rollback: HashMap<TaskId, TaskId> = completed_with_rollback
+        .iter()
+        .map(|(forward_id, rollback)| (*forward_id, rollback.id))
+        .collect();
+
+    // Helper: find all forward tasks that transitively depend on a given task
+    // and have rollback tasks (skipping those without)
+    let find_transitive_dependents_with_rollback = |start_id: TaskId| -> Vec<TaskId> {
+        let mut result = Vec::new();
+        let mut visited = HashSet::new();
+        let mut queue = VecDeque::new();
+
+        // Find immediate dependents
+        for task in original_dag.tasks.values() {
+            if task.depends_on.contains(&start_id) {
+                queue.push_back(task.id);
+            }
+        }
+
+        while let Some(task_id) = queue.pop_front() {
+            if visited.contains(&task_id) {
+                continue;
+            }
+            visited.insert(task_id);
+
+            if has_rollback.contains(&task_id) {
+                // This task has rollback - add it as a dependency
+                if let Some(&rollback_id) = forward_to_rollback.get(&task_id) {
+                    result.push(rollback_id);
+                }
+            } else {
+                // This task has no rollback - continue searching through its dependents
+                for task in original_dag.tasks.values() {
+                    if task.depends_on.contains(&task_id) {
+                        queue.push_back(task.id);
+                    }
+                }
+            }
+        }
+
+        result
+    };
+
+    // Add rollback tasks with inverted dependencies
+    for (forward_id, rollback_task) in &completed_with_rollback {
+        // Create a structural copy of the rollback task
+        let mut rollback_copy = Task::new(
+            &rollback_task.name,
+            rollback_task.payload.clone(),
+            rollback_task.retry_config.clone(),
+            None,
+            dummy_executor,
+        )
+        .with_idempotent(true)
+        .with_rollback(true);
+
+        rollback_copy.id = rollback_task.id;
+
+        // Invert dependencies: rollback_A depends on rollback tasks of all tasks
+        // that transitively depend on A (skipping tasks without rollback)
+        rollback_copy.depends_on = find_transitive_dependents_with_rollback(*forward_id);
+
+        rollback_dag.tasks.insert(rollback_task.id, rollback_copy);
+    }
+
+    rollback_dag
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -860,5 +994,679 @@ mod tests {
 
         // Idempotent + rollback_on_retry = false → doesn't need rollback
         assert!(!needs_rollback_before_retry(&dag, task_id));
+    }
+
+    // ========================================================================
+    // build_rollback_dag tests
+    // ========================================================================
+
+    #[test]
+    fn test_build_rollback_dag_simple_chain() {
+        // A → B → C (all have rollbacks)
+        // Inverse: rollback_C (no deps), rollback_B (depends on rollback_C),
+        //          rollback_A (depends on rollback_B)
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("A_rollback"),
+            dummy_executor,
+        );
+        let rollback_a = Task::new(
+            "A_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_b = Task::new(
+            "B",
+            json!({}),
+            RetryConfig::default(),
+            Some("B_rollback"),
+            dummy_executor,
+        );
+        let rollback_b = Task::new(
+            "B_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_c = Task::new(
+            "C",
+            json!({}),
+            RetryConfig::default(),
+            Some("C_rollback"),
+            dummy_executor,
+        );
+        let rollback_c = Task::new(
+            "C_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+
+        let id_a = dag.add_task(task_a);
+        let id_ra = dag.add_task(rollback_a);
+        let id_b = dag.add_task(task_b);
+        let id_rb = dag.add_task(rollback_b);
+        let id_c = dag.add_task(task_c);
+        let id_rc = dag.add_task(rollback_c);
+
+        dag.add_dependency(id_b, id_a); // B depends on A
+        dag.add_dependency(id_c, id_b); // C depends on B
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark all forward tasks as completed
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "C", TaskStatus::Completed);
+
+        let rollback_dag = build_rollback_dag(&dag, &task_states);
+
+        // Should have 3 rollback tasks
+        assert_eq!(rollback_dag.tasks.len(), 3);
+
+        // rollback_C should have no dependencies (leaf in original)
+        let rc = rollback_dag.tasks.get(&id_rc).unwrap();
+        assert!(rc.depends_on.is_empty(), "rollback_C should have no deps");
+
+        // rollback_B should depend on rollback_C
+        let rb = rollback_dag.tasks.get(&id_rb).unwrap();
+        assert_eq!(rb.depends_on.len(), 1, "rollback_B should have 1 dep");
+        assert!(
+            rb.depends_on.contains(&id_rc),
+            "rollback_B should depend on rollback_C"
+        );
+
+        // rollback_A should depend on rollback_B
+        let ra = rollback_dag.tasks.get(&id_ra).unwrap();
+        assert_eq!(ra.depends_on.len(), 1, "rollback_A should have 1 dep");
+        assert!(
+            ra.depends_on.contains(&id_rb),
+            "rollback_A should depend on rollback_B"
+        );
+    }
+
+    #[test]
+    fn test_build_rollback_dag_skips_idempotent_without_rollback() {
+        // A → B → C where B is idempotent without rollback
+        // Inverse: rollback_C (no deps), rollback_A (depends on rollback_C, skipping B)
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("A_rollback"),
+            dummy_executor,
+        );
+        let rollback_a = Task::new(
+            "A_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor)
+            .with_idempotent(true); // Idempotent, no rollback
+        let task_c = Task::new(
+            "C",
+            json!({}),
+            RetryConfig::default(),
+            Some("C_rollback"),
+            dummy_executor,
+        );
+        let rollback_c = Task::new(
+            "C_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+
+        let id_a = dag.add_task(task_a);
+        let id_ra = dag.add_task(rollback_a);
+        let id_b = dag.add_task(task_b);
+        let id_c = dag.add_task(task_c);
+        let id_rc = dag.add_task(rollback_c);
+
+        dag.add_dependency(id_b, id_a); // B depends on A
+        dag.add_dependency(id_c, id_b); // C depends on B
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark all forward tasks as completed
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "C", TaskStatus::Completed);
+
+        let rollback_dag = build_rollback_dag(&dag, &task_states);
+
+        // Should have 2 rollback tasks (B has no rollback)
+        assert_eq!(rollback_dag.tasks.len(), 2);
+
+        // rollback_C should have no dependencies
+        let rc = rollback_dag.tasks.get(&id_rc).unwrap();
+        assert!(rc.depends_on.is_empty(), "rollback_C should have no deps");
+
+        // rollback_A should depend on rollback_C (skipping B)
+        let ra = rollback_dag.tasks.get(&id_ra).unwrap();
+        assert_eq!(ra.depends_on.len(), 1, "rollback_A should have 1 dep");
+        assert!(
+            ra.depends_on.contains(&id_rc),
+            "rollback_A should depend on rollback_C"
+        );
+    }
+
+    #[test]
+    fn test_build_rollback_dag_diamond() {
+        //     A
+        //    / \
+        //   B   C
+        //    \ /
+        //     D
+        // Inverse: rollback_D (no deps)
+        //          rollback_B and rollback_C depend on rollback_D
+        //          rollback_A depends on rollback_B AND rollback_C
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("A_rollback"),
+            dummy_executor,
+        );
+        let rollback_a = Task::new(
+            "A_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_b = Task::new(
+            "B",
+            json!({}),
+            RetryConfig::default(),
+            Some("B_rollback"),
+            dummy_executor,
+        );
+        let rollback_b = Task::new(
+            "B_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_c = Task::new(
+            "C",
+            json!({}),
+            RetryConfig::default(),
+            Some("C_rollback"),
+            dummy_executor,
+        );
+        let rollback_c = Task::new(
+            "C_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_d = Task::new(
+            "D",
+            json!({}),
+            RetryConfig::default(),
+            Some("D_rollback"),
+            dummy_executor,
+        );
+        let rollback_d = Task::new(
+            "D_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+
+        let id_a = dag.add_task(task_a);
+        let id_ra = dag.add_task(rollback_a);
+        let id_b = dag.add_task(task_b);
+        let id_rb = dag.add_task(rollback_b);
+        let id_c = dag.add_task(task_c);
+        let id_rc = dag.add_task(rollback_c);
+        let id_d = dag.add_task(task_d);
+        let id_rd = dag.add_task(rollback_d);
+
+        dag.add_dependency(id_b, id_a); // B depends on A
+        dag.add_dependency(id_c, id_a); // C depends on A
+        dag.add_dependency(id_d, id_b); // D depends on B
+        dag.add_dependency(id_d, id_c); // D depends on C
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark all forward tasks as completed
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "C", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "D", TaskStatus::Completed);
+
+        let rollback_dag = build_rollback_dag(&dag, &task_states);
+
+        // Should have 4 rollback tasks
+        assert_eq!(rollback_dag.tasks.len(), 4);
+
+        // rollback_D should have no dependencies (leaf)
+        let rd = rollback_dag.tasks.get(&id_rd).unwrap();
+        assert!(rd.depends_on.is_empty(), "rollback_D should have no deps");
+
+        // rollback_B should depend on rollback_D
+        let rb = rollback_dag.tasks.get(&id_rb).unwrap();
+        assert_eq!(rb.depends_on.len(), 1);
+        assert!(
+            rb.depends_on.contains(&id_rd),
+            "rollback_B should depend on rollback_D"
+        );
+
+        // rollback_C should depend on rollback_D
+        let rc = rollback_dag.tasks.get(&id_rc).unwrap();
+        assert_eq!(rc.depends_on.len(), 1);
+        assert!(
+            rc.depends_on.contains(&id_rd),
+            "rollback_C should depend on rollback_D"
+        );
+
+        // rollback_A should depend on rollback_B AND rollback_C
+        let ra = rollback_dag.tasks.get(&id_ra).unwrap();
+        assert_eq!(ra.depends_on.len(), 2);
+        assert!(
+            ra.depends_on.contains(&id_rb),
+            "rollback_A should depend on rollback_B"
+        );
+        assert!(
+            ra.depends_on.contains(&id_rc),
+            "rollback_A should depend on rollback_C"
+        );
+    }
+
+    #[test]
+    fn test_build_rollback_dag_partial_completion() {
+        // A → B → C, only A and B completed
+        // Should only have rollback_A and rollback_B
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("A_rollback"),
+            dummy_executor,
+        );
+        let rollback_a = Task::new(
+            "A_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_b = Task::new(
+            "B",
+            json!({}),
+            RetryConfig::default(),
+            Some("B_rollback"),
+            dummy_executor,
+        );
+        let rollback_b = Task::new(
+            "B_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_c = Task::new(
+            "C",
+            json!({}),
+            RetryConfig::default(),
+            Some("C_rollback"),
+            dummy_executor,
+        );
+        let rollback_c = Task::new(
+            "C_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+
+        let id_a = dag.add_task(task_a);
+        let id_ra = dag.add_task(rollback_a);
+        let id_b = dag.add_task(task_b);
+        let id_rb = dag.add_task(rollback_b);
+        let id_c = dag.add_task(task_c);
+        let _id_rc = dag.add_task(rollback_c);
+
+        dag.add_dependency(id_b, id_a);
+        dag.add_dependency(id_c, id_b);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Only A and B completed, C is still pending
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Completed);
+        // C stays Pending
+
+        let rollback_dag = build_rollback_dag(&dag, &task_states);
+
+        // Should have 2 rollback tasks (only A and B completed)
+        assert_eq!(rollback_dag.tasks.len(), 2);
+        assert!(rollback_dag.tasks.contains_key(&id_ra));
+        assert!(rollback_dag.tasks.contains_key(&id_rb));
+
+        // rollback_B has no deps (C didn't complete, so no dependent rollbacks)
+        let rb = rollback_dag.tasks.get(&id_rb).unwrap();
+        assert!(
+            rb.depends_on.is_empty(),
+            "rollback_B should have no deps since C didn't complete"
+        );
+
+        // rollback_A depends on rollback_B
+        let ra = rollback_dag.tasks.get(&id_ra).unwrap();
+        assert_eq!(ra.depends_on.len(), 1);
+        assert!(ra.depends_on.contains(&id_rb));
+    }
+
+    #[test]
+    fn test_build_rollback_dag_complex_with_idempotent_gaps() {
+        // Complex DAG with idempotent tasks without rollback at various depths:
+        //
+        //            A (root, has rollback)
+        //          / | \
+        //         B  C  D (all have rollback)
+        //         |  |  |
+        //         E  F  G (E is idempotent NO rollback, F & G have rollback)
+        //          \ | /
+        //            H (has rollback, fan-in)
+        //            |
+        //            I (idempotent, NO rollback)
+        //            |
+        //            J (has rollback, leaf)
+        //
+        // Expected rollback order (reverse of forward):
+        // - rollback_J: no deps (leaf)
+        // - rollback_H: depends on rollback_J (skipping I)
+        // - rollback_F: depends on rollback_H
+        // - rollback_G: depends on rollback_H
+        // - rollback_B: depends on rollback_H (skipping E)
+        // - rollback_C: depends on rollback_F
+        // - rollback_D: depends on rollback_G
+        // - rollback_A: depends on rollback_B, rollback_C, rollback_D
+
+        let mut dag = Dag::new("complex").with_version("1.0");
+
+        // Tasks with rollback (use static strings for rollback names)
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("A_rollback"),
+            dummy_executor,
+        );
+        let rollback_a = Task::new(
+            "A_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_b = Task::new(
+            "B",
+            json!({}),
+            RetryConfig::default(),
+            Some("B_rollback"),
+            dummy_executor,
+        );
+        let rollback_b = Task::new(
+            "B_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_c = Task::new(
+            "C",
+            json!({}),
+            RetryConfig::default(),
+            Some("C_rollback"),
+            dummy_executor,
+        );
+        let rollback_c = Task::new(
+            "C_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_d = Task::new(
+            "D",
+            json!({}),
+            RetryConfig::default(),
+            Some("D_rollback"),
+            dummy_executor,
+        );
+        let rollback_d = Task::new(
+            "D_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        // E is idempotent with NO rollback
+        let task_e = Task::new("E", json!({}), RetryConfig::default(), None, dummy_executor)
+            .with_idempotent(true);
+        let task_f = Task::new(
+            "F",
+            json!({}),
+            RetryConfig::default(),
+            Some("F_rollback"),
+            dummy_executor,
+        );
+        let rollback_f = Task::new(
+            "F_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_g = Task::new(
+            "G",
+            json!({}),
+            RetryConfig::default(),
+            Some("G_rollback"),
+            dummy_executor,
+        );
+        let rollback_g = Task::new(
+            "G_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        let task_h = Task::new(
+            "H",
+            json!({}),
+            RetryConfig::default(),
+            Some("H_rollback"),
+            dummy_executor,
+        );
+        let rollback_h = Task::new(
+            "H_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+        // I is idempotent with NO rollback
+        let task_i = Task::new("I", json!({}), RetryConfig::default(), None, dummy_executor)
+            .with_idempotent(true);
+        let task_j = Task::new(
+            "J",
+            json!({}),
+            RetryConfig::default(),
+            Some("J_rollback"),
+            dummy_executor,
+        );
+        let rollback_j = Task::new(
+            "J_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true);
+
+        // Add all tasks
+        let id_a = dag.add_task(task_a);
+        let id_ra = dag.add_task(rollback_a);
+        let id_b = dag.add_task(task_b);
+        let id_rb = dag.add_task(rollback_b);
+        let id_c = dag.add_task(task_c);
+        let id_rc = dag.add_task(rollback_c);
+        let id_d = dag.add_task(task_d);
+        let id_rd = dag.add_task(rollback_d);
+        let id_e = dag.add_task(task_e);
+        let id_f = dag.add_task(task_f);
+        let id_rf = dag.add_task(rollback_f);
+        let id_g = dag.add_task(task_g);
+        let id_rg = dag.add_task(rollback_g);
+        let id_h = dag.add_task(task_h);
+        let id_rh = dag.add_task(rollback_h);
+        let id_i = dag.add_task(task_i);
+        let id_j = dag.add_task(task_j);
+        let id_rj = dag.add_task(rollback_j);
+
+        // Set up dependencies (forward direction)
+        dag.add_dependency(id_b, id_a); // B depends on A
+        dag.add_dependency(id_c, id_a); // C depends on A
+        dag.add_dependency(id_d, id_a); // D depends on A
+        dag.add_dependency(id_e, id_b); // E depends on B
+        dag.add_dependency(id_f, id_c); // F depends on C
+        dag.add_dependency(id_g, id_d); // G depends on D
+        dag.add_dependency(id_h, id_e); // H depends on E
+        dag.add_dependency(id_h, id_f); // H depends on F
+        dag.add_dependency(id_h, id_g); // H depends on G
+        dag.add_dependency(id_i, id_h); // I depends on H
+        dag.add_dependency(id_j, id_i); // J depends on I
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark ALL forward tasks as completed
+        for name in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"] {
+            set_task_status(&mut task_states, &dag, name, TaskStatus::Completed);
+        }
+
+        let rollback_dag = build_rollback_dag(&dag, &task_states);
+
+        // Should have 8 rollback tasks (all except E and I which are idempotent without rollback)
+        assert_eq!(rollback_dag.tasks.len(), 8, "Should have 8 rollback tasks");
+
+        // Verify rollback_J (leaf) has no dependencies
+        let rj = rollback_dag.tasks.get(&id_rj).unwrap();
+        assert!(rj.depends_on.is_empty(), "rollback_J should have no deps");
+
+        // Verify rollback_H depends on rollback_J (skipping I)
+        let rh = rollback_dag.tasks.get(&id_rh).unwrap();
+        assert_eq!(rh.depends_on.len(), 1, "rollback_H should have 1 dep");
+        assert!(
+            rh.depends_on.contains(&id_rj),
+            "rollback_H should depend on rollback_J"
+        );
+
+        // Verify rollback_F depends on rollback_H
+        let rf = rollback_dag.tasks.get(&id_rf).unwrap();
+        assert_eq!(rf.depends_on.len(), 1);
+        assert!(
+            rf.depends_on.contains(&id_rh),
+            "rollback_F should depend on rollback_H"
+        );
+
+        // Verify rollback_G depends on rollback_H
+        let rg = rollback_dag.tasks.get(&id_rg).unwrap();
+        assert_eq!(rg.depends_on.len(), 1);
+        assert!(
+            rg.depends_on.contains(&id_rh),
+            "rollback_G should depend on rollback_H"
+        );
+
+        // Verify rollback_B depends on rollback_H (skipping E which has no rollback)
+        let rb = rollback_dag.tasks.get(&id_rb).unwrap();
+        assert_eq!(
+            rb.depends_on.len(),
+            1,
+            "rollback_B should have 1 dep (skipping E)"
+        );
+        assert!(
+            rb.depends_on.contains(&id_rh),
+            "rollback_B should depend on rollback_H"
+        );
+
+        // Verify rollback_C depends on rollback_F
+        let rc = rollback_dag.tasks.get(&id_rc).unwrap();
+        assert_eq!(rc.depends_on.len(), 1);
+        assert!(
+            rc.depends_on.contains(&id_rf),
+            "rollback_C should depend on rollback_F"
+        );
+
+        // Verify rollback_D depends on rollback_G
+        let rd = rollback_dag.tasks.get(&id_rd).unwrap();
+        assert_eq!(rd.depends_on.len(), 1);
+        assert!(
+            rd.depends_on.contains(&id_rg),
+            "rollback_D should depend on rollback_G"
+        );
+
+        // Verify rollback_A depends on rollback_B, rollback_C, and rollback_D
+        let ra = rollback_dag.tasks.get(&id_ra).unwrap();
+        assert_eq!(ra.depends_on.len(), 3, "rollback_A should have 3 deps");
+        assert!(
+            ra.depends_on.contains(&id_rb),
+            "rollback_A should depend on rollback_B"
+        );
+        assert!(
+            ra.depends_on.contains(&id_rc),
+            "rollback_A should depend on rollback_C"
+        );
+        assert!(
+            ra.depends_on.contains(&id_rd),
+            "rollback_A should depend on rollback_D"
+        );
     }
 }
