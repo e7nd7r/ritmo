@@ -18,7 +18,6 @@ mod validation;
 mod input;
 #[allow(dead_code)]
 mod retry;
-#[allow(dead_code)]
 mod rollback;
 
 // Re-export from initialization
@@ -41,3 +40,6 @@ pub use validation::{get_schema_mismatch_tasks, validate_compatibility};
 
 // Re-export from input (for integration tests)
 pub use input::get_input_schema_mismatch_tasks;
+
+// Re-export from rollback (task-level rollback before retry)
+pub use rollback::{find_rollback_task_for, needs_rollback_before_retry};

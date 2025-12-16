@@ -10,13 +10,13 @@ use super::{DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError};
 use crate::dispatcher::TriggerReceiver;
 use crate::executor::{ExecutionContext, Executor};
 use crate::orchestration::{
-    check_execution_status, find_ready_tasks, initialize_execution, initialize_execution_with_id,
-    load_task_states, mark_task_failed, mark_task_scheduled, update_execution_progress,
-    update_execution_status, update_task_state, DAG_EXECUTIONS_COLLECTION,
-    TASK_ATTEMPTS_COLLECTION,
+    check_execution_status, find_ready_tasks, find_rollback_task_for, initialize_execution,
+    initialize_execution_with_id, load_task_states, mark_task_failed, mark_task_scheduled,
+    needs_rollback_before_retry, update_execution_progress, update_execution_status,
+    update_task_state, DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION,
 };
 use crate::registry::get_global_registry;
-use crate::state::{AttemptStatus, TaskAttempt};
+use crate::state::{AttemptStatus, TaskAttempt, TaskStatus};
 use crate::storage::StorageBackend;
 use tokio_util::sync::CancellationToken;
 
@@ -188,75 +188,90 @@ where
             return Ok(false); // Executor at capacity
         }
 
-        // 9. Execute each task
+        // 9. Execute each task (with task-level rollback handling)
         let mut work_done = false;
 
         for task_id in tasks_to_run {
-            // Find task state
-            let task_state = task_states
-                .iter_mut()
+            // Get task info first (using immutable borrows)
+            let task = dag.tasks.get(&task_id).expect("task should exist in DAG");
+            let task_status = task_states
+                .iter()
                 .find(|t| t.task_id == task_id)
+                .map(|t| t.status)
                 .expect("task state should exist");
 
-            // Find task definition
-            let task = dag.tasks.get(&task_id).expect("task should exist in DAG");
+            // 9a. Task-level rollback before retry (DES010-03)
+            // When a RetryPending task needs rollback, we dispatch the rollback
+            // task first, then the retry happens on the next tick after rollback completes.
+            if task_status == TaskStatus::RetryPending && needs_rollback_before_retry(&dag, task_id)
+            {
+                if let Some(rollback_task_id) = find_rollback_task_for(&dag, &task.name) {
+                    // Get rollback task status
+                    let rollback_status = task_states
+                        .iter()
+                        .find(|t| t.task_id == rollback_task_id)
+                        .map(|t| t.status);
 
-            // Mark as scheduled (increments current_attempt)
-            mark_task_scheduled(task_state);
-
-            // Create TaskAttempt for this dispatch
-            let now = Utc::now();
-            let attempt = TaskAttempt {
-                id: Uuid::now_v7(),
-                task_state_id: task_state.id,
-                attempt: task_state.current_attempt,
-                status: AttemptStatus::Dispatched,
-                result: None,
-                error: None,
-                created_at: now,
-                started_at: None,
-                completed_at: None,
-            };
-
-            // Update task state to reference this attempt
-            task_state.current_attempt_id = Some(attempt.id);
-
-            // Persist both TaskAttempt and TaskState
-            self.backend
-                .set(TASK_ATTEMPTS_COLLECTION, &attempt.id.to_string(), &attempt)
-                .await?;
-            update_task_state(&self.backend, task_state).await?;
-
-            // Create execution context with attempt_id
-            let ctx = ExecutionContext::new(
-                *execution_id,
-                &execution.dag_name,
-                task_state.id, // Use TaskState's UUID
-                &task_state.task_name,
-                attempt.id, // Pass the attempt ID
-                task_state.current_attempt,
-                task.retry_config.max_attempts,
-                None, // Use executor default timeout
-                CancellationToken::new(),
-                execution.payload.clone(), // Payload for Worker to build DAG
-            );
-
-            // Execute task via executor (non-blocking - just starts the task)
-            // Task completion will be reported via events
-            match self.executor.execute(task, ctx).await {
-                Ok(()) => {
-                    // Task started successfully, state already marked as Scheduled
-                }
-                Err(executor_err) => {
-                    // Failed to start task - use current attempt count
-                    mark_task_failed(
-                        task_state,
-                        format!("executor error: {}", executor_err),
-                        task_state.current_attempt,
-                    );
-                    update_task_state(&self.backend, task_state).await?;
+                    match rollback_status {
+                        Some(TaskStatus::Completed) => {
+                            // Rollback done! Reset rollback to Pending for next failure cycle,
+                            // then proceed with dispatching the retry below.
+                            if let Some(rollback_state) = task_states
+                                .iter_mut()
+                                .find(|t| t.task_id == rollback_task_id)
+                            {
+                                rollback_state.status = TaskStatus::Pending;
+                                rollback_state.result = None;
+                                rollback_state.error = None;
+                                rollback_state.current_attempt = 0;
+                                rollback_state.started_at = None;
+                                rollback_state.completed_at = None;
+                                update_task_state(&self.backend, rollback_state).await?;
+                            }
+                            // Continue to dispatch the retry below
+                        }
+                        Some(TaskStatus::Pending) | Some(TaskStatus::RetryPending) => {
+                            // Dispatch rollback task instead of original task
+                            self.dispatch_task(
+                                &execution,
+                                &dag,
+                                &mut task_states,
+                                rollback_task_id,
+                            )
+                            .await?;
+                            work_done = true;
+                            continue; // Skip original task dispatch
+                        }
+                        Some(TaskStatus::Running) | Some(TaskStatus::Scheduled) => {
+                            // Rollback is in progress, wait for it to complete
+                            continue;
+                        }
+                        Some(TaskStatus::Failed) => {
+                            // Rollback exhausted retries - original task cannot safely retry
+                            let task_state = task_states
+                                .iter_mut()
+                                .find(|t| t.task_id == task_id)
+                                .expect("task state should exist");
+                            let current_attempt = task_state.current_attempt;
+                            mark_task_failed(
+                                task_state,
+                                "rollback failed, cannot retry safely".to_string(),
+                                current_attempt,
+                            );
+                            update_task_state(&self.backend, task_state).await?;
+                            work_done = true;
+                            continue;
+                        }
+                        Some(TaskStatus::Skipped) | None => {
+                            // Edge case: rollback skipped or not found - proceed with retry
+                        }
+                    }
                 }
             }
+
+            // 9b. Normal task dispatch
+            self.dispatch_task(&execution, &dag, &mut task_states, task_id)
+                .await?;
             work_done = true;
         }
 
@@ -281,6 +296,89 @@ where
         }
 
         Ok(work_done)
+    }
+
+    /// Dispatch a single task for execution.
+    ///
+    /// This helper method handles the common task dispatch logic:
+    /// - Mark task as scheduled
+    /// - Create TaskAttempt record
+    /// - Persist state
+    /// - Execute via the executor
+    async fn dispatch_task(
+        &self,
+        execution: &DagExecution,
+        dag: &crate::dag::Dag,
+        task_states: &mut [crate::state::TaskState],
+        task_id: crate::types::TaskId,
+    ) -> DagResult<()> {
+        // Find task state
+        let task_state = task_states
+            .iter_mut()
+            .find(|t| t.task_id == task_id)
+            .expect("task state should exist");
+
+        // Find task definition
+        let task = dag.tasks.get(&task_id).expect("task should exist in DAG");
+
+        // Mark as scheduled (increments current_attempt)
+        mark_task_scheduled(task_state);
+
+        // Create TaskAttempt for this dispatch
+        let now = Utc::now();
+        let attempt = TaskAttempt {
+            id: Uuid::now_v7(),
+            task_state_id: task_state.id,
+            attempt: task_state.current_attempt,
+            status: AttemptStatus::Dispatched,
+            result: None,
+            error: None,
+            created_at: now,
+            started_at: None,
+            completed_at: None,
+        };
+
+        // Update task state to reference this attempt
+        task_state.current_attempt_id = Some(attempt.id);
+
+        // Persist both TaskAttempt and TaskState
+        self.backend
+            .set(TASK_ATTEMPTS_COLLECTION, &attempt.id.to_string(), &attempt)
+            .await?;
+        update_task_state(&self.backend, task_state).await?;
+
+        // Create execution context with attempt_id
+        let ctx = ExecutionContext::new(
+            execution.id,
+            &execution.dag_name,
+            task_state.id,
+            &task_state.task_name,
+            attempt.id,
+            task_state.current_attempt,
+            task.retry_config.max_attempts,
+            None, // Use executor default timeout
+            CancellationToken::new(),
+            execution.payload.clone(),
+        );
+
+        // Execute task via executor (non-blocking - just starts the task)
+        // Task completion will be reported via events
+        match self.executor.execute(task, ctx).await {
+            Ok(()) => {
+                // Task started successfully, state already marked as Scheduled
+            }
+            Err(executor_err) => {
+                // Failed to start task - use current attempt count
+                mark_task_failed(
+                    task_state,
+                    format!("executor error: {}", executor_err),
+                    task_state.current_attempt,
+                );
+                update_task_state(&self.backend, task_state).await?;
+            }
+        }
+
+        Ok(())
     }
 
     /// Run execution to completion.

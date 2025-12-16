@@ -11,6 +11,7 @@ use crate::state::{DagExecution, TaskState, TaskStatus};
 
 /// Result of handling a DAG failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // Used in Phase 4 (DAG-level rollback)
 pub enum FailureAction {
     /// DAG should be retried after rollback completes.
     Retry,
@@ -41,12 +42,68 @@ pub enum FailureAction {
 ///     }
 /// }
 /// ```
+#[allow(dead_code)] // Used in Phase 4 (DAG-level rollback)
 pub fn handle_dag_failure(execution: &DagExecution) -> FailureAction {
     if execution.can_retry() {
         FailureAction::Retry
     } else {
         FailureAction::Fail
     }
+}
+
+/// Find the rollback task for a specific forward task.
+///
+/// This is used for task-level rollback before retry.
+///
+/// # Arguments
+///
+/// * `dag` - The DAG definition
+/// * `task_name` - Name of the forward task
+///
+/// # Returns
+///
+/// The TaskId of the rollback task, or None if the task has no rollback.
+pub fn find_rollback_task_for(dag: &Dag, task_name: &str) -> Option<TaskId> {
+    // Find the forward task
+    let forward_task = dag.tasks.values().find(|t| t.name == task_name)?;
+
+    // Get the rollback task name
+    let rollback_name = forward_task.rollback_task.as_ref()?;
+
+    // Find the rollback task by name
+    dag.tasks
+        .iter()
+        .find(|(_, t)| &t.name == rollback_name && t.is_rollback)
+        .map(|(id, _)| *id)
+}
+
+/// Check if a task needs rollback before retry.
+///
+/// A task needs rollback before retry if:
+/// - It has a rollback task defined, AND
+/// - It is NOT idempotent, OR it has `rollback_on_retry = true`
+///
+/// # Arguments
+///
+/// * `dag` - The DAG definition
+/// * `task_id` - The task ID to check
+///
+/// # Returns
+///
+/// `true` if the task should run its rollback before retrying.
+pub fn needs_rollback_before_retry(dag: &Dag, task_id: TaskId) -> bool {
+    let Some(task) = dag.tasks.get(&task_id) else {
+        return false;
+    };
+
+    // Must have a rollback task defined
+    if task.rollback_task.is_none() {
+        return false;
+    }
+
+    // Non-idempotent tasks always need rollback before retry
+    // Idempotent tasks only need rollback if rollback_on_retry is set
+    !task.is_idempotent || task.rollback_on_retry
 }
 
 /// Find rollback tasks that should be executed for completed forward tasks.
@@ -64,6 +121,7 @@ pub fn handle_dag_failure(execution: &DagExecution) -> FailureAction {
 /// # Returns
 ///
 /// Vector of (rollback_task_id, forward_task_name) pairs in execution order.
+#[allow(dead_code)] // Used in Phase 4 (DAG-level rollback)
 pub fn find_rollback_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<(TaskId, String)> {
     // Get completed forward tasks sorted by completion time (most recent first)
     let mut completed_tasks: Vec<&TaskState> = task_states
@@ -117,6 +175,7 @@ pub fn find_rollback_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<(TaskId,
 /// # Returns
 ///
 /// The next rollback task ID that is ready, or None if all done.
+#[allow(dead_code)] // Used in Phase 4 (DAG-level rollback)
 pub fn find_next_rollback_task(
     task_states: &[TaskState],
     rollback_order: &[(TaskId, String)],
@@ -144,6 +203,7 @@ pub fn find_next_rollback_task(
 /// # Returns
 ///
 /// `true` if all rollback tasks are in a terminal state.
+#[allow(dead_code)] // Used in Phase 4 (DAG-level rollback)
 pub fn is_rollback_complete(
     task_states: &[TaskState],
     rollback_order: &[(TaskId, String)],
@@ -681,5 +741,124 @@ mod tests {
         // Verify ready tasks includes root
         let ready = find_ready_tasks(&dag, &task_states);
         assert!(is_task_ready(&ready, &dag, "A"));
+    }
+
+    // ------------------------------------------------------------------------
+    // find_rollback_task_for tests (task-level rollback)
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn test_find_rollback_task_for_existing() {
+        let dag = create_dag_with_rollbacks();
+
+        // Task A has rollback A_rollback
+        let rollback_id = find_rollback_task_for(&dag, "A");
+        assert!(rollback_id.is_some());
+
+        // Verify it's the right task
+        let rollback_task = dag.tasks.get(&rollback_id.unwrap()).unwrap();
+        assert_eq!(rollback_task.name, "A_rollback");
+        assert!(rollback_task.is_rollback);
+    }
+
+    #[test]
+    fn test_find_rollback_task_for_no_rollback() {
+        let dag = create_dag_with_rollbacks();
+
+        // Task C has no rollback (idempotent)
+        let rollback_id = find_rollback_task_for(&dag, "C");
+        assert!(rollback_id.is_none());
+    }
+
+    #[test]
+    fn test_find_rollback_task_for_nonexistent_task() {
+        let dag = create_dag_with_rollbacks();
+
+        // Task that doesn't exist
+        let rollback_id = find_rollback_task_for(&dag, "NonExistent");
+        assert!(rollback_id.is_none());
+    }
+
+    // ------------------------------------------------------------------------
+    // needs_rollback_before_retry tests
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn test_needs_rollback_before_retry_non_idempotent() {
+        let dag = create_dag_with_rollbacks();
+
+        // Task A is non-idempotent with rollback - needs rollback before retry
+        let task_a_id = dag.tasks.iter().find(|(_, t)| t.name == "A").unwrap().0;
+        assert!(needs_rollback_before_retry(&dag, *task_a_id));
+    }
+
+    #[test]
+    fn test_needs_rollback_before_retry_idempotent_no_flag() {
+        let dag = create_dag_with_rollbacks();
+
+        // Task C is idempotent with no rollback - doesn't need rollback
+        let task_c_id = dag.tasks.iter().find(|(_, t)| t.name == "C").unwrap().0;
+        assert!(!needs_rollback_before_retry(&dag, *task_c_id));
+    }
+
+    #[test]
+    fn test_needs_rollback_before_retry_idempotent_with_flag() {
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        // Create idempotent task with rollback and rollback_on_retry = true
+        let task = Task::new(
+            "D",
+            json!({}),
+            RetryConfig::default(),
+            Some("D_rollback"),
+            dummy_executor,
+        )
+        .with_idempotent(true)
+        .with_rollback_on_retry(true);
+        let rollback = Task::new(
+            "D_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true)
+        .with_idempotent(true);
+
+        let task_id = dag.add_task(task);
+        dag.add_task(rollback);
+
+        // Idempotent + rollback_on_retry = true → needs rollback
+        assert!(needs_rollback_before_retry(&dag, task_id));
+    }
+
+    #[test]
+    fn test_needs_rollback_before_retry_idempotent_with_rollback_no_flag() {
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        // Create idempotent task with rollback but rollback_on_retry = false (default)
+        let task = Task::new(
+            "E",
+            json!({}),
+            RetryConfig::default(),
+            Some("E_rollback"),
+            dummy_executor,
+        )
+        .with_idempotent(true);
+        let rollback = Task::new(
+            "E_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true)
+        .with_idempotent(true);
+
+        let task_id = dag.add_task(task);
+        dag.add_task(rollback);
+
+        // Idempotent + rollback_on_retry = false → doesn't need rollback
+        assert!(!needs_rollback_before_retry(&dag, task_id));
     }
 }
