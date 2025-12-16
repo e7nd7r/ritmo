@@ -16,7 +16,6 @@ mod validation;
 // Modules ready for integration (see DES003-16 Trello card)
 #[allow(dead_code)]
 mod input;
-#[allow(dead_code)]
 mod retry;
 mod rollback;
 
