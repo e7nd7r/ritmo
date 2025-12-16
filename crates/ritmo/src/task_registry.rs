@@ -146,6 +146,16 @@ pub struct TaskRegistration {
     /// Default is `false` - completed tasks are preserved on resume.
     pub always_rerun: bool,
 
+    /// Whether to run rollback before retrying this task.
+    ///
+    /// Only applicable to idempotent tasks that also have a rollback task defined.
+    /// When `true`, the scheduler will execute the rollback task before each retry
+    /// attempt. This is useful for tasks that are idempotent but may leave partial
+    /// state that should be cleaned up before retrying.
+    ///
+    /// Default is `false` - retries proceed without rollback.
+    pub rollback_on_retry: bool,
+
     /// Factory function that creates the retry configuration for this task.
     ///
     /// This is a function pointer rather than a value because `RetryConfig`
@@ -230,6 +240,7 @@ pub struct TaskRegistrationBuilder {
     is_idempotent: bool,
     is_rollback: bool,
     always_rerun: bool,
+    rollback_on_retry: bool,
     retry_config: RetryConfigFactory,
     factory: Option<TaskFactory>,
     payload_factory: Option<PayloadFactory>,
@@ -247,6 +258,7 @@ impl TaskRegistrationBuilder {
             is_idempotent: false,
             is_rollback: false,
             always_rerun: false,
+            rollback_on_retry: false,
             retry_config: RetryConfig::default,
             factory: None,
             payload_factory: None,
@@ -289,6 +301,12 @@ impl TaskRegistrationBuilder {
         self
     }
 
+    /// Set whether to run rollback before retrying this task.
+    pub fn rollback_on_retry(mut self, rollback_on_retry: bool) -> Self {
+        self.rollback_on_retry = rollback_on_retry;
+        self
+    }
+
     /// Set the retry configuration factory.
     pub fn retry_config(mut self, config: RetryConfigFactory) -> Self {
         self.retry_config = config;
@@ -322,6 +340,7 @@ impl TaskRegistrationBuilder {
             is_idempotent: self.is_idempotent,
             is_rollback: self.is_rollback,
             always_rerun: self.always_rerun,
+            rollback_on_retry: self.rollback_on_retry,
             retry_config: self.retry_config,
             factory: self.factory.expect("factory must be set"),
             payload_factory: self.payload_factory.expect("payload_factory must be set"),

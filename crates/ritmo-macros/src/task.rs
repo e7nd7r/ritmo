@@ -262,6 +262,9 @@ pub struct TaskArgs {
     /// Whether this task should always re-run on resume.
     /// Default is false. When true, the task is reset to Pending on resume.
     pub always_rerun: Option<LitBool>,
+    /// Whether to run rollback before retrying this task.
+    /// Default is false. Only applies to idempotent tasks with rollback.
+    pub rollback_on_retry: Option<LitBool>,
 }
 
 impl Parse for TaskArgs {
@@ -275,6 +278,7 @@ impl Parse for TaskArgs {
         let mut deprecated_in = None;
         let mut idempotent = None;
         let mut always_rerun = None;
+        let mut rollback_on_retry = None;
 
         let args = Punctuated::<TaskArg, Token![,]>::parse_terminated(input)?;
 
@@ -358,6 +362,15 @@ impl Parse for TaskArgs {
                     }
                     always_rerun = Some(arg.value_bool()?);
                 }
+                "rollback_on_retry" => {
+                    if rollback_on_retry.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            arg.key,
+                            "duplicate `rollback_on_retry` argument",
+                        ));
+                    }
+                    rollback_on_retry = Some(arg.value_bool()?);
+                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         arg.key,
@@ -377,6 +390,7 @@ impl Parse for TaskArgs {
             deprecated_in,
             idempotent,
             always_rerun,
+            rollback_on_retry,
         })
     }
 }
@@ -646,6 +660,12 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
     // Build always_rerun tokens (default is false)
     let always_rerun = args.always_rerun.map(|lit| lit.value()).unwrap_or(false);
 
+    // Build rollback_on_retry tokens (default is false)
+    let rollback_on_retry = args
+        .rollback_on_retry
+        .map(|lit| lit.value())
+        .unwrap_or(false);
+
     // Generate compile-time deprecation warning if deprecated_in is set
     let deprecation_warning = if let Some(version) = &args.deprecated_in {
         let version_str = version.value();
@@ -703,6 +723,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
                 is_idempotent: #is_idempotent,
                 is_rollback: false,
                 always_rerun: #always_rerun,
+                rollback_on_retry: #rollback_on_retry,
                 retry_config: #retry_config_tokens,
                 factory: #factory_tokens,
                 payload_factory: #payload_factory_tokens,
@@ -844,6 +865,12 @@ pub fn expand_task_with_payload(
     // Build always_rerun tokens (default is false)
     let always_rerun = args.always_rerun.map(|lit| lit.value()).unwrap_or(false);
 
+    // Build rollback_on_retry tokens (default is false)
+    let rollback_on_retry = args
+        .rollback_on_retry
+        .map(|lit| lit.value())
+        .unwrap_or(false);
+
     // Generate the registration (old signature for backward compatibility in tests)
     let expanded = quote! {
         #input
@@ -858,6 +885,7 @@ pub fn expand_task_with_payload(
                 is_idempotent: #is_idempotent,
                 is_rollback: false,
                 always_rerun: #always_rerun,
+                rollback_on_retry: #rollback_on_retry,
                 retry_config: #retry_config_tokens,
                 factory: |__input: pergamini_orchestrator::TaskExecutionInput|
                     -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
@@ -869,7 +897,6 @@ pub fn expand_task_with_payload(
                     })
                 },
                 payload_factory: #payload_factory_tokens,
-                output_schema: || None,
             }
         }
     };
@@ -1029,6 +1056,7 @@ mod tests {
             deprecated_in: None,
             idempotent: Some(syn::parse_quote!(true)),
             always_rerun: None,
+            rollback_on_retry: None,
         };
         assert!(validate_idempotent_or_rollback(&args, &input).is_ok());
 
@@ -1043,6 +1071,7 @@ mod tests {
             deprecated_in: None,
             idempotent: None,
             always_rerun: None,
+            rollback_on_retry: None,
         };
         assert!(validate_idempotent_or_rollback(&args, &input).is_ok());
 
@@ -1057,6 +1086,7 @@ mod tests {
             deprecated_in: None,
             idempotent: None,
             always_rerun: None,
+            rollback_on_retry: None,
         };
         let result = validate_idempotent_or_rollback(&args, &input);
         assert!(result.is_err());
@@ -1076,6 +1106,7 @@ mod tests {
             deprecated_in: None,
             idempotent: Some(syn::parse_quote!(false)),
             always_rerun: None,
+            rollback_on_retry: None,
         };
         let result = validate_idempotent_or_rollback(&args, &input);
         assert!(result.is_err());
@@ -1157,6 +1188,41 @@ mod tests {
     fn test_parse_task_args_always_rerun_duplicate() {
         let tokens: TokenStream = quote! {
             dag = MyDag, idempotent = true, always_rerun = true, always_rerun = false
+        };
+
+        let result: syn::Result<TaskArgs> = syn::parse2(tokens);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn test_parse_task_args_rollback_on_retry_true() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, idempotent = true, rollback = my_rollback, rollback_on_retry = true
+        };
+
+        let args: TaskArgs = syn::parse2(tokens).unwrap();
+        assert!(args.dag.is_some());
+        assert!(args.rollback_on_retry.is_some());
+        assert!(args.rollback_on_retry.unwrap().value());
+    }
+
+    #[test]
+    fn test_parse_task_args_rollback_on_retry_false() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, idempotent = true, rollback_on_retry = false
+        };
+
+        let args: TaskArgs = syn::parse2(tokens).unwrap();
+        assert!(args.dag.is_some());
+        assert!(args.rollback_on_retry.is_some());
+        assert!(!args.rollback_on_retry.unwrap().value());
+    }
+
+    #[test]
+    fn test_parse_task_args_rollback_on_retry_duplicate() {
+        let tokens: TokenStream = quote! {
+            dag = MyDag, idempotent = true, rollback_on_retry = true, rollback_on_retry = false
         };
 
         let result: syn::Result<TaskArgs> = syn::parse2(tokens);

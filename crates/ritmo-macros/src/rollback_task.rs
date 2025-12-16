@@ -306,6 +306,7 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
                 is_idempotent: true,
                 is_rollback: true,
                 always_rerun: false,
+                rollback_on_retry: false,
                 retry_config: #retry_config_tokens,
                 factory: |__input: pergamini_orchestrator::TaskExecutionInput|
                     -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
