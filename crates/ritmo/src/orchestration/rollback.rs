@@ -216,6 +216,105 @@ pub fn is_rollback_complete(
     })
 }
 
+/// Check if a DAG is safely retryable after rollback phase.
+///
+/// A DAG is safely retryable only if ALL forward tasks satisfy one of these conditions:
+/// 1. The task is **idempotent** - safe to re-run anytime
+/// 2. The task has been **rolled back** (its rollback task completed)
+/// 3. The task **never completed** (Pending, Failed, or Skipped) AND is idempotent
+///
+/// # Arguments
+///
+/// * `dag` - The original DAG definition
+/// * `task_states` - Current state of all tasks (after rollback phase)
+///
+/// # Returns
+///
+/// `true` if the DAG can be safely retried, `false` otherwise.
+///
+/// # Example
+///
+/// ```ignore
+/// // After rollback completes, check if we can retry
+/// if is_dag_safely_retryable(&dag, &task_states) && execution.can_retry() {
+///     reset_for_retry(&mut task_states);
+///     execution.status = DagStatus::Running;
+/// } else {
+///     execution.status = DagStatus::Failed;
+/// }
+/// ```
+#[allow(dead_code)] // Used in Phase 4 (DAG-level rollback)
+pub fn is_dag_safely_retryable(dag: &Dag, task_states: &[TaskState]) -> bool {
+    for state in task_states.iter().filter(|t| !t.is_rollback) {
+        let Some(task) = dag.tasks.get(&state.task_id) else {
+            // Task not found in DAG - shouldn't happen, but treat as unsafe
+            return false;
+        };
+
+        let is_safe = match state.status {
+            // Completed non-idempotent tasks MUST have been rolled back
+            TaskStatus::Completed => {
+                task.is_idempotent || has_completed_rollback(dag, task_states, &task.name)
+            }
+            // Failed tasks are safe if idempotent (no side effects to worry about)
+            // Non-idempotent failed tasks may have partial state - check if rolled back
+            TaskStatus::Failed => {
+                task.is_idempotent || has_completed_rollback(dag, task_states, &task.name)
+            }
+            // Pending/Skipped tasks never ran, always safe
+            TaskStatus::Pending | TaskStatus::Skipped => true,
+            // RetryPending means task will retry - safe if idempotent or rolled back
+            TaskStatus::RetryPending => {
+                task.is_idempotent || has_completed_rollback(dag, task_states, &task.name)
+            }
+            // Running/Scheduled shouldn't exist after rollback phase completes
+            // Treat as unsafe since state is uncertain
+            TaskStatus::Running | TaskStatus::Scheduled => false,
+        };
+
+        if !is_safe {
+            return false;
+        }
+    }
+    true
+}
+
+/// Check if a forward task has a completed rollback task.
+///
+/// # Arguments
+///
+/// * `dag` - The DAG definition
+/// * `task_states` - Current state of all tasks
+/// * `task_name` - Name of the forward task to check
+///
+/// # Returns
+///
+/// `true` if the task has a rollback task that completed successfully.
+/// Returns `true` if the task has no rollback task defined (assumed idempotent).
+fn has_completed_rollback(dag: &Dag, task_states: &[TaskState], task_name: &str) -> bool {
+    // Find the forward task to get its rollback task name
+    let forward_task = dag
+        .tasks
+        .values()
+        .find(|t| t.name == task_name && !t.is_rollback);
+
+    let Some(forward_task) = forward_task else {
+        return true; // Task not found, assume safe
+    };
+
+    let Some(rollback_name) = &forward_task.rollback_task else {
+        // No rollback defined - task should be idempotent (validation elsewhere)
+        // For safety purposes, treat as "rolled back" since there's nothing to do
+        return true;
+    };
+
+    // Find the rollback task state by name
+    task_states
+        .iter()
+        .find(|s| s.is_rollback && &s.task_name == rollback_name)
+        .is_some_and(|s| s.status == TaskStatus::Completed)
+}
+
 /// Build a rollback DAG with inverted dependencies for parallel rollback execution.
 ///
 /// The rollback DAG inverts the dependency order:
@@ -737,12 +836,21 @@ mod tests {
     }
 
     #[test]
-    fn test_reset_for_retry_includes_rollbacks() {
+    fn test_reset_for_retry_preserves_rollback_states() {
         let dag = create_dag_with_rollbacks();
         let execution_id = Uuid::now_v7();
         let mut task_states = create_test_task_states(&dag, execution_id);
 
-        // Mark rollback task as completed
+        // Mark forward tasks as various states
+        for state in task_states.iter_mut() {
+            if !state.is_rollback {
+                state.status = TaskStatus::Completed;
+                state.result = Some(json!({"done": true}));
+                state.current_attempt = 2;
+            }
+        }
+
+        // Mark rollback tasks as completed
         for state in task_states.iter_mut() {
             if state.is_rollback {
                 state.status = TaskStatus::Completed;
@@ -752,10 +860,26 @@ mod tests {
 
         reset_for_retry(&mut task_states);
 
-        // Rollback tasks should also be reset
+        // Forward tasks should be reset
         for state in &task_states {
-            assert_eq!(state.status, TaskStatus::Pending);
-            assert!(state.result.is_none());
+            if !state.is_rollback {
+                assert_eq!(state.status, TaskStatus::Pending);
+                assert!(state.result.is_none());
+                assert_eq!(state.current_attempt, 0);
+            }
+        }
+
+        // Rollback tasks should be PRESERVED (not reset)
+        for state in &task_states {
+            if state.is_rollback {
+                assert_eq!(
+                    state.status,
+                    TaskStatus::Completed,
+                    "Rollback task '{}' should preserve Completed status",
+                    state.task_name
+                );
+                assert_eq!(state.result, Some(json!({"rolled_back": true})));
+            }
         }
     }
 
@@ -867,9 +991,28 @@ mod tests {
         // Step 8: Reset task states
         reset_for_retry(&mut task_states);
 
-        // Verify all tasks are pending again
+        // Verify forward tasks are pending again
         for state in &task_states {
-            assert_eq!(state.status, TaskStatus::Pending);
+            if !state.is_rollback {
+                assert_eq!(
+                    state.status,
+                    TaskStatus::Pending,
+                    "Forward task '{}' should be Pending",
+                    state.task_name
+                );
+            } else {
+                // Rollback tasks preserve their state (Completed stays Completed)
+                // A_rollback was executed and completed, so it should stay Completed
+                if state.task_name == "A_rollback" {
+                    assert_eq!(
+                        state.status,
+                        TaskStatus::Completed,
+                        "Rollback task '{}' should preserve Completed status",
+                        state.task_name
+                    );
+                }
+                // B_rollback was never executed (B failed, wasn't completed), so stays Pending
+            }
         }
 
         // Verify ready tasks includes root
@@ -1667,6 +1810,130 @@ mod tests {
         assert!(
             ra.depends_on.contains(&id_rd),
             "rollback_A should depend on rollback_D"
+        );
+    }
+
+    // ========================================================================
+    // is_dag_safely_retryable tests
+    // ========================================================================
+
+    #[test]
+    fn test_is_dag_safely_retryable_all_idempotent() {
+        // All tasks are idempotent - always safe to retry
+        let mut dag = Dag::new("test").with_version("1.0");
+
+        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor)
+            .with_idempotent(true);
+        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor)
+            .with_idempotent(true);
+
+        dag.add_task(task_a);
+        dag.add_task(task_b);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A as completed, B as failed
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Failed);
+
+        assert!(
+            is_dag_safely_retryable(&dag, &task_states),
+            "All idempotent tasks should be safe to retry"
+        );
+    }
+
+    #[test]
+    fn test_is_dag_safely_retryable_non_idempotent_with_rollback_completed() {
+        // Non-idempotent task completed and was rolled back - safe
+        let dag = create_dag_with_rollbacks();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A (non-idempotent) as completed
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        // Mark A_rollback as completed
+        set_task_status(&mut task_states, &dag, "A_rollback", TaskStatus::Completed);
+        // Mark B as failed (will trigger retry)
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Failed);
+        // Mark B_rollback as completed (optional - B failed so no state to clean)
+        set_task_status(&mut task_states, &dag, "B_rollback", TaskStatus::Completed);
+
+        assert!(
+            is_dag_safely_retryable(&dag, &task_states),
+            "Non-idempotent with completed rollback should be safe"
+        );
+    }
+
+    #[test]
+    fn test_is_dag_safely_retryable_non_idempotent_without_rollback_completed() {
+        // Non-idempotent task completed but rollback NOT completed - unsafe
+        let dag = create_dag_with_rollbacks();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // Mark A (non-idempotent) as completed
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        // A_rollback stays Pending - NOT rolled back
+        // Mark B as failed
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Failed);
+
+        assert!(
+            !is_dag_safely_retryable(&dag, &task_states),
+            "Non-idempotent without completed rollback should be unsafe"
+        );
+    }
+
+    #[test]
+    fn test_is_dag_safely_retryable_pending_tasks() {
+        // Tasks that never ran are always safe
+        let dag = create_dag_with_rollbacks();
+        let execution_id = Uuid::now_v7();
+        let task_states = create_test_task_states(&dag, execution_id);
+        // All tasks are Pending
+
+        assert!(
+            is_dag_safely_retryable(&dag, &task_states),
+            "Pending tasks should be safe to retry"
+        );
+    }
+
+    #[test]
+    fn test_is_dag_safely_retryable_mixed_tasks() {
+        // Mix of idempotent and non-idempotent tasks
+        let dag = create_dag_with_rollbacks();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // A (non-idempotent) completed and rolled back
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "A_rollback", TaskStatus::Completed);
+        // B (non-idempotent) completed and rolled back
+        set_task_status(&mut task_states, &dag, "B", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "B_rollback", TaskStatus::Completed);
+        // C (idempotent, no rollback) completed - safe because idempotent
+        set_task_status(&mut task_states, &dag, "C", TaskStatus::Completed);
+
+        assert!(
+            is_dag_safely_retryable(&dag, &task_states),
+            "Mixed tasks with proper rollbacks should be safe"
+        );
+    }
+
+    #[test]
+    fn test_is_dag_safely_retryable_rollback_failed() {
+        // If rollback task failed, the forward task is not safely rolled back
+        let dag = create_dag_with_rollbacks();
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // A completed but rollback failed
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        set_task_status(&mut task_states, &dag, "A_rollback", TaskStatus::Failed);
+
+        assert!(
+            !is_dag_safely_retryable(&dag, &task_states),
+            "Failed rollback means task is not safely rolled back"
         );
     }
 }

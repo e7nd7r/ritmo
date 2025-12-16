@@ -10,10 +10,12 @@ use super::{DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError};
 use crate::dispatcher::TriggerReceiver;
 use crate::executor::{ExecutionContext, Executor};
 use crate::orchestration::{
-    check_execution_status, find_ready_tasks, find_rollback_task_for, initialize_execution,
-    initialize_execution_with_id, load_task_states, mark_task_failed, mark_task_scheduled,
-    needs_rollback_before_retry, update_execution_progress, update_execution_status,
-    update_task_state, DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION,
+    build_rollback_dag, check_execution_status, find_ready_tasks, find_rollback_task_for,
+    handle_dag_failure, initialize_execution, initialize_execution_with_id,
+    is_dag_safely_retryable, load_task_states, mark_task_failed, mark_task_scheduled,
+    needs_rollback_before_retry, prepare_for_retry, reset_for_retry, update_execution_progress,
+    update_execution_status, update_task_state, FailureAction, DAG_EXECUTIONS_COLLECTION,
+    TASK_ATTEMPTS_COLLECTION,
 };
 use crate::registry::get_global_registry;
 use crate::state::{AttemptStatus, TaskAttempt, TaskStatus};
@@ -105,6 +107,10 @@ where
     /// Finds ready tasks, executes them, and updates state.
     /// Returns after one batch of tasks completes.
     ///
+    /// This method dispatches to the appropriate handler based on DAG status:
+    /// - `DagStatus::Running` → `tick_running()` - Execute forward tasks
+    /// - `DagStatus::RollingBack` → `tick_rolling_back()` - Execute rollback tasks
+    ///
     /// This allows the caller to:
     /// - Report progress between cycles
     /// - Check for cancellation
@@ -146,7 +152,23 @@ where
             update_execution_status(&self.backend, &mut execution, DagStatus::Running).await?;
         }
 
-        // 4. Load DAG from registry and build it
+        // 4. Dispatch based on execution status
+        match execution.status {
+            DagStatus::Running => self.tick_running(execution_id, execution).await,
+            DagStatus::RollingBack => self.tick_rolling_back(execution_id, execution).await,
+            _ => Ok(false), // Terminal or pending (shouldn't reach here)
+        }
+    }
+
+    /// Execute forward tasks during normal DAG execution.
+    ///
+    /// This is called when `execution.status == DagStatus::Running`.
+    async fn tick_running(
+        &self,
+        execution_id: &ExecutionId,
+        mut execution: DagExecution,
+    ) -> DagResult<bool> {
+        // 1. Load DAG from registry and build it
         let version = execution
             .dag_version
             .parse()
@@ -159,13 +181,13 @@ where
             .build(&execution.payload)
             .map_err(|e| SchedulerError::dag_not_found(format!("{}: {}", execution.dag_name, e)))?;
 
-        // 5. Load task states
+        // 2. Load task states
         let mut task_states = load_task_states(&self.backend, *execution_id, &dag).await?;
 
-        // 6. Find ready tasks
+        // 3. Find ready tasks
         let ready_task_ids = find_ready_tasks(&dag, &task_states);
 
-        // 7. If no ready tasks, check and update execution status
+        // 4. If no ready tasks, check and update execution status
         if ready_task_ids.is_empty() {
             if let Some(new_status) = check_execution_status(&dag, &task_states) {
                 update_execution_progress(&mut execution, &task_states);
@@ -174,7 +196,7 @@ where
             return Ok(false);
         }
 
-        // 8. Limit to executor capacity
+        // 5. Limit to executor capacity
         let available_capacity = self
             .executor
             .max_concurrency()
@@ -188,7 +210,7 @@ where
             return Ok(false); // Executor at capacity
         }
 
-        // 9. Execute each task (with task-level rollback handling)
+        // 6. Execute each task (with task-level rollback handling)
         let mut work_done = false;
 
         for task_id in tasks_to_run {
@@ -200,7 +222,7 @@ where
                 .map(|t| t.status)
                 .expect("task state should exist");
 
-            // 9a. Task-level rollback before retry (DES010-03)
+            // 6a. Task-level rollback before retry (DES010-03)
             // When a RetryPending task needs rollback, we dispatch the rollback
             // task first, then the retry happens on the next tick after rollback completes.
             if task_status == TaskStatus::RetryPending && needs_rollback_before_retry(&dag, task_id)
@@ -269,16 +291,16 @@ where
                 }
             }
 
-            // 9b. Normal task dispatch
+            // 6b. Normal task dispatch
             self.dispatch_task(&execution, &dag, &mut task_states, task_id)
                 .await?;
             work_done = true;
         }
 
-        // 10. Process any events that arrived during execution
+        // 7. Process any events that arrived during execution
         self.process_events().await?;
 
-        // 11. Update execution progress
+        // 8. Update execution progress
         update_execution_progress(&mut execution, &task_states);
 
         // Check if execution is complete
@@ -294,6 +316,155 @@ where
                 )
                 .await?;
         }
+
+        Ok(work_done)
+    }
+
+    /// Execute rollback tasks during DAG-level rollback phase.
+    ///
+    /// This is called when `execution.status == DagStatus::RollingBack`.
+    ///
+    /// The rollback phase:
+    /// 1. Builds an inverse DAG from completed forward tasks
+    /// 2. Uses `find_ready_tasks()` on the inverse DAG for parallel dispatch
+    /// 3. When all rollbacks complete, checks if the DAG can be safely retried
+    /// 4. If retryable and has attempts left → reset and transition to Running
+    /// 5. Otherwise → transition to Failed
+    async fn tick_rolling_back(
+        &self,
+        execution_id: &ExecutionId,
+        mut execution: DagExecution,
+    ) -> DagResult<bool> {
+        // 1. Load DAG from registry and build it
+        let version = execution
+            .dag_version
+            .parse()
+            .map_err(|_| SchedulerError::invalid_version(&execution.dag_version))?;
+        let dag_def = get_global_registry()
+            .get_version(&execution.dag_name, version)
+            .ok_or_else(|| SchedulerError::dag_not_found(&execution.dag_name))?;
+        let original_dag = dag_def
+            .builder
+            .build(&execution.payload)
+            .map_err(|e| SchedulerError::dag_not_found(format!("{}: {}", execution.dag_name, e)))?;
+
+        // 2. Load task states
+        let mut task_states = load_task_states(&self.backend, *execution_id, &original_dag).await?;
+
+        // 3. Build inverse DAG for rollback
+        let rollback_dag = build_rollback_dag(&original_dag, &task_states);
+
+        // 4. Check if all rollbacks are complete
+        let all_rollbacks_complete = rollback_dag.tasks.keys().all(|rollback_id| {
+            task_states
+                .iter()
+                .find(|s| s.task_id == *rollback_id)
+                .is_some_and(|s| s.status.is_terminal())
+        });
+
+        if all_rollbacks_complete {
+            // 5. All rollbacks done - decide whether to retry or fail
+
+            // First check: is DAG safely retryable?
+            // All forward tasks must be: idempotent, rolled back, or (failed + idempotent)
+            if !is_dag_safely_retryable(&original_dag, &task_states) {
+                // Cannot safely retry - some non-idempotent task wasn't rolled back
+                update_execution_status(&self.backend, &mut execution, DagStatus::Failed).await?;
+                return Ok(true);
+            }
+
+            // Second check: does DAG have retry attempts left?
+            let action = handle_dag_failure(&execution);
+            match action {
+                FailureAction::Retry => {
+                    // Reset forward task states for retry (preserves rollback states)
+                    reset_for_retry(&mut task_states);
+                    for task_state in &task_states {
+                        update_task_state(&self.backend, task_state).await?;
+                    }
+
+                    // Increment attempt and transition to Running
+                    if prepare_for_retry(&mut execution) {
+                        // prepare_for_retry sets status to Pending, but we want Running
+                        execution.status = DagStatus::Running;
+                        self.backend
+                            .set(
+                                DAG_EXECUTIONS_COLLECTION,
+                                &execution.id.to_string(),
+                                &execution,
+                            )
+                            .await?;
+                    }
+                }
+                FailureAction::Fail => {
+                    update_execution_status(&self.backend, &mut execution, DagStatus::Failed)
+                        .await?;
+                }
+            }
+            return Ok(true);
+        }
+
+        // 6. Find ready rollback tasks using the inverse DAG
+        // Note: find_ready_tasks skips rollback tasks during normal execution,
+        // but we're using the rollback_dag which only contains rollback tasks
+        // and they need to be marked as NOT is_rollback for dependency checking.
+        // Instead, we manually check which rollback tasks are ready.
+        let ready_rollback_ids: Vec<_> = rollback_dag
+            .tasks
+            .iter()
+            .filter(|(task_id, rollback_task)| {
+                // Check if this rollback task is pending
+                let state = task_states.iter().find(|s| s.task_id == **task_id);
+                let is_pending = state
+                    .map(|s| {
+                        s.status == TaskStatus::Pending || s.status == TaskStatus::RetryPending
+                    })
+                    .unwrap_or(false);
+
+                if !is_pending {
+                    return false;
+                }
+
+                // Check if all dependencies (other rollback tasks) are completed
+                rollback_task.depends_on.iter().all(|dep_id| {
+                    task_states
+                        .iter()
+                        .find(|s| s.task_id == *dep_id)
+                        .is_some_and(|s| s.status == TaskStatus::Completed)
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+
+        // 7. If no ready rollback tasks, nothing to do this tick
+        if ready_rollback_ids.is_empty() {
+            return Ok(false);
+        }
+
+        // 8. Limit to executor capacity
+        let available_capacity = self
+            .executor
+            .max_concurrency()
+            .saturating_sub(self.executor.running_count());
+        let tasks_to_run: Vec<_> = ready_rollback_ids
+            .into_iter()
+            .take(available_capacity)
+            .collect();
+
+        if tasks_to_run.is_empty() {
+            return Ok(false); // Executor at capacity
+        }
+
+        // 9. Dispatch rollback tasks
+        let mut work_done = false;
+        for task_id in tasks_to_run {
+            self.dispatch_task(&execution, &original_dag, &mut task_states, task_id)
+                .await?;
+            work_done = true;
+        }
+
+        // 10. Process any events that arrived during execution
+        self.process_events().await?;
 
         Ok(work_done)
     }

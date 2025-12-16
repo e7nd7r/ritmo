@@ -41,5 +41,11 @@ pub use validation::{get_schema_mismatch_tasks, validate_compatibility};
 // Re-export from input (for integration tests)
 pub use input::get_input_schema_mismatch_tasks;
 
-// Re-export from rollback (task-level rollback before retry)
-pub use rollback::{find_rollback_task_for, needs_rollback_before_retry};
+// Re-export from rollback (task-level and DAG-level rollback)
+pub use rollback::{
+    build_rollback_dag, find_rollback_task_for, handle_dag_failure, is_dag_safely_retryable,
+    needs_rollback_before_retry, FailureAction,
+};
+
+// Re-export from retry (DAG-level retry)
+pub use retry::{prepare_for_retry, reset_for_retry};
