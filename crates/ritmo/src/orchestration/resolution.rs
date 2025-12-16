@@ -81,7 +81,8 @@ pub fn find_ready_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<TaskId> {
 ///
 /// Returns:
 /// - `Some(DagStatus::Completed)` if all tasks completed
-/// - `Some(DagStatus::Failed)` if any task is in terminal Failed status
+/// - `Some(DagStatus::RollingBack)` if any task failed AND completed tasks have rollback
+/// - `Some(DagStatus::Failed)` if any task failed AND no rollback needed
 /// - `None` if execution should continue
 ///
 /// Note: With the new retry model, `Failed` is always terminal (no retries left).
@@ -103,7 +104,20 @@ pub fn check_execution_status(dag: &Dag, task_states: &[TaskState]) -> Option<Da
     if completed_count == non_rollback_count {
         Some(DagStatus::Completed)
     } else if failed_count > 0 {
-        Some(DagStatus::Failed)
+        // Check if we need to rollback: are there completed forward tasks with rollback defined?
+        let needs_rollback = task_states.iter().any(|state| {
+            // Must be a completed forward task
+            !state.is_rollback
+                && state.status == TaskStatus::Completed
+                // Must have a rollback task defined
+                && state.rollback_task.is_some()
+        });
+
+        if needs_rollback {
+            Some(DagStatus::RollingBack)
+        } else {
+            Some(DagStatus::Failed)
+        }
     } else {
         None
     }
@@ -277,6 +291,117 @@ mod tests {
 
         // Should be None because task can still be retried
         assert!(status.is_none());
+    }
+
+    #[test]
+    fn test_check_execution_status_rolling_back() {
+        // Create a DAG with rollback tasks
+        let mut dag = Dag::new("with_rollback").with_version("1.0");
+
+        // Task A has a rollback task
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("A_rollback"),
+            dummy_executor,
+        );
+        // Task B has no rollback and is idempotent
+        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor)
+            .with_idempotent(true);
+
+        // Rollback task for A
+        let rollback_a = Task::new(
+            "A_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true)
+        .with_idempotent(true);
+
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        dag.add_task(rollback_a);
+        dag.add_dependency(id_b, id_a); // B depends on A
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // A completes, then B fails
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        set_task_failed(&mut task_states, &dag, "B", 3, 3);
+
+        let status = check_execution_status(&dag, &task_states);
+
+        // Should be RollingBack because A completed and has a rollback task
+        assert_eq!(status, Some(DagStatus::RollingBack));
+    }
+
+    #[test]
+    fn test_check_execution_status_failed_no_rollback_needed() {
+        // Create a DAG where the failing task's predecessors have no rollback
+        let mut dag = Dag::new("no_rollback").with_version("1.0");
+
+        // All tasks are idempotent with no rollback
+        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor)
+            .with_idempotent(true);
+        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor)
+            .with_idempotent(true);
+
+        let id_a = dag.add_task(task_a);
+        let id_b = dag.add_task(task_b);
+        dag.add_dependency(id_b, id_a);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // A completes, then B fails
+        set_task_status(&mut task_states, &dag, "A", TaskStatus::Completed);
+        set_task_failed(&mut task_states, &dag, "B", 3, 3);
+
+        let status = check_execution_status(&dag, &task_states);
+
+        // Should be Failed because no completed task has a rollback
+        assert_eq!(status, Some(DagStatus::Failed));
+    }
+
+    #[test]
+    fn test_check_execution_status_failed_first_task_no_rollback() {
+        // First task fails - nothing completed yet, so no rollback needed
+        let mut dag = Dag::new("with_rollback").with_version("1.0");
+
+        let task_a = Task::new(
+            "A",
+            json!({}),
+            RetryConfig::default(),
+            Some("A_rollback"),
+            dummy_executor,
+        );
+        let rollback_a = Task::new(
+            "A_rollback",
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_executor,
+        )
+        .with_rollback(true)
+        .with_idempotent(true);
+
+        dag.add_task(task_a);
+        dag.add_task(rollback_a);
+
+        let execution_id = Uuid::now_v7();
+        let mut task_states = create_test_task_states(&dag, execution_id);
+
+        // A fails immediately (nothing completed)
+        set_task_failed(&mut task_states, &dag, "A", 3, 3);
+
+        let status = check_execution_status(&dag, &task_states);
+
+        // Should be Failed because no completed task has rollback (A didn't complete)
+        assert_eq!(status, Some(DagStatus::Failed));
     }
 
     // ========================================================================

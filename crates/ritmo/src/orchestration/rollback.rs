@@ -701,9 +701,9 @@ mod tests {
             }
         }
 
-        // Step 3: Check DAG status
+        // Step 3: Check DAG status - should be RollingBack since A completed with rollback
         let status = check_execution_status(&dag, &task_states);
-        assert_eq!(status, Some(DagStatus::Failed));
+        assert_eq!(status, Some(DagStatus::RollingBack));
 
         // Step 4: Handle failure - should retry
         execution.status = DagStatus::Failed;
