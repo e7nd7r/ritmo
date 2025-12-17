@@ -64,6 +64,7 @@
 //! let result = scheduler.run(&dag).await?;
 //! ```
 
+mod cancellation;
 mod config;
 mod error;
 mod execution;

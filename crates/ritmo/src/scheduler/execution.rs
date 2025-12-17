@@ -156,6 +156,11 @@ where
         match execution.status {
             DagStatus::Running => self.tick_running(execution_id, execution).await,
             DagStatus::RollingBack => self.tick_rolling_back(execution_id, execution).await,
+            DagStatus::Cancelling => {
+                // During cancellation, don't dispatch new tasks.
+                // The cancel() method handles the cancellation process.
+                Ok(false)
+            }
             _ => Ok(false), // Terminal or pending (shouldn't reach here)
         }
     }
