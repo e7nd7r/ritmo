@@ -284,8 +284,8 @@ where
                             work_done = true;
                             continue;
                         }
-                        Some(TaskStatus::Skipped) | None => {
-                            // Edge case: rollback skipped or not found - proceed with retry
+                        Some(TaskStatus::Skipped) | Some(TaskStatus::Cancelled) | None => {
+                            // Edge case: rollback skipped, cancelled, or not found - proceed with retry
                         }
                     }
                 }

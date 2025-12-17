@@ -7,18 +7,21 @@ use std::time::Duration;
 
 /// Configuration for the Scheduler.
 ///
-/// Controls overall scheduler behavior including task parallelism
-/// and DAG-level retry settings.
+/// Controls overall scheduler behavior including task parallelism,
+/// DAG-level retry settings, and cancellation behavior.
 ///
 /// # Example
 ///
 /// ```
 /// use pergamini_orchestrator::scheduler::SchedulerConfig;
+/// use std::time::Duration;
 ///
 /// let config = SchedulerConfig::default()
-///     .with_max_parallelism(8);
+///     .with_max_parallelism(8)
+///     .with_cancellation_grace_period(Duration::from_secs(10));
 ///
 /// assert_eq!(config.max_parallelism, 8);
+/// assert_eq!(config.cancellation_grace_period, Duration::from_secs(10));
 /// ```
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
@@ -32,6 +35,15 @@ pub struct SchedulerConfig {
     ///
     /// Controls whether and how failed DAGs are retried.
     pub dag_retry: DagRetryConfig,
+
+    /// Grace period for cooperative cancellation.
+    ///
+    /// When cancelling a DAG, running tasks are first signaled to cancel
+    /// cooperatively. If they don't complete within this grace period,
+    /// they are forcefully terminated.
+    ///
+    /// Defaults to 5 seconds.
+    pub cancellation_grace_period: Duration,
 }
 
 impl Default for SchedulerConfig {
@@ -39,6 +51,7 @@ impl Default for SchedulerConfig {
         Self {
             max_parallelism: 4,
             dag_retry: DagRetryConfig::default(),
+            cancellation_grace_period: Duration::from_secs(5),
         }
     }
 }
@@ -63,6 +76,15 @@ impl SchedulerConfig {
     /// Set the DAG retry configuration.
     pub fn with_dag_retry(mut self, dag_retry: DagRetryConfig) -> Self {
         self.dag_retry = dag_retry;
+        self
+    }
+
+    /// Set the cancellation grace period.
+    ///
+    /// This is the time to wait for cooperative cancellation before
+    /// forcefully terminating running tasks.
+    pub fn with_cancellation_grace_period(mut self, duration: Duration) -> Self {
+        self.cancellation_grace_period = duration;
         self
     }
 }
@@ -159,16 +181,19 @@ mod tests {
         let config = SchedulerConfig::default();
         assert_eq!(config.max_parallelism, 4);
         assert_eq!(config.dag_retry.max_attempts, 1);
+        assert_eq!(config.cancellation_grace_period, Duration::from_secs(5));
     }
 
     #[test]
     fn test_scheduler_config_builder() {
         let config = SchedulerConfig::new()
             .with_max_parallelism(8)
-            .with_dag_retry(DagRetryConfig::new().with_max_attempts(3));
+            .with_dag_retry(DagRetryConfig::new().with_max_attempts(3))
+            .with_cancellation_grace_period(Duration::from_secs(10));
 
         assert_eq!(config.max_parallelism, 8);
         assert_eq!(config.dag_retry.max_attempts, 3);
+        assert_eq!(config.cancellation_grace_period, Duration::from_secs(10));
     }
 
     #[test]

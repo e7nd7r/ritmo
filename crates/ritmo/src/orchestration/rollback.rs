@@ -154,9 +154,9 @@ pub fn is_dag_safely_retryable(dag: &Dag, task_states: &[TaskState]) -> bool {
             TaskStatus::RetryPending => {
                 task.is_idempotent || has_completed_rollback(dag, task_states, &task.name)
             }
-            // Running/Scheduled shouldn't exist after rollback phase completes
+            // Running/Scheduled/Cancelled shouldn't exist after rollback phase completes
             // Treat as unsafe since state is uncertain
-            TaskStatus::Running | TaskStatus::Scheduled => false,
+            TaskStatus::Running | TaskStatus::Scheduled | TaskStatus::Cancelled => false,
         };
 
         if !is_safe {

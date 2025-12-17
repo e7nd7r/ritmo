@@ -159,6 +159,14 @@ pub enum DagStatus {
     /// Rollback completed, execution ended.
     RolledBack,
 
+    /// Cancellation in progress.
+    ///
+    /// This is an intermediate state during cancellation. While in this state:
+    /// - No new tasks will be dispatched
+    /// - Running tasks are being cancelled (cooperative then forceful)
+    /// - Pending tasks will be marked as Cancelled
+    Cancelling,
+
     /// Execution was cancelled by user request.
     ///
     /// This is a terminal state. Cancelled executions cannot be resumed or retried.
@@ -177,6 +185,7 @@ impl DagStatus {
             DagStatus::Failed => "failed",
             DagStatus::RollingBack => "rolling_back",
             DagStatus::RolledBack => "rolled_back",
+            DagStatus::Cancelling => "cancelling",
             DagStatus::Cancelled => "cancelled",
         }
     }
@@ -191,7 +200,10 @@ impl DagStatus {
 
     /// Check if execution is active (can make progress).
     pub fn is_active(&self) -> bool {
-        matches!(self, DagStatus::Running | DagStatus::RollingBack)
+        matches!(
+            self,
+            DagStatus::Running | DagStatus::RollingBack | DagStatus::Cancelling
+        )
     }
 }
 
@@ -212,6 +224,7 @@ impl std::str::FromStr for DagStatus {
             "failed" => Ok(DagStatus::Failed),
             "rolling_back" => Ok(DagStatus::RollingBack),
             "rolled_back" => Ok(DagStatus::RolledBack),
+            "cancelling" => Ok(DagStatus::Cancelling),
             "cancelled" => Ok(DagStatus::Cancelled),
             _ => Err(ParseStatusError(s.to_string())),
         }
@@ -464,7 +477,10 @@ impl TaskState {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.status,
-            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Skipped
+            TaskStatus::Completed
+                | TaskStatus::Failed
+                | TaskStatus::Skipped
+                | TaskStatus::Cancelled
         )
     }
 
@@ -529,6 +545,12 @@ pub enum TaskStatus {
 
     /// Task skipped (dependency failed, not needed).
     Skipped,
+
+    /// Task was cancelled before completion.
+    ///
+    /// This occurs when a DAG execution is cancelled. Tasks that were pending
+    /// or running are marked as Cancelled.
+    Cancelled,
 }
 
 impl TaskStatus {
@@ -542,6 +564,7 @@ impl TaskStatus {
             TaskStatus::Completed => "completed",
             TaskStatus::Failed => "failed",
             TaskStatus::Skipped => "skipped",
+            TaskStatus::Cancelled => "cancelled",
         }
     }
 
@@ -549,7 +572,10 @@ impl TaskStatus {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Skipped
+            TaskStatus::Completed
+                | TaskStatus::Failed
+                | TaskStatus::Skipped
+                | TaskStatus::Cancelled
         )
     }
 
@@ -577,6 +603,7 @@ impl std::str::FromStr for TaskStatus {
             "completed" => Ok(TaskStatus::Completed),
             "failed" => Ok(TaskStatus::Failed),
             "skipped" => Ok(TaskStatus::Skipped),
+            "cancelled" => Ok(TaskStatus::Cancelled),
             _ => Err(ParseStatusError(s.to_string())),
         }
     }
@@ -695,6 +722,7 @@ mod tests {
         assert_eq!(DagStatus::Failed.as_str(), "failed");
         assert_eq!(DagStatus::RollingBack.as_str(), "rolling_back");
         assert_eq!(DagStatus::RolledBack.as_str(), "rolled_back");
+        assert_eq!(DagStatus::Cancelling.as_str(), "cancelling");
         assert_eq!(DagStatus::Cancelled.as_str(), "cancelled");
     }
 
@@ -721,6 +749,10 @@ mod tests {
             DagStatus::RolledBack
         );
         assert_eq!(
+            "cancelling".parse::<DagStatus>().unwrap(),
+            DagStatus::Cancelling
+        );
+        assert_eq!(
             "cancelled".parse::<DagStatus>().unwrap(),
             DagStatus::Cancelled
         );
@@ -735,6 +767,7 @@ mod tests {
         assert!(DagStatus::Failed.is_terminal());
         assert!(!DagStatus::RollingBack.is_terminal());
         assert!(DagStatus::RolledBack.is_terminal());
+        assert!(!DagStatus::Cancelling.is_terminal());
         assert!(DagStatus::Cancelled.is_terminal());
     }
 
@@ -746,6 +779,7 @@ mod tests {
         assert!(!DagStatus::Failed.is_active());
         assert!(DagStatus::RollingBack.is_active());
         assert!(!DagStatus::RolledBack.is_active());
+        assert!(DagStatus::Cancelling.is_active());
         assert!(!DagStatus::Cancelled.is_active());
     }
 
@@ -777,6 +811,7 @@ mod tests {
         assert_eq!(TaskStatus::Completed.as_str(), "completed");
         assert_eq!(TaskStatus::Failed.as_str(), "failed");
         assert_eq!(TaskStatus::Skipped.as_str(), "skipped");
+        assert_eq!(TaskStatus::Cancelled.as_str(), "cancelled");
     }
 
     #[test]
@@ -811,6 +846,10 @@ mod tests {
             "skipped".parse::<TaskStatus>().unwrap(),
             TaskStatus::Skipped
         );
+        assert_eq!(
+            "cancelled".parse::<TaskStatus>().unwrap(),
+            TaskStatus::Cancelled
+        );
         assert!("invalid".parse::<TaskStatus>().is_err());
     }
 
@@ -823,6 +862,7 @@ mod tests {
         assert!(TaskStatus::Completed.is_terminal());
         assert!(TaskStatus::Failed.is_terminal());
         assert!(TaskStatus::Skipped.is_terminal());
+        assert!(TaskStatus::Cancelled.is_terminal());
     }
 
     #[test]
@@ -834,6 +874,7 @@ mod tests {
         assert!(TaskStatus::Completed.is_success());
         assert!(!TaskStatus::Failed.is_success());
         assert!(!TaskStatus::Skipped.is_success());
+        assert!(!TaskStatus::Cancelled.is_success());
     }
 
     #[test]

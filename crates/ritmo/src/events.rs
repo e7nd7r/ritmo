@@ -81,6 +81,22 @@ pub enum Event {
         timestamp: DateTime<Utc>,
     },
 
+    /// DAG execution was cancelled.
+    ///
+    /// Emitted when a user cancels a running DAG execution. Contains counts
+    /// of tasks that completed before cancellation and tasks that were cancelled.
+    DagCancelled {
+        execution_id: Uuid,
+        dag_name: String,
+        dag_version: String,
+        /// Number of tasks that completed before cancellation.
+        tasks_completed: usize,
+        /// Number of tasks that were cancelled.
+        tasks_cancelled: usize,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+
     /// Task started execution.
     TaskStarted {
         execution_id: Uuid,
@@ -239,6 +255,7 @@ impl Event {
             Event::DagStarted { execution_id, .. }
             | Event::DagCompleted { execution_id, .. }
             | Event::DagFailed { execution_id, .. }
+            | Event::DagCancelled { execution_id, .. }
             | Event::TaskStarted { execution_id, .. }
             | Event::TaskCompleted { execution_id, .. }
             | Event::TaskFailed { execution_id, .. }
@@ -257,6 +274,7 @@ impl Event {
             Event::DagStarted { dag_name, .. }
             | Event::DagCompleted { dag_name, .. }
             | Event::DagFailed { dag_name, .. }
+            | Event::DagCancelled { dag_name, .. }
             | Event::TaskStarted { dag_name, .. }
             | Event::TaskCompleted { dag_name, .. }
             | Event::TaskFailed { dag_name, .. }
@@ -273,6 +291,7 @@ impl Event {
             Event::DagStarted { timestamp, .. }
             | Event::DagCompleted { timestamp, .. }
             | Event::DagFailed { timestamp, .. }
+            | Event::DagCancelled { timestamp, .. }
             | Event::TaskStarted { timestamp, .. }
             | Event::TaskCompleted { timestamp, .. }
             | Event::TaskFailed { timestamp, .. }

@@ -106,6 +106,13 @@ pub enum SchedulerError {
     /// This indicates a bug in the scheduler or a malformed DAG.
     #[error("execution stuck: {0}")]
     ExecutionStuck(Uuid),
+
+    /// Execution cannot be cancelled.
+    ///
+    /// This occurs when attempting to cancel an execution that is already
+    /// in a terminal state (Completed, Failed, RolledBack, or Cancelled).
+    #[error("execution not cancellable: {0}")]
+    NotCancellable(Uuid),
 }
 
 impl SchedulerError {
@@ -159,6 +166,11 @@ impl SchedulerError {
     /// Create a handler failed error.
     pub fn handler_failed(message: impl Into<String>) -> Self {
         Self::HandlerFailed(message.into())
+    }
+
+    /// Create a not cancellable error.
+    pub fn not_cancellable(execution_id: Uuid) -> Self {
+        Self::NotCancellable(execution_id)
     }
 
     /// Check if this is a storage error.
@@ -258,5 +270,16 @@ mod tests {
         assert!(!DagOutcome::Completed.is_failed());
         assert!(DagOutcome::Failed.is_failed());
         assert!(!DagOutcome::Failed.is_completed());
+    }
+
+    #[test]
+    fn test_not_cancellable_error() {
+        let execution_id = Uuid::nil();
+        let err = SchedulerError::not_cancellable(execution_id);
+        assert!(matches!(err, SchedulerError::NotCancellable(id) if id == execution_id));
+        assert!(!err.is_retryable());
+
+        let msg = format!("{}", err);
+        assert!(msg.contains("not cancellable"));
     }
 }
