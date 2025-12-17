@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::events::EventSender;
@@ -18,6 +19,7 @@ use crate::events::EventSender;
 /// - DAG context (the user-defined DAG struct)
 /// - Event sender for emitting messages
 /// - Raw input JSON from dependency outputs
+/// - Cancellation checking via `is_cancelled()`
 ///
 /// # Type Parameter
 ///
@@ -37,6 +39,11 @@ use crate::events::EventSender;
 ///     // Access task metadata
 ///     println!("Execution: {}", ctx.execution_id());
 ///     println!("Task: {} (attempt {})", ctx.task_name(), ctx.attempt());
+///
+///     // Check for cancellation
+///     if ctx.is_cancelled() {
+///         return Err(TaskError::cancelled("task cancelled"));
+///     }
 ///
 ///     // Emit events
 ///     ctx.events().message("progress", json!({"step": 1})).await?;
@@ -75,6 +82,12 @@ pub struct TaskContext<D> {
     /// For root tasks, this contains trigger output, DAG context, and execution metadata.
     /// For non-root tasks, this contains outputs from completed dependencies.
     input: serde_json::Value,
+
+    /// Cancellation token for cooperative cancellation.
+    ///
+    /// When present, tasks can check `is_cancelled()` to detect cancellation
+    /// requests and exit gracefully.
+    cancellation_token: Option<CancellationToken>,
 }
 
 impl<D> TaskContext<D> {
@@ -104,7 +117,44 @@ impl<D> TaskContext<D> {
             dag,
             events,
             input,
+            cancellation_token: None,
         }
+    }
+
+    /// Add a cancellation token to this context.
+    ///
+    /// This is called by the Worker when setting up task execution with
+    /// cancellation support.
+    pub fn with_cancellation_token(mut self, token: CancellationToken) -> Self {
+        self.cancellation_token = Some(token);
+        self
+    }
+
+    /// Check if the task has been cancelled.
+    ///
+    /// Returns `true` if a cancellation token was provided and it has been
+    /// signalled. Tasks should check this periodically and exit gracefully
+    /// when cancelled.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// async fn my_task(ctx: TaskContext<MyDag>) -> TaskResult<Output> {
+    ///     for item in items {
+    ///         if ctx.is_cancelled() {
+    ///             cleanup().await;
+    ///             return Err(TaskError::cancelled("task cancelled"));
+    ///         }
+    ///         process(item).await?;
+    ///     }
+    ///     Ok(output)
+    /// }
+    /// ```
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation_token
+            .as_ref()
+            .map(|t| t.is_cancelled())
+            .unwrap_or(false)
     }
 
     /// Get the unique execution ID for this DAG run.

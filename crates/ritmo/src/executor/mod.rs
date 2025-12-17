@@ -60,7 +60,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::dag::Task;
+use crate::dag::TaskDefinition;
 use crate::events::{AckError, Event};
 
 // ============================================================================
@@ -150,7 +150,36 @@ pub trait Executor: Send + Sync + 'static {
     /// # Returns
     /// * `Ok(())` - Task was successfully started
     /// * `Err(ExecutorError)` - Failed to start task
-    async fn execute(&self, task: &Task, ctx: ExecutionContext) -> Result<(), ExecutorError>;
+    async fn execute(
+        &self,
+        task: &TaskDefinition,
+        ctx: ExecutionContext,
+    ) -> Result<(), ExecutorError>;
+
+    /// Signal cooperative cancellation to a running task.
+    ///
+    /// Sends a `TaskCancel` event via transport. The Worker receives this
+    /// and signals its internal CancellationToken. The task can check
+    /// `is_cancelled()` and exit gracefully.
+    ///
+    /// This is called first, before `cancel_task()`. The Scheduler waits
+    /// for the grace period, then calls `cancel_task()` if the task is
+    /// still running.
+    ///
+    /// Implementation varies by backend:
+    /// - LocalExecutor: Sends TaskCancel via transport to the Worker
+    /// - K8sExecutor: Sends SIGTERM to the Pod (future)
+    ///
+    /// # Arguments
+    /// * `task_id` - The task to signal for cancellation
+    /// * `reason` - Human-readable reason for cancellation (for logging)
+    ///
+    /// # Returns
+    /// * `Ok(true)` - Signal sent successfully
+    /// * `Ok(false)` - Task not found (already completed)
+    /// * `Err(ExecutorError)` - Transport failure
+    async fn signal_cancellation(&self, task_id: Uuid, reason: &str)
+        -> Result<bool, ExecutorError>;
 
     /// Forcefully cancel a running task.
     ///

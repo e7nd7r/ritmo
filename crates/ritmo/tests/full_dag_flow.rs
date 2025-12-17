@@ -14,9 +14,11 @@ use pergamini_orchestrator::dag::Dag;
 use pergamini_orchestrator::scheduler::{DagStatus, Scheduler, TaskStatus};
 use pergamini_orchestrator::schema::{OutputSchema, SchemaField, SchemaType};
 use pergamini_orchestrator::storage::{InMemoryBackend, StorageBackend};
+use pergamini_orchestrator::test_utils::{dummy_factory, test_dag_context};
+use pergamini_orchestrator::types::RetryConfig;
 use pergamini_orchestrator::{
-    dag, task, ChannelDispatch, Dispatcher, EventSender, ExecutionId, TaskResult, Trigger,
-    TriggerContext, TriggerError, TriggerEvent, TriggerReceiver,
+    dag, task, ChannelDispatch, Dispatcher, ExecutionId, TaskContext, TaskDefinition, TaskResult,
+    Trigger, TriggerContext, TriggerError, TriggerEvent, TriggerReceiver,
 };
 use pergamini_orchestrator::{
     get_schema_mismatch_tasks, DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
@@ -107,18 +109,12 @@ struct TriggeredLinearDag {
 }
 
 #[task(dag = TriggeredLinearDag, idempotent = true)]
-async fn root_task(
-    _ctx: &TriggeredLinearDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn root_task(_ctx: TaskContext<TriggeredLinearDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"step": "root_complete"}))
 }
 
 #[task(dag = TriggeredLinearDag, depends_on = [root_task], idempotent = true)]
-async fn leaf_task(
-    _ctx: &TriggeredLinearDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn leaf_task(_ctx: TaskContext<TriggeredLinearDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"step": "leaf_complete"}))
 }
 
@@ -132,26 +128,17 @@ struct TriggeredMultiDepDag {
 }
 
 #[task(dag = TriggeredMultiDepDag, idempotent = true)]
-async fn dep_task_a(
-    _ctx: &TriggeredMultiDepDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn dep_task_a(_ctx: TaskContext<TriggeredMultiDepDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"from": "A"}))
 }
 
 #[task(dag = TriggeredMultiDepDag, idempotent = true)]
-async fn dep_task_b(
-    _ctx: &TriggeredMultiDepDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn dep_task_b(_ctx: TaskContext<TriggeredMultiDepDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"from": "B"}))
 }
 
 #[task(dag = TriggeredMultiDepDag, depends_on = [dep_task_a, dep_task_b], idempotent = true)]
-async fn dep_task_c(
-    _ctx: &TriggeredMultiDepDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn dep_task_c(_ctx: TaskContext<TriggeredMultiDepDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"from": "C"}))
 }
 
@@ -165,10 +152,7 @@ struct MultiTriggerDag {
 }
 
 #[task(dag = MultiTriggerDag, idempotent = true)]
-async fn multi_trigger_task(
-    _ctx: &MultiTriggerDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn multi_trigger_task(_ctx: TaskContext<MultiTriggerDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"done": true}))
 }
 
@@ -578,14 +562,16 @@ async fn test_schema_mismatch_detection() {
     let scheduler = create_test_scheduler(backend).await;
 
     // Create DAG with output schema
-    let mut dag = pergamini_orchestrator::dag::Dag::new("schema_test").with_version("1.0");
+    let mut dag = Dag::new("schema_test").with_version("1.0");
 
-    let mut task = pergamini_orchestrator::dag::Task::new(
+    let ctx = test_dag_context();
+    let mut task = TaskDefinition::new(
         "my_task",
+        ctx,
         json!({}),
-        pergamini_orchestrator::types::RetryConfig::default(),
+        RetryConfig::default(),
         None,
-        |_events: EventSender| Box::pin(async { Ok(json!({})) }),
+        dummy_factory,
     );
 
     let field_map = [(
@@ -625,16 +611,18 @@ async fn test_resume_resets_schema_mismatches() {
     let backend = InMemoryBackend::new();
     let scheduler = create_test_scheduler(backend).await;
 
-    let mut dag = pergamini_orchestrator::dag::Dag::new("rerun_test")
+    let mut dag = Dag::new("rerun_test")
         .with_version("1.0")
         .with_rerun_on_schema_mismatch(true);
 
-    let mut task = pergamini_orchestrator::dag::Task::new(
+    let ctx = test_dag_context();
+    let mut task = TaskDefinition::new(
         "rerun_task",
+        ctx,
         json!({}),
-        pergamini_orchestrator::types::RetryConfig::default(),
+        RetryConfig::default(),
         None,
-        |_events: EventSender| Box::pin(async { Ok(json!({})) }),
+        dummy_factory,
     );
 
     let field_map = [(
@@ -698,17 +686,17 @@ async fn test_resume_resets_schema_mismatches() {
 struct SimpleDag {}
 
 #[task(dag = SimpleDag, idempotent = true)]
-async fn simple_task_a(_ctx: &SimpleDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn simple_task_a(_ctx: TaskContext<SimpleDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
 #[task(dag = SimpleDag, depends_on = [simple_task_a], idempotent = true)]
-async fn simple_task_b(_ctx: &SimpleDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn simple_task_b(_ctx: TaskContext<SimpleDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
 #[task(dag = SimpleDag, depends_on = [simple_task_a], idempotent = true)]
-async fn simple_task_c(_ctx: &SimpleDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn simple_task_c(_ctx: TaskContext<SimpleDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
@@ -719,22 +707,22 @@ async fn simple_task_c(_ctx: &SimpleDag, _events: EventSender) -> TaskResult<ser
 struct DiamondDag {}
 
 #[task(dag = DiamondDag, idempotent = true)]
-async fn diamond_task_a(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn diamond_task_a(_ctx: TaskContext<DiamondDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
 #[task(dag = DiamondDag, depends_on = [diamond_task_a], idempotent = true)]
-async fn diamond_task_b(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn diamond_task_b(_ctx: TaskContext<DiamondDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
 #[task(dag = DiamondDag, depends_on = [diamond_task_a], idempotent = true)]
-async fn diamond_task_c(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn diamond_task_c(_ctx: TaskContext<DiamondDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
 #[task(dag = DiamondDag, depends_on = [diamond_task_b, diamond_task_c], idempotent = true)]
-async fn diamond_task_d(_ctx: &DiamondDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn diamond_task_d(_ctx: TaskContext<DiamondDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 

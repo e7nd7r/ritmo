@@ -420,38 +420,23 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
 
                 for reg in &registrations {
                     let payload = (reg.payload_factory)(ctx.as_ref());
-                    let task_ctx = ctx.clone();
-                    let factory = reg.factory;
-                    let task_name_owned = reg.task_name.to_string();
-                    let dag_name = Self::DAG_NAME.to_string();
-                    let dag_version = Self::DAG_VERSION.to_string();
-                    let max_attempts = (reg.retry_config)().max_attempts;
 
-                    let task = pergamini_orchestrator::Task::new(
+                    // Create TaskDefinition directly with the factory
+                    // (no closure wrapper with placeholder values)
+                    let task_def = pergamini_orchestrator::TaskDefinition::new(
                         reg.task_name,
+                        ctx.clone(),
                         payload,
                         (reg.retry_config)(),
                         reg.rollback_task,
-                        move |events| {
-                            let input = pergamini_orchestrator::TaskExecutionInput {
-                                dag_context: task_ctx.clone(),
-                                events,
-                                input: serde_json::json!({}), // Will be populated by scheduler
-                                execution_id: uuid::Uuid::nil(), // Will be set by scheduler
-                                dag_name: dag_name.clone(),
-                                dag_version: dag_version.clone(),
-                                task_name: task_name_owned.clone(),
-                                attempt: 1, // Will be updated by scheduler
-                                max_attempts,
-                            };
-                            factory(input)
-                        },
+                        reg.factory,
                     )
                     .with_idempotent(reg.is_idempotent)
                     .with_rollback(reg.is_rollback)
-                    .with_always_rerun(reg.always_rerun);
+                    .with_always_rerun(reg.always_rerun)
+                    .with_rollback_on_retry(reg.rollback_on_retry);
 
-                    let id = dag.add_task(task);
+                    let id = dag.add_task(task_def);
                     task_ids.insert(reg.task_name, id);
                 }
 

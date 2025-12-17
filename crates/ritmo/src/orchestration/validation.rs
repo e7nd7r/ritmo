@@ -241,10 +241,12 @@ pub fn get_schema_mismatch_tasks(task_states: &[TaskState], dag: &Dag) -> Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dag::{Dag, Task};
+    use crate::dag::{Dag, TaskDefinition};
     use crate::schema::{OutputSchema, SchemaField, SchemaType};
     use crate::state::TaskStatus;
-    use crate::test_utils::{create_test_task_states, dummy_executor, set_task_status};
+    use crate::test_utils::{
+        create_test_task_states, dummy_factory, set_task_status, test_dag_context,
+    };
     use crate::types::RetryConfig;
     use serde_json::json;
     use uuid::Uuid;
@@ -257,9 +259,30 @@ mod tests {
     fn create_abc_dag() -> Dag {
         let mut dag = Dag::new("test").with_version("1.0");
 
-        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_a = TaskDefinition::new(
+            "A",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
+        let task_b = TaskDefinition::new(
+            "B",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
+        let task_c = TaskDefinition::new(
+            "C",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
 
         let id_a = dag.add_task(task_a);
         let id_b = dag.add_task(task_b);
@@ -274,8 +297,22 @@ mod tests {
     fn create_ab_dag() -> Dag {
         let mut dag = Dag::new("test").with_version("1.5");
 
-        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_a = TaskDefinition::new(
+            "A",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
+        let task_b = TaskDefinition::new(
+            "B",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
 
         let id_a = dag.add_task(task_a);
         let id_b = dag.add_task(task_b);
@@ -289,10 +326,38 @@ mod tests {
     fn create_abcd_dag() -> Dag {
         let mut dag = Dag::new("test").with_version("1.5");
 
-        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_d = Task::new("D", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_a = TaskDefinition::new(
+            "A",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
+        let task_b = TaskDefinition::new(
+            "B",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
+        let task_c = TaskDefinition::new(
+            "C",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
+        let task_d = TaskDefinition::new(
+            "D",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
 
         let id_a = dag.add_task(task_a);
         let id_b = dag.add_task(task_b);
@@ -309,38 +374,49 @@ mod tests {
     fn create_dag_with_rollbacks() -> Dag {
         let mut dag = Dag::new("with_rollbacks").with_version("1.0");
 
-        let task_a = Task::new(
+        let task_a = TaskDefinition::new(
             "A",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             Some("A_rollback"),
-            dummy_executor,
+            dummy_factory,
         );
-        let task_b = Task::new(
+        let task_b = TaskDefinition::new(
             "B",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             Some("B_rollback"),
-            dummy_executor,
+            dummy_factory,
         );
-        let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor)
-            .with_idempotent(true);
-
-        let rollback_a = Task::new(
-            "A_rollback",
+        let task_c = TaskDefinition::new(
+            "C",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
+        )
+        .with_idempotent(true);
+
+        let rollback_a = TaskDefinition::new(
+            "A_rollback",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
         )
         .with_rollback(true)
         .with_idempotent(true);
-        let rollback_b = Task::new(
+        let rollback_b = TaskDefinition::new(
             "B_rollback",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_rollback(true)
         .with_idempotent(true);
@@ -494,9 +570,30 @@ mod tests {
 
         // Create a new DAG without the rollback task
         let mut new_dag = Dag::new("with_rollbacks").with_version("1.5");
-        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-        let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_a = TaskDefinition::new(
+            "A",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
+        let task_b = TaskDefinition::new(
+            "B",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
+        let task_c = TaskDefinition::new(
+            "C",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         // No A_rollback task
 
         let id_a = new_dag.add_task(task_a);
@@ -551,7 +648,14 @@ mod tests {
 
         // Create a DAG with only A
         let mut new_dag = Dag::new("test").with_version("2.0");
-        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+        let task_a = TaskDefinition::new(
+            "A",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         new_dag.add_task(task_a);
 
         let result = validate_compatibility(&task_states, &new_dag, "1.0", "2.0");
@@ -588,13 +692,14 @@ mod tests {
     // ========================================================================
 
     /// Helper to create a task with an output schema
-    fn create_task_with_schema(name: &'static str, schema: Option<OutputSchema>) -> Task {
-        Task::new(
+    fn create_task_with_schema(name: &'static str, schema: Option<OutputSchema>) -> TaskDefinition {
+        TaskDefinition::new(
             name,
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_output_schema(schema)
     }
@@ -751,12 +856,13 @@ mod tests {
         dag.add_task(task_a);
 
         // Add rollback task with schema (would fail if checked)
-        let rollback = Task::new(
+        let rollback = TaskDefinition::new(
             "A_rollback",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_rollback(true)
         .with_idempotent(true)

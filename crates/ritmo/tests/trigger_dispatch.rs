@@ -12,7 +12,7 @@ use common::create_test_scheduler;
 use pergamini_orchestrator::scheduler::DagStatus;
 use pergamini_orchestrator::storage::InMemoryBackend;
 use pergamini_orchestrator::{
-    dag, task, ChannelDispatch, Dispatcher, EventSender, ExecutionId, TaskResult, Trigger,
+    dag, task, ChannelDispatch, Dispatcher, ExecutionId, TaskContext, TaskResult, Trigger,
     TriggerContext, TriggerError, TriggerEvent, TriggerReceiver,
 };
 use serde::{Deserialize, Serialize};
@@ -96,17 +96,13 @@ struct TriggerDispatchTestDag {
 }
 
 #[task(dag = TriggerDispatchTestDag, idempotent = true)]
-async fn setup_tenant(
-    _ctx: &TriggerDispatchTestDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn setup_tenant(_ctx: TaskContext<TriggerDispatchTestDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"status": "tenant_setup_complete"}))
 }
 
 #[task(dag = TriggerDispatchTestDag, depends_on = [setup_tenant], idempotent = true)]
 async fn configure_resources(
-    _ctx: &TriggerDispatchTestDag,
-    _events: EventSender,
+    _ctx: TaskContext<TriggerDispatchTestDag>,
 ) -> TaskResult<serde_json::Value> {
     Ok(json!({"status": "resources_configured"}))
 }
@@ -119,10 +115,7 @@ struct FailingTriggerDag {
 }
 
 #[task(dag = FailingTriggerDag, idempotent = true)]
-async fn failing_dag_task(
-    _ctx: &FailingTriggerDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn failing_dag_task(_ctx: TaskContext<FailingTriggerDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 

@@ -126,12 +126,13 @@ pub fn check_execution_status(dag: &Dag, task_states: &[TaskState]) -> Option<Da
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dag::{Dag, Task};
+    use crate::dag::{Dag, TaskDefinition};
     use crate::state::{TaskState, TaskStatus};
     use crate::test_utils::{
         create_chain_dag, create_complex_dag, create_diamond_dag, create_fanin_dag,
         create_fanout_dag, create_parallel_branches_dag, create_simple_dag,
-        create_test_task_states, dummy_executor, get_task_id, is_task_ready, set_task_status,
+        create_test_task_states, dummy_factory, get_task_id, is_task_ready, set_task_status,
+        test_dag_context,
     };
     use crate::types::RetryConfig;
     use serde_json::json;
@@ -299,24 +300,33 @@ mod tests {
         let mut dag = Dag::new("with_rollback").with_version("1.0");
 
         // Task A has a rollback task
-        let task_a = Task::new(
+        let task_a = TaskDefinition::new(
             "A",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             Some("A_rollback"),
-            dummy_executor,
+            dummy_factory,
         );
         // Task B has no rollback and is idempotent
-        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor)
-            .with_idempotent(true);
-
-        // Rollback task for A
-        let rollback_a = Task::new(
-            "A_rollback",
+        let task_b = TaskDefinition::new(
+            "B",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
+        )
+        .with_idempotent(true);
+
+        // Rollback task for A
+        let rollback_a = TaskDefinition::new(
+            "A_rollback",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
         )
         .with_rollback(true)
         .with_idempotent(true);
@@ -345,10 +355,24 @@ mod tests {
         let mut dag = Dag::new("no_rollback").with_version("1.0");
 
         // All tasks are idempotent with no rollback
-        let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor)
-            .with_idempotent(true);
-        let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor)
-            .with_idempotent(true);
+        let task_a = TaskDefinition::new(
+            "A",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        )
+        .with_idempotent(true);
+        let task_b = TaskDefinition::new(
+            "B",
+            test_dag_context(),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        )
+        .with_idempotent(true);
 
         let id_a = dag.add_task(task_a);
         let id_b = dag.add_task(task_b);
@@ -372,19 +396,21 @@ mod tests {
         // First task fails - nothing completed yet, so no rollback needed
         let mut dag = Dag::new("with_rollback").with_version("1.0");
 
-        let task_a = Task::new(
+        let task_a = TaskDefinition::new(
             "A",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             Some("A_rollback"),
-            dummy_executor,
+            dummy_factory,
         );
-        let rollback_a = Task::new(
+        let rollback_a = TaskDefinition::new(
             "A_rollback",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_rollback(true)
         .with_idempotent(true);
@@ -874,22 +900,24 @@ mod tests {
         let mut dag = Dag::new("with_rollback").with_version("1.0");
 
         // Forward task A with rollback pointing to B_rollback
-        let task_a = Task::new(
+        let task_a = TaskDefinition::new(
             "A",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             Some("B_rollback"),
-            dummy_executor,
+            dummy_factory,
         );
         dag.add_task(task_a);
 
         // B_rollback is a rollback task (is_rollback = true)
-        let task_b = Task::new(
+        let task_b = TaskDefinition::new(
             "B_rollback",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_rollback(true)
         .with_idempotent(true);
@@ -910,22 +938,24 @@ mod tests {
         let mut dag = Dag::new("with_rollback").with_version("1.0");
 
         // Forward task A with rollback pointing to B_rollback
-        let task_a = Task::new(
+        let task_a = TaskDefinition::new(
             "A",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             Some("B_rollback"),
-            dummy_executor,
+            dummy_factory,
         );
         dag.add_task(task_a);
 
         // B_rollback is a rollback task
-        let task_b = Task::new(
+        let task_b = TaskDefinition::new(
             "B_rollback",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_rollback(true)
         .with_idempotent(true);

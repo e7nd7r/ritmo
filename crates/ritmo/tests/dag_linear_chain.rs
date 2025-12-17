@@ -3,7 +3,7 @@
 //!
 //! Validates DAG with linear dependencies where each task depends on the previous.
 
-use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
+use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -13,17 +13,17 @@ pub struct ChainDag {
 }
 
 #[task(dag = ChainDag, idempotent = true)]
-pub async fn task_a(_ctx: &ChainDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+pub async fn task_a(_ctx: TaskContext<ChainDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "a"}))
 }
 
 #[task(dag = ChainDag, depends_on = [task_a], idempotent = true)]
-pub async fn task_b(_ctx: &ChainDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+pub async fn task_b(_ctx: TaskContext<ChainDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "b"}))
 }
 
 #[task(dag = ChainDag, depends_on = [task_b], idempotent = true)]
-pub async fn task_c(_ctx: &ChainDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+pub async fn task_c(_ctx: TaskContext<ChainDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "c"}))
 }
 

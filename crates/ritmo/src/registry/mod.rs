@@ -486,7 +486,8 @@ pub fn get_global_registry() -> &'static DagRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Dag, RetryConfig, Task};
+    use crate::test_utils::{dummy_factory, test_dag_context};
+    use crate::{Dag, RetryConfig, TaskDefinition};
     use serde_json::json;
 
     /// Test builder that creates a simple DAG with configurable tasks.
@@ -505,9 +506,14 @@ mod tests {
             let mut dag = Dag::new(self.name).with_version(self.version);
 
             for name in self.task_names {
-                let task = Task::new(*name, json!({}), RetryConfig::default(), None, |_events| {
-                    Box::pin(async { Ok(json!({})) })
-                });
+                let task = TaskDefinition::new(
+                    *name,
+                    test_dag_context(),
+                    json!({}),
+                    RetryConfig::default(),
+                    None,
+                    dummy_factory,
+                );
                 dag.add_task(task);
             }
 

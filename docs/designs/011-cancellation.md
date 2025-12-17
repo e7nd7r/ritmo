@@ -9,8 +9,9 @@ priority: high
 related_adrs: [ADR-003]
 related_designs: [DES-005, DES-010]
 changelog:
-  - 2025-12-15 (v1): Initial design - extracted from DES-005 cancellation model
+  - 2025-12-16 (v3): Transport-based cancellation signaling - CancellationToken not serializable
   - 2025-12-15 (v2): Consolidated tasks into 3 Trello cards, resolved open questions
+  - 2025-12-15 (v1): Initial design - extracted from DES-005 cancellation model
 ---
 
 # DES-011: Scheduler Cancellation
@@ -33,9 +34,14 @@ This document defines the implementation plan for DAG execution cancellation at 
 | Component | Location | Status |
 |-----------|----------|--------|
 | `DagStatus::Cancelled` | `state.rs` | Done (DES010) |
-| `TaskOutcome::Cancelled` | `executor/types.rs` | Done |
-| `CancellationToken` in `ExecutionContext` | `executor/types.rs` | Done |
-| `ctx.is_cancelled()` method | `executor/types.rs` | Done |
+| `DagStatus::Cancelling` | `state.rs` | Done (DES011-01) |
+| `TaskStatus::Cancelled` | `state.rs` | Done (DES011-01) |
+| `Event::DagCancelled` | `events.rs` | Done (DES011-01) |
+| `cancellation_grace_period` in config | `scheduler/config.rs` | Done (DES011-01) |
+| `NotCancellable` error variant | `scheduler/error.rs` | Done (DES011-01) |
+| `TaskOutcome::Cancelled` | `executor/mod.rs` | Done |
+| `CancellationToken` in `ExecutionContext` | `executor/mod.rs` | Done |
+| `ctx.is_cancelled()` method | `executor/mod.rs` | Done |
 | `Executor::cancel_task()` trait method | `executor/mod.rs` | Done |
 | `LocalExecutor::cancel_task()` | `executor/local.rs` | Done |
 
@@ -43,10 +49,12 @@ This document defines the implementation plan for DAG execution cancellation at 
 
 | Component | Location | Required |
 |-----------|----------|----------|
-| `TaskStatus::Cancelled` | `state.rs` | Yes |
-| `Event::DagCancelled` | `events.rs` | Yes |
-| `Event::TaskCancelled` | `events.rs` | Optional |
-| `cancellation_grace_period` in config | `scheduler/config.rs` | Yes |
+| `Event::TaskCancel` | `events.rs` | Yes |
+| `Executor::signal_cancellation()` | `executor/mod.rs` | Yes |
+| `LocalExecutor::signal_cancellation()` | `executor/local.rs` | Yes |
+| `RunningTask` metadata (worker_id, etc.) | `executor/local.rs` | Yes |
+| Worker cancellation handling in `handle_executing()` | `worker/execution.rs` | Yes |
+| `EventSender.is_cancelled()` | `events.rs` | Yes |
 | `Scheduler::cancel()` method | `scheduler/mod.rs` | Yes |
 | Cancellation handling in `tick()` | `scheduler/execution.rs` | Yes |
 
@@ -97,6 +105,239 @@ executor.cancel_task(task_id).await;
 
 ---
 
+## Transport-Based Cancellation Architecture
+
+### The Problem: CancellationToken is Not Serializable
+
+The original design assumed the Scheduler could pass a `CancellationToken` to the Worker, which the task would check via `ctx.is_cancelled()`. However, this doesn't work because:
+
+1. **CancellationToken uses shared memory** - It's backed by `Arc<AtomicBool>` internally
+2. **Workers communicate via transport** - Events are serialized (JSON) and sent over channels/network
+3. **The token cannot be serialized** - No way to "send" it to the Worker
+
+### Solution: Event-Based Cancellation Signal
+
+Instead of passing the token, we send a **cancellation event** through the transport:
+
+```
+┌─────────────┐                                    ┌────────────┐
+│  Scheduler  │                                    │   Worker   │
+│             │                                    │            │
+│  cancel()   │                                    │            │
+│      │      │                                    │            │
+│      ▼      │     Event::TaskCancel              │            │
+│  executor   │  ─────────────────────────────────▶│  (recv)    │
+│  .signal_   │      (via transport)               │      │     │
+│  cancellation()                                  │      ▼     │
+│             │                                    │  token     │
+│             │                                    │  .cancel() │
+│             │                                    │      │     │
+│             │                                    │      ▼     │
+│             │                                    │  Task sees │
+│             │                                    │  cancelled │
+└─────────────┘                                    └────────────┘
+```
+
+### Worker Cancellation Handling
+
+The Worker needs to listen for cancellation signals while executing a task. This requires using `tokio::select!` to race task execution against transport events:
+
+```rust
+// In Worker::handle_executing()
+async fn handle_executing(
+    &self,
+    context: WorkerTaskContext,
+    stream: &mut EventStream,
+    token: CancellationToken,  // Worker's own token
+) -> WorkerState {
+    let dag = /* build dag */;
+    let task = /* find task */;
+
+    // Create event sender with cancellation support
+    let event_sender = EventSender::new(/* ... */)
+        .with_cancellation_token(token.clone());
+
+    tokio::select! {
+        // Normal task execution
+        result = task.execute(event_sender) => {
+            match result {
+                Ok(output) => WorkerState::SendingCompleted { context, result: output, .. },
+                Err(e) => WorkerState::SendingFailed { context, error: e.to_string(), .. },
+            }
+        }
+
+        // Listen for cancellation signal
+        Some(Ok(event)) = stream.next() => {
+            match event {
+                Event::TaskCancel { task_id, .. } if task_id == context.task_id => {
+                    // Signal cooperative cancellation
+                    token.cancel();
+
+                    // Give task a moment to respond
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+
+                    // Task didn't exit, will be force-cancelled by Executor
+                    WorkerState::SendingFailed {
+                        context,
+                        error: "task cancelled".to_string(),
+                        send_retry_count: 0,
+                    }
+                }
+                _ => {
+                    // Other event, continue executing
+                    // (re-enter this state - simplified here)
+                    WorkerState::Executing { context }
+                }
+            }
+        }
+    }
+}
+```
+
+### New Event Type: TaskCancel
+
+```rust
+// In events.rs
+pub enum Event {
+    // ... existing variants ...
+
+    /// Signal to cancel a running task.
+    ///
+    /// Sent by Executor to Worker via transport when Scheduler requests
+    /// cancellation. The Worker should signal its CancellationToken and
+    /// give the task a chance to exit gracefully.
+    TaskCancel {
+        execution_id: Uuid,
+        dag_name: String,
+        task_id: Uuid,
+        task_name: String,
+        /// Reason for cancellation (for logging)
+        reason: String,
+        timestamp: DateTime<Utc>,
+    },
+}
+```
+
+### Updated Executor Trait
+
+```rust
+#[async_trait]
+pub trait Executor: Send + Sync + 'static {
+    // ... existing methods ...
+
+    /// Signal cooperative cancellation to a running task.
+    ///
+    /// Sends a cancellation event via transport. The Worker receives this
+    /// and signals its internal CancellationToken. The task can check
+    /// `is_cancelled()` and exit gracefully.
+    ///
+    /// This is called first, before `cancel_task()`. The Scheduler waits
+    /// for the grace period, then calls `cancel_task()` if the task is
+    /// still running.
+    ///
+    /// # Returns
+    /// * `Ok(true)` - Signal sent successfully
+    /// * `Ok(false)` - Task not found (already completed)
+    /// * `Err(ExecutorError)` - Transport failure
+    async fn signal_cancellation(&self, task_id: Uuid, reason: &str) -> Result<bool, ExecutorError>;
+}
+```
+
+### LocalExecutor Implementation
+
+```rust
+impl<S, C> Executor for LocalExecutor<S, C>
+where
+    S: ServerTransport,
+    C: ClientConnector,
+{
+    async fn signal_cancellation(&self, task_id: Uuid, reason: &str) -> Result<bool, ExecutorError> {
+        // Check if task is running
+        let task_info = {
+            let running = self.running_tasks.read();
+            running.get(&task_id).map(|t| (t.worker_id, t.execution_id, t.dag_name.clone(), t.task_name.clone()))
+        };
+
+        if let Some((worker_id, execution_id, dag_name, task_name)) = task_info {
+            // Send cancellation event via transport
+            let event = Event::TaskCancel {
+                execution_id,
+                dag_name,
+                task_id,
+                task_name,
+                reason: reason.to_string(),
+                timestamp: Utc::now(),
+            };
+
+            self.transport
+                .send(event, worker_id)
+                .await
+                .map_err(|e| ExecutorError::Internal(format!("failed to send cancel: {}", e)))?;
+
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn cancel_task(&self, task_id: Uuid) -> Result<bool, ExecutorError> {
+        // Forceful cancellation - abort the JoinHandle
+        match self.running_tasks.write().remove(&task_id) {
+            Some(running) => {
+                running.handle.abort();
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+}
+```
+
+### Task Access to Cancellation
+
+For tasks to check `is_cancelled()`, we need to pass the token. Options:
+
+**Option A: Via EventSender (Recommended)**
+
+```rust
+// In EventSender
+pub struct EventSender {
+    // ... existing fields ...
+    cancellation_token: Option<CancellationToken>,
+}
+
+impl EventSender {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation_token
+            .as_ref()
+            .map(|t| t.is_cancelled())
+            .unwrap_or(false)
+    }
+}
+
+// Task usage
+async fn my_task(events: EventSender) -> TaskResult {
+    for item in items {
+        if events.is_cancelled() {
+            return Err(TaskError::cancelled("task cancelled"));
+        }
+        process(item).await?;
+    }
+    Ok(result)
+}
+```
+
+**Option B: Via separate context parameter**
+
+```rust
+// Change task signature
+type TaskFn = Box<dyn Fn(EventSender, CancellationToken) -> BoxFuture<TaskResult>>;
+```
+
+We choose **Option A** as it requires fewer changes to existing task signatures.
+
+---
+
 ## Cancellation Flow
 
 ### Scheduler.cancel() Pseudocode
@@ -110,16 +351,16 @@ impl<B, E, R> Scheduler<B, E, R> {
     /// 1. Validate execution exists and is cancellable
     /// 2. Mark execution as Cancelling (prevents new task dispatches)
     /// 3. For each running task:
-    ///    a. Signal cooperative cancellation via token
+    ///    a. Signal cooperative cancellation via transport (Event::TaskCancel)
     ///    b. Wait for grace period
-    ///    c. Force cancel if still running
-    /// 4. Mark pending tasks as Cancelled
+    ///    c. Force cancel if still running (JoinHandle::abort)
+    /// 4. Mark pending/running tasks as Cancelled
     /// 5. Update execution status to Cancelled
     /// 6. Emit DagCancelled event
     ///
     /// # Returns
     ///
-    /// - `Ok(())` if cancellation initiated successfully
+    /// - `Ok(())` if cancellation completed successfully
     /// - `Err(NotFound)` if execution doesn't exist
     /// - `Err(NotCancellable)` if execution is already terminal
     pub async fn cancel(&self, execution_id: ExecutionId) -> DagResult<()> {
@@ -136,32 +377,42 @@ impl<B, E, R> Scheduler<B, E, R> {
         self.backend.set(DAG_EXECUTIONS_COLLECTION, &execution.id.to_string(), &execution).await?;
 
         // 3. Cancel running tasks
-        let task_states = self.get_task_states(&execution_id).await?;
-        for task_state in task_states.iter().filter(|t| t.status == TaskStatus::Running) {
-            // 3a. Signal cooperative cancellation
-            if let Some(token) = self.get_cancellation_token(&task_state.task_id()) {
-                token.cancel();
-            }
+        let mut task_states = self.get_task_states(&execution_id).await?;
+        let running_task_ids: Vec<Uuid> = task_states
+            .iter()
+            .filter(|t| t.status == TaskStatus::Running)
+            .map(|t| t.task_id)
+            .collect();
+
+        // 3a. Signal cooperative cancellation via transport
+        for task_id in &running_task_ids {
+            let _ = self.executor.signal_cancellation(*task_id, "DAG cancelled").await;
         }
 
         // 3b. Wait for grace period
         tokio::time::sleep(self.config.cancellation_grace_period).await;
 
         // 3c. Force cancel any still-running tasks
+        // Reload task states to check which are still running
+        task_states = self.get_task_states(&execution_id).await?;
         for task_state in task_states.iter().filter(|t| t.status == TaskStatus::Running) {
-            let _ = self.executor.cancel_task(task_state.task_id()).await;
+            let _ = self.executor.cancel_task(task_state.task_id).await;
         }
 
         // 4. Mark pending/running tasks as Cancelled
-        for mut task_state in task_states {
+        let mut tasks_cancelled = 0;
+        for task_state in &mut task_states {
             if !task_state.status.is_terminal() {
                 task_state.status = TaskStatus::Cancelled;
-                update_task_state(&self.backend, &task_state).await?;
+                update_task_state(&self.backend, task_state).await?;
+                tasks_cancelled += 1;
             }
         }
 
         // 5. Update execution status
+        let tasks_completed = task_states.iter().filter(|t| t.status == TaskStatus::Completed).count();
         execution.status = DagStatus::Cancelled;
+        execution.tasks_completed = tasks_completed;
         execution.completed_at = Some(Utc::now());
         self.backend.set(DAG_EXECUTIONS_COLLECTION, &execution.id.to_string(), &execution).await?;
 
@@ -171,10 +422,8 @@ impl<B, E, R> Scheduler<B, E, R> {
                 execution_id,
                 dag_name: execution.dag_name.clone(),
                 dag_version: execution.dag_version.clone(),
-                tasks_completed: execution.tasks_completed,
-                tasks_cancelled: task_states.iter()
-                    .filter(|t| t.status == TaskStatus::Cancelled)
-                    .count(),
+                tasks_completed,
+                tasks_cancelled,
                 payload: serde_json::json!({}),
                 timestamp: Utc::now(),
             }).await;
@@ -309,9 +558,15 @@ impl SchedulerConfig {
 
 **Decision:** Yes (Option A) - explicit intermediate state during cancellation. Prevents race conditions where `tick()` might dispatch new tasks during cancellation.
 
-### Q2: How to track CancellationTokens?
+### Q2: How to signal cancellation to Workers?
 
-**Decision:** Add `signal_cancellation(task_id)` to Executor trait (Option C). Keeps token management internal to Executor, cleaner API.
+**Decision:** Transport-based signaling via `Event::TaskCancel` (Option B).
+
+**Options considered:**
+- Option A: Pass `CancellationToken` to Worker
+- Option B: Send cancellation event via transport ✅
+
+**Rationale:** `CancellationToken` is not serializable (uses `Arc<AtomicBool>` internally). Since Workers communicate via transport (events serialized as JSON), we must use event-based signaling. The Worker creates its own token, receives the cancel event, and signals its local token.
 
 ### Q3: Should we emit TaskCancelled events?
 
@@ -321,17 +576,28 @@ impl SchedulerConfig {
 
 **Decision:** Allow (Option A) - user explicitly wants to stop, respect that.
 
+### Q5: How should tasks check for cancellation?
+
+**Decision:** Via `EventSender.is_cancelled()` method (Option A).
+
+**Options considered:**
+- Option A: Add `is_cancelled()` to `EventSender` ✅
+- Option B: Change task signature to receive `CancellationToken` separately
+
+**Rationale:** Option A requires fewer changes to existing task signatures. The `EventSender` already has access to execution context, so adding cancellation support is natural.
+
 ---
 
 ## Implementation Tasks
 
 | Task ID | Description | Trello | Status |
 |---------|-------------|--------|--------|
-| DES011-01 | Add cancellation types and config | [#120](https://trello.com/c/LFiYRYox) | Planning |
-| DES011-02 | Implement Scheduler::cancel() and tick() handling | [#121](https://trello.com/c/WYpyId9p) | Planning |
-| DES011-03 | Add cancellation tests | [#122](https://trello.com/c/sfhJz87C) | Planning |
+| DES011-01 | Add cancellation types and config | [#120](https://trello.com/c/LFiYRYox) | Done |
+| DES011-02 | Implement transport-based cancellation signaling | [#121](https://trello.com/c/WYpyId9p) | In Progress |
+| DES011-03 | Implement Scheduler::cancel() and tick() handling | TBD | Planning |
+| DES011-04 | Add cancellation tests | [#122](https://trello.com/c/sfhJz87C) | Planning |
 
-### DES011-01: Add cancellation types and config
+### DES011-01: Add cancellation types and config ✅
 
 **Scope:**
 - Add `TaskStatus::Cancelled` variant
@@ -343,36 +609,64 @@ impl SchedulerConfig {
 
 **Files:** `state.rs`, `events.rs`, `scheduler/config.rs`, `scheduler/error.rs`
 
-### DES011-02: Implement Scheduler::cancel() and tick() handling
+### DES011-02: Implement transport-based cancellation signaling
 
 **Scope:**
-- Add `signal_cancellation(task_id)` to Executor trait
-- Implement in LocalExecutor (calls token.cancel())
-- Implement `Scheduler::cancel()` method with two-phase cancellation
+- Add `Event::TaskCancel` variant to events.rs
+- Add `signal_cancellation(task_id, reason)` to Executor trait
+- Update `RunningTask` struct to store worker metadata (worker_id, execution_id, dag_name, task_name)
+- Implement `LocalExecutor::signal_cancellation()` - sends TaskCancel via transport
+- Add `is_cancelled()` method to `EventSender`
+- Add `with_cancellation_token()` builder to `EventSender`
+- Update Worker's `handle_executing()` to use `tokio::select!` for cancellation
+- Worker creates own `CancellationToken` and passes to `EventSender`
+
+**Files:**
+- `events.rs` - Add `Event::TaskCancel`, update `EventSender`
+- `executor/mod.rs` - Add `signal_cancellation()` to trait
+- `executor/local.rs` - Update `RunningTask`, implement `signal_cancellation()`
+- `worker/execution.rs` - Update `handle_executing()` with select! and token
+
+### DES011-03: Implement Scheduler::cancel() and tick() handling
+
+**Scope:**
+- Implement `Scheduler::cancel()` method with two-phase cancellation:
+  1. Signal cooperative cancellation via `executor.signal_cancellation()`
+  2. Wait for grace period
+  3. Force cancel via `executor.cancel_task()`
+  4. Mark non-terminal tasks as Cancelled
+  5. Emit `Event::DagCancelled`
 - Update `tick()` to return early for `Cancelling` status
+- Prevent new task dispatches during cancellation
 
-**Files:** `executor/mod.rs`, `executor/local.rs`, `scheduler/mod.rs`, `scheduler/execution.rs`
+**Files:** `scheduler/mod.rs` or new `scheduler/cancellation.rs`, `scheduler/execution.rs`
 
-### DES011-03: Add cancellation tests
+### DES011-04: Add cancellation tests
 
 **Scope:**
-- Unit tests for types, config, executor, scheduler
-- Integration tests for cooperative and forceful cancellation
-- Edge case coverage (already terminal, not found, during rollback)
+- Unit tests for `Event::TaskCancel` serialization
+- Unit tests for `EventSender.is_cancelled()`
+- Unit tests for `signal_cancellation()` in LocalExecutor
+- Unit tests for `Scheduler::cancel()` state transitions
+- Integration tests for cooperative cancellation (task checks `is_cancelled()`)
+- Integration tests for forceful cancellation (task ignores signal)
+- Edge case tests (already terminal, not found, during rollback)
 
 ---
 
 ## Files to Modify
 
-| File | Changes |
-|------|---------|
-| `libs/orchestrator/src/state.rs` | Add `TaskStatus::Cancelled`, possibly `DagStatus::Cancelling` |
-| `libs/orchestrator/src/events.rs` | Add `Event::DagCancelled` |
-| `libs/orchestrator/src/scheduler/config.rs` | Add `cancellation_grace_period` |
-| `libs/orchestrator/src/scheduler/mod.rs` | Add `cancel()` method |
-| `libs/orchestrator/src/scheduler/execution.rs` | Handle Cancelling in tick() |
-| `libs/orchestrator/src/executor/mod.rs` | Add `signal_cancellation()` to trait |
-| `libs/orchestrator/src/executor/local.rs` | Implement `signal_cancellation()` |
+| File | Changes | Task |
+|------|---------|------|
+| `libs/orchestrator/src/state.rs` | Add `TaskStatus::Cancelled`, `DagStatus::Cancelling` | DES011-01 ✅ |
+| `libs/orchestrator/src/events.rs` | Add `Event::DagCancelled`, `Event::TaskCancel`, update `EventSender` | DES011-01 ✅, DES011-02 |
+| `libs/orchestrator/src/scheduler/config.rs` | Add `cancellation_grace_period` | DES011-01 ✅ |
+| `libs/orchestrator/src/scheduler/error.rs` | Add `NotCancellable` error | DES011-01 ✅ |
+| `libs/orchestrator/src/executor/mod.rs` | Add `signal_cancellation()` to trait | DES011-02 |
+| `libs/orchestrator/src/executor/local.rs` | Update `RunningTask`, implement `signal_cancellation()` | DES011-02 |
+| `libs/orchestrator/src/worker/execution.rs` | Update `handle_executing()` with select! and cancellation handling | DES011-02 |
+| `libs/orchestrator/src/scheduler/mod.rs` | Add `cancel()` method | DES011-03 |
+| `libs/orchestrator/src/scheduler/execution.rs` | Handle `Cancelling` in `tick()` | DES011-03 |
 
 ---
 

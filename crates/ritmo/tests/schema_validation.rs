@@ -10,12 +10,13 @@ use common::create_test_scheduler;
 use pergamini_orchestrator::scheduler::{DagStatus, TaskStatus};
 use pergamini_orchestrator::schema::{OutputSchema, SchemaError, SchemaField, SchemaType};
 use pergamini_orchestrator::storage::{InMemoryBackend, StorageBackend};
+use pergamini_orchestrator::test_utils::{dummy_factory, test_dag_context};
 use pergamini_orchestrator::types::RetryConfig;
 use pergamini_orchestrator::{
     get_input_schema_mismatch_tasks, get_schema_mismatch_tasks, DAG_EXECUTIONS_COLLECTION,
     TASK_STATES_COLLECTION,
 };
-use pergamini_orchestrator::{EventSender, TaskOutput, TriggerOutput};
+use pergamini_orchestrator::{TaskDefinition, TaskOutput, TriggerOutput};
 use serde::Serialize;
 use serde_json::json;
 
@@ -371,12 +372,14 @@ fn create_dag_with_output_schema(
 ) -> pergamini_orchestrator::dag::Dag {
     let mut dag = pergamini_orchestrator::dag::Dag::new(name).with_version("1.0");
 
-    let mut task = pergamini_orchestrator::dag::Task::new(
+    let ctx = test_dag_context();
+    let mut task = TaskDefinition::new(
         task_name,
+        ctx,
         json!({}),
         RetryConfig::default(),
         None,
-        |_events: EventSender| Box::pin(async { Ok(json!({})) }),
+        dummy_factory,
     );
     task.output_schema = Some(schema);
     dag.add_task(task);
@@ -496,12 +499,14 @@ async fn test_rerun_on_schema_mismatch_resets_task() {
         .with_version("1.0")
         .with_rerun_on_schema_mismatch(true);
 
-    let mut task = pergamini_orchestrator::dag::Task::new(
+    let ctx = test_dag_context();
+    let mut task = TaskDefinition::new(
         "task",
+        ctx,
         json!({}),
         RetryConfig::default(),
         None,
-        |_events: EventSender| Box::pin(async { Ok(json!({})) }),
+        dummy_factory,
     );
     task.output_schema = Some(schema);
     dag.add_task(task);
@@ -561,12 +566,14 @@ async fn test_rerun_on_schema_mismatch_keeps_matching_tasks() {
         .with_version("1.0")
         .with_rerun_on_schema_mismatch(true);
 
-    let mut task = pergamini_orchestrator::dag::Task::new(
+    let ctx = test_dag_context();
+    let mut task = TaskDefinition::new(
         "task",
+        ctx,
         json!({}),
         RetryConfig::default(),
         None,
-        |_events: EventSender| Box::pin(async { Ok(json!({})) }),
+        dummy_factory,
     );
     task.output_schema = Some(schema);
     dag.add_task(task);
@@ -627,12 +634,14 @@ fn create_dag_with_input_schema(
 ) -> pergamini_orchestrator::dag::Dag {
     let mut dag = pergamini_orchestrator::dag::Dag::new(name).with_version("1.0");
 
-    let mut task = pergamini_orchestrator::dag::Task::new(
+    let ctx = test_dag_context();
+    let mut task = TaskDefinition::new(
         task_name,
+        ctx,
         json!({}),
         RetryConfig::default(),
         None,
-        |_events: EventSender| Box::pin(async { Ok(json!({})) }),
+        dummy_factory,
     );
     task.input_schema = Some(input_schema);
     dag.add_task(task);

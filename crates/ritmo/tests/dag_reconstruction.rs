@@ -8,7 +8,7 @@
 //! serialized. These tests verify we can capture and restore the DAG's
 //! structural information (topology, dependencies, payloads).
 
-use pergamini_orchestrator::{dag, task, EventSender, RetryConfig, TaskResult};
+use pergamini_orchestrator::{dag, task, RetryConfig, TaskContext, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -178,34 +178,22 @@ mod dag_to_model {
 
     #[task(dag = SerializationDag, idempotent = true)]
     #[payload(tenant_id = ctx.tenant_id)]
-    pub async fn task_a(
-        _ctx: &SerializationDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_a(_ctx: TaskContext<SerializationDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "a"}))
     }
 
     #[task(dag = SerializationDag, depends_on = [task_a], idempotent = true)]
-    pub async fn task_b(
-        _ctx: &SerializationDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_b(_ctx: TaskContext<SerializationDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "b"}))
     }
 
     #[task(dag = SerializationDag, depends_on = [task_a], idempotent = true)]
-    pub async fn task_c(
-        _ctx: &SerializationDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_c(_ctx: TaskContext<SerializationDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "c"}))
     }
 
     #[task(dag = SerializationDag, depends_on = [task_b, task_c], idempotent = true)]
-    pub async fn task_d(
-        _ctx: &SerializationDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_d(_ctx: TaskContext<SerializationDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "d"}))
     }
 
@@ -423,18 +411,12 @@ mod model_to_dag {
         }
 
         #[task(dag = RoundtripDag, idempotent = true)]
-        pub async fn root(
-            _ctx: &RoundtripDag,
-            _events: EventSender,
-        ) -> TaskResult<serde_json::Value> {
+        pub async fn root(_ctx: TaskContext<RoundtripDag>) -> TaskResult<serde_json::Value> {
             Ok(json!({}))
         }
 
         #[task(dag = RoundtripDag, depends_on = [root], idempotent = true)]
-        pub async fn child(
-            _ctx: &RoundtripDag,
-            _events: EventSender,
-        ) -> TaskResult<serde_json::Value> {
+        pub async fn child(_ctx: TaskContext<RoundtripDag>) -> TaskResult<serde_json::Value> {
             Ok(json!({}))
         }
 
@@ -520,17 +502,17 @@ mod state_recovery {
     }
 
     #[task(dag = RecoveryDag, idempotent = true)]
-    pub async fn step_1(_ctx: &RecoveryDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    pub async fn step_1(_ctx: TaskContext<RecoveryDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({}))
     }
 
     #[task(dag = RecoveryDag, depends_on = [step_1], idempotent = true)]
-    pub async fn step_2(_ctx: &RecoveryDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    pub async fn step_2(_ctx: TaskContext<RecoveryDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({}))
     }
 
     #[task(dag = RecoveryDag, depends_on = [step_2], idempotent = true)]
-    pub async fn step_3(_ctx: &RecoveryDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+    pub async fn step_3(_ctx: TaskContext<RecoveryDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({}))
     }
 
@@ -739,10 +721,7 @@ mod version_compatibility {
         }
 
         #[task(dag = VersionedDag, idempotent = true)]
-        pub async fn task(
-            _ctx: &VersionedDag,
-            _events: EventSender,
-        ) -> TaskResult<serde_json::Value> {
+        pub async fn task(_ctx: TaskContext<VersionedDag>) -> TaskResult<serde_json::Value> {
             Ok(json!({}))
         }
 
@@ -774,10 +753,7 @@ mod version_compatibility {
         }
 
         #[task(dag = VersionTestDag, idempotent = true)]
-        pub async fn task(
-            _ctx: &VersionTestDag,
-            _events: EventSender,
-        ) -> TaskResult<serde_json::Value> {
+        pub async fn task(_ctx: TaskContext<VersionTestDag>) -> TaskResult<serde_json::Value> {
             Ok(json!({}))
         }
 

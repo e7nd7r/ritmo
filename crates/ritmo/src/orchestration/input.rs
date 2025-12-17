@@ -143,7 +143,7 @@ pub fn assemble_task_input(
 ///
 /// Root tasks receive the trigger output, DAG fields, and execution context.
 fn assemble_root_task_input(
-    task: &crate::dag::Task,
+    task: &crate::dag::TaskDefinition,
     execution: &DagExecution,
 ) -> Result<serde_json::Value, InputAssemblyError> {
     let mut input = serde_json::Map::new();
@@ -195,7 +195,7 @@ fn assemble_root_task_input(
 /// keyed by the dependency task's name, plus the execution context.
 fn assemble_dependent_task_input(
     dag: &Dag,
-    task: &crate::dag::Task,
+    task: &crate::dag::TaskDefinition,
     task_states: &[TaskState],
     execution: &DagExecution,
 ) -> Result<serde_json::Value, InputAssemblyError> {
@@ -421,12 +421,12 @@ pub fn get_input_schema_mismatch_tasks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dag::{Dag, Task};
+    use crate::dag::{Dag, TaskDefinition};
     use crate::schema::{OutputSchema, SchemaField, SchemaType};
     use crate::state::{DagExecution, DagStatus, TaskStatus};
     use crate::test_utils::{
         create_chain_dag, create_diamond_dag, create_fanin_dag, create_simple_dag,
-        create_test_task_states, dummy_executor, get_task_id, set_task_status,
+        create_test_task_states, dummy_factory, get_task_id, set_task_status, test_dag_context,
     };
     use crate::types::RetryConfig;
     use chrono::Utc;
@@ -768,13 +768,17 @@ mod tests {
     // ========================================================================
 
     /// Helper to create a task with an input schema
-    fn create_task_with_input_schema(name: &'static str, schema: Option<OutputSchema>) -> Task {
-        Task::new(
+    fn create_task_with_input_schema(
+        name: &'static str,
+        schema: Option<OutputSchema>,
+    ) -> TaskDefinition {
+        TaskDefinition::new(
             name,
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_input_schema(schema)
     }
@@ -1019,12 +1023,13 @@ mod tests {
         dag.add_task(task_a);
 
         // Add rollback task with impossible schema
-        let rollback = Task::new(
+        let rollback = TaskDefinition::new(
             "A_rollback",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_rollback(true)
         .with_idempotent(true)

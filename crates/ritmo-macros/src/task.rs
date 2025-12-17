@@ -9,7 +9,8 @@ use syn::{
     Token, Type,
 };
 
-use crate::payload::{extract_payload_attrs, PayloadFields};
+use crate::payload::extract_payload_attrs;
+use crate::task_common::generate_retry_config_tokens;
 
 /// Parsed function parameters for the new task signature.
 #[derive(Debug)]
@@ -616,31 +617,8 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
     };
 
     // Build retry config factory (function pointer to allow static context)
-    let retry_config_tokens = match (&args.retry, &args.retry_strategy) {
-        (Some(retry_count), _) => {
-            quote! { || pergamini_orchestrator::RetryConfig::with_max_attempts(#retry_count) }
-        }
-        (None, Some(strategy)) => {
-            let strategy_str = strategy.value();
-            match strategy_str.as_str() {
-                "none" => quote! { || pergamini_orchestrator::RetryStrategy::None.to_config() },
-                "quick" => quote! { || pergamini_orchestrator::RetryStrategy::Quick.to_config() },
-                "patient" => {
-                    quote! { || pergamini_orchestrator::RetryStrategy::Patient.to_config() }
-                }
-                "default" => {
-                    quote! { || pergamini_orchestrator::RetryStrategy::Default.to_config() }
-                }
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        strategy,
-                        "unknown retry_strategy, expected: \"none\", \"quick\", \"patient\", or \"default\"",
-                    ));
-                }
-            }
-        }
-        (None, None) => quote! { pergamini_orchestrator::RetryConfig::default },
-    };
+    let retry_config_tokens =
+        generate_retry_config_tokens(args.retry.as_ref(), args.retry_strategy.as_ref())?;
 
     // Generate payload factory
     let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);
@@ -686,24 +664,17 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
     // Parse task parameters to detect signature style and extractors
     let parsed_params = parse_task_params(&input);
 
-    // Generate factory based on signature style
-    let factory_tokens = if let Ok(params) = parsed_params {
-        // New signature: TaskContext<D> + extractors
-        generate_new_style_factory(&params, fn_name, &task_name)
-    } else {
-        // Old signature: &DAG + EventSender (backward compatibility)
-        quote! {
-            |__input: pergamini_orchestrator::TaskExecutionInput|
-                -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
-                Box::pin(async move {
-                    let __dag = __input.dag_context
-                        .downcast::<#dag_type>()
-                        .expect(concat!("Invalid DAG context type for task ", #task_name));
-                    #fn_name(&__dag, __input.events).await
-                })
-            }
-        }
-    };
+    // Generate factory - requires TaskContext<D> signature
+    let params = parsed_params.map_err(|e| {
+        syn::Error::new_spanned(
+            &input.sig,
+            format!(
+                "task function must have TaskContext<D> as first parameter: {}",
+                e
+            ),
+        )
+    })?;
+    let factory_tokens = generate_new_style_factory(&params, fn_name, &task_name);
 
     // Generate the registration
     let expanded = quote! {
@@ -769,24 +740,26 @@ fn generate_new_style_factory(
         .collect();
 
     quote! {
-        |__input: pergamini_orchestrator::TaskExecutionInput|
+        |__exec_ctx: pergamini_orchestrator::ExecutionContext,
+         __dag_any: std::sync::Arc<dyn std::any::Any + Send + Sync>|
             -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
             Box::pin(async move {
-                let __dag = __input.dag_context
+                let __dag = __dag_any
                     .downcast::<#dag_type>()
                     .expect(concat!("Invalid DAG context type for task ", #task_name));
 
                 let __ctx = pergamini_orchestrator::TaskContext::new(
-                    __input.execution_id,
-                    __input.dag_name,
-                    __input.dag_version,
-                    __input.task_name,
-                    __input.attempt,
-                    __input.max_attempts,
+                    __exec_ctx.execution_id,
+                    __exec_ctx.dag_name,
+                    __exec_ctx.dag_version,
+                    __exec_ctx.task_name,
+                    __exec_ctx.attempt,
+                    __exec_ctx.max_attempts,
                     __dag,
-                    __input.events,
-                    __input.input,
-                );
+                    __exec_ctx.events,
+                    __exec_ctx.input,
+                )
+                .with_cancellation_token(__exec_ctx.cancellation_token);
 
                 // Extract Input<T> parameters
                 #(#input_extractions)*
@@ -800,108 +773,6 @@ fn generate_new_style_factory(
             })
         }
     }
-}
-
-/// Expand the `#[task]` macro with explicit payload fields (for testing).
-#[allow(dead_code)]
-pub fn expand_task_with_payload(
-    args: TaskArgs,
-    input: ItemFn,
-    payload_fields: PayloadFields,
-) -> syn::Result<TokenStream> {
-    // Validate required arguments
-    let dag_type = args.dag.ok_or_else(|| {
-        syn::Error::new_spanned(
-            &input.sig.ident,
-            "missing required `dag` argument in #[task]",
-        )
-    })?;
-
-    // Get the function name
-    let fn_name = &input.sig.ident;
-    let fn_name_str = fn_name.to_string();
-
-    // Determine the task name (custom or default to fn name)
-    let task_name = args
-        .name
-        .map(|s| s.value())
-        .unwrap_or_else(|| fn_name_str.clone());
-
-    // Build depends_on as a static slice
-    let depends_on_strings: Vec<String> = args.depends_on.iter().map(|i| i.to_string()).collect();
-    let depends_on_tokens = if depends_on_strings.is_empty() {
-        quote! { &[] }
-    } else {
-        quote! { &[#(#depends_on_strings),*] }
-    };
-
-    // Build rollback (points to the rollback task for this forward task)
-    let rollback_tokens = match &args.rollback {
-        Some(ident) => {
-            let name = ident.to_string();
-            quote! { Some(#name) }
-        }
-        None => quote! { None },
-    };
-
-    // Build retry config factory (function pointer to allow static context)
-    let retry_config_tokens = quote! { pergamini_orchestrator::RetryConfig::default };
-
-    // Generate payload factory
-    let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);
-
-    // Build deprecated_in tokens
-    let deprecated_in_tokens = match &args.deprecated_in {
-        Some(version) => {
-            let version_str = version.value();
-            quote! { Some(#version_str) }
-        }
-        None => quote! { None },
-    };
-
-    // Build is_idempotent tokens (default is false)
-    let is_idempotent = args.idempotent.map(|lit| lit.value()).unwrap_or(false);
-
-    // Build always_rerun tokens (default is false)
-    let always_rerun = args.always_rerun.map(|lit| lit.value()).unwrap_or(false);
-
-    // Build rollback_on_retry tokens (default is false)
-    let rollback_on_retry = args
-        .rollback_on_retry
-        .map(|lit| lit.value())
-        .unwrap_or(false);
-
-    // Generate the registration (old signature for backward compatibility in tests)
-    let expanded = quote! {
-        #input
-
-        ::inventory::submit! {
-            pergamini_orchestrator::TaskRegistration {
-                dag_type_id: std::any::TypeId::of::<#dag_type>(),
-                task_name: #task_name,
-                depends_on: #depends_on_tokens,
-                rollback_task: #rollback_tokens,
-                deprecated_in: #deprecated_in_tokens,
-                is_idempotent: #is_idempotent,
-                is_rollback: false,
-                always_rerun: #always_rerun,
-                rollback_on_retry: #rollback_on_retry,
-                retry_config: #retry_config_tokens,
-                factory: |__input: pergamini_orchestrator::TaskExecutionInput|
-                    -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
-                    Box::pin(async move {
-                        let __dag = __input.dag_context
-                            .downcast::<#dag_type>()
-                            .expect(concat!("Invalid DAG context type for task ", #task_name));
-                        #fn_name(&__dag, __input.events).await
-                    })
-                },
-                payload_factory: #payload_factory_tokens,
-            }
-        }
-    };
-
-    Ok(expanded)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! DAG (Directed Acyclic Graph) data structures.
 //!
-//! This module provides the core `Dag` and `Task` types used by the executor.
+//! This module provides the core `Dag` and `TaskDefinition` types used by the executor.
 //!
 //! # Snapshot Testing
 //!
@@ -21,7 +21,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use crate::{EventSender, OutputSchema, RetryConfig, TaskId, TaskResult};
+use std::any::Any;
+use std::sync::Arc;
+
+use crate::{ExecutionContext, OutputSchema, RetryConfig, TaskFactoryFn, TaskId, TaskResult};
 
 // ============================================================================
 // Task Graph Snapshot Types
@@ -116,21 +119,45 @@ impl TaskGraph {
     }
 }
 
-/// Type alias for task executor functions.
-pub type TaskExecutor = Box<
-    dyn Fn(EventSender) -> BoxFuture<'static, TaskResult<serde_json::Value>>
-        + Send
-        + Sync
-        + 'static,
->;
+// ============================================================================
+// TaskDefinition
+// ============================================================================
 
-/// A task in a DAG.
-pub struct Task {
+/// A task definition in a DAG.
+///
+/// Holds the factory function directly and uses [`ExecutionContext`]
+/// for runtime information, enabling full cancellation support.
+///
+/// # Example
+///
+/// ```ignore
+/// let task_def = TaskDefinition::new(
+///     "create_database",
+///     dag_context,
+///     json!({}),              // payload
+///     RetryConfig::default(),
+///     None,                   // rollback_task
+///     factory_fn,
+/// );
+///
+/// // Worker creates ExecutionContext with real values
+/// let ctx = ExecutionContext { ... };
+///
+/// // Build and execute
+/// let result = task_def.build(ctx).await;
+/// ```
+pub struct TaskDefinition {
     /// Unique identifier for this task.
     pub id: TaskId,
 
     /// Human-readable name for logs and debugging.
     pub name: String,
+
+    /// The DAG context (type-erased).
+    ///
+    /// This is the user-defined DAG struct, stored as `Arc<dyn Any>` to allow
+    /// storage in the DAG without generics.
+    pub dag_context: Arc<dyn Any + Send + Sync>,
 
     /// Initial payload sent with TaskStarted event.
     pub payload: serde_json::Value,
@@ -142,78 +169,47 @@ pub struct Task {
     pub retry_config: RetryConfig,
 
     /// The rollback task for this forward task.
-    ///
-    /// For non-idempotent tasks, this points to the task that will undo
-    /// the effects of this task during DAG rollback. For idempotent tasks,
-    /// this can be `None`.
     pub rollback_task: Option<String>,
 
     /// Output schema for validating task results on resume.
     pub output_schema: Option<OutputSchema>,
 
     /// Input schema for validating task inputs on resume.
-    ///
-    /// When set, the scheduler validates that the assembled input (from trigger
-    /// output or dependency results) matches this schema before executing the task.
     pub input_schema: Option<OutputSchema>,
 
     /// Whether this task is idempotent (can be safely re-run).
-    ///
-    /// Idempotent tasks can be re-executed without side effects if they've
-    /// already completed. Non-idempotent tasks require a rollback task
-    /// to enable safe re-runs during DAG recovery.
     pub is_idempotent: bool,
 
     /// Whether this task is a rollback task.
-    ///
-    /// Rollback tasks:
-    /// - Are only executed during the rollback phase (not during forward execution)
-    /// - Are implicitly idempotent (safe to re-run)
-    /// - Cannot have dependencies or their own rollback tasks
-    /// - Are created using the `#[rollback_task]` macro
     pub is_rollback: bool,
 
     /// Whether this task should always re-run on resume.
-    ///
-    /// When `true`, this task will be reset to `Pending` during resume even if
-    /// it completed successfully. Use this for tasks that must always fetch
-    /// fresh data (e.g., configuration, tokens, external state).
-    ///
-    /// Default is `false` - completed tasks are preserved on resume.
     pub always_rerun: bool,
 
     /// Whether to run rollback before retrying this task.
-    ///
-    /// Only applicable to idempotent tasks that also have a rollback task defined.
-    /// When `true`, the scheduler will execute the rollback task before each retry
-    /// attempt. This is useful for tasks that are idempotent but may leave partial
-    /// state that should be cleaned up before retrying.
-    ///
-    /// Default is `false` - retries proceed without rollback.
     pub rollback_on_retry: bool,
 
-    /// The executor function.
-    executor: TaskExecutor,
+    /// The factory function that creates the task's future.
+    ///
+    /// Takes [`ExecutionContext`] and the DAG context, returns a future
+    /// that produces the task result.
+    factory: TaskFactoryFn,
 }
 
-impl Task {
-    /// Create a new task.
-    pub fn new<F>(
+impl TaskDefinition {
+    /// Create a new task definition.
+    pub fn new(
         name: impl Into<String>,
+        dag_context: Arc<dyn Any + Send + Sync>,
         payload: serde_json::Value,
         retry_config: RetryConfig,
         rollback_task: Option<&'static str>,
-        executor: F,
-    ) -> Self
-    where
-        F: Fn(EventSender) -> BoxFuture<'static, TaskResult<serde_json::Value>>
-            + Send
-            + Sync
-            + 'static,
-    {
+        factory: TaskFactoryFn,
+    ) -> Self {
         Self {
             id: TaskId(0), // Will be set when added to DAG
             name: name.into(),
+            dag_context,
             payload,
             depends_on: Vec::new(),
             retry_config,
@@ -224,7 +220,7 @@ impl Task {
             is_rollback: false,
             always_rerun: false,
             rollback_on_retry: false,
-            executor: Box::new(executor),
+            factory,
         }
     }
 
@@ -264,12 +260,34 @@ impl Task {
         self
     }
 
-    /// Execute this task with the given event sender.
-    pub fn execute(
+    /// Build an executable task future from this definition.
+    ///
+    /// This is called by the Worker when ready to execute. The Worker provides
+    /// the [`ExecutionContext`] with all runtime information:
+    /// - Execution ID and attempt number
+    /// - Event sender for messages
+    /// - Assembled input from dependencies
+    /// - Cancellation token
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// // Worker creates context with real values
+    /// let ctx = ExecutionContext {
+    ///     execution_id,
+    ///     input: assembled_input,  // Real dependency outputs!
+    ///     cancellation_token,
+    ///     ...
+    /// };
+    ///
+    /// // Build and execute
+    /// let result = task_def.build(ctx).await;
+    /// ```
+    pub fn build(
         &self,
-        events: EventSender,
+        ctx: ExecutionContext,
     ) -> BoxFuture<'static, TaskResult<serde_json::Value>> {
-        (self.executor)(events)
+        (self.factory)(ctx, Arc::clone(&self.dag_context))
     }
 }
 
@@ -282,7 +300,7 @@ pub struct Dag {
     pub version: String,
 
     /// All tasks in the DAG, keyed by ID.
-    pub tasks: HashMap<TaskId, Task>,
+    pub tasks: HashMap<TaskId, TaskDefinition>,
 
     /// Maximum retry attempts for the entire DAG.
     pub max_attempts: u32,
@@ -331,7 +349,7 @@ impl Dag {
     }
 
     /// Add a task to the DAG and return its ID.
-    pub fn add_task(&mut self, mut task: Task) -> TaskId {
+    pub fn add_task(&mut self, mut task: TaskDefinition) -> TaskId {
         let id = TaskId(self.next_task_id);
         self.next_task_id += 1;
         task.id = id;
@@ -354,7 +372,7 @@ impl Dag {
     }
 
     /// Get tasks that are ready to run (all dependencies completed).
-    pub fn ready_tasks(&self, completed: &HashSet<TaskId>) -> Vec<&Task> {
+    pub fn ready_tasks(&self, completed: &HashSet<TaskId>) -> Vec<&TaskDefinition> {
         self.tasks
             .values()
             .filter(|t| !completed.contains(&t.id))
@@ -379,7 +397,7 @@ impl Dag {
     /// Get a task by name.
     ///
     /// Returns `None` if no task with the given name exists.
-    pub fn task_by_name(&self, name: &str) -> Option<&Task> {
+    pub fn task_by_name(&self, name: &str) -> Option<&TaskDefinition> {
         self.tasks.values().find(|t| t.name == name)
     }
 
@@ -568,11 +586,8 @@ impl std::error::Error for DagValidationError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::{dummy_factory, test_dag_context};
     use serde_json::json;
-
-    fn dummy_executor(_events: EventSender) -> BoxFuture<'static, TaskResult<serde_json::Value>> {
-        Box::pin(async { Ok(json!({})) })
-    }
 
     #[test]
     fn test_dag_new() {
@@ -590,12 +605,13 @@ mod tests {
     #[test]
     fn test_dag_add_task() {
         let mut dag = Dag::new("test");
-        let task = Task::new(
+        let task = TaskDefinition::new(
             "task1",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
         let id = dag.add_task(task);
 
@@ -606,19 +622,21 @@ mod tests {
     #[test]
     fn test_dag_add_dependency() {
         let mut dag = Dag::new("test");
-        let task1 = Task::new(
+        let task1 = TaskDefinition::new(
             "task1",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
-        let task2 = Task::new(
+        let task2 = TaskDefinition::new(
             "task2",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
 
         let id1 = dag.add_task(task1);
@@ -632,19 +650,21 @@ mod tests {
     #[test]
     fn test_dag_ready_tasks() {
         let mut dag = Dag::new("test");
-        let task1 = Task::new(
+        let task1 = TaskDefinition::new(
             "task1",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
-        let task2 = Task::new(
+        let task2 = TaskDefinition::new(
             "task2",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
 
         let id1 = dag.add_task(task1);
@@ -673,19 +693,21 @@ mod tests {
     #[test]
     fn test_dag_validate_cycle() {
         let mut dag = Dag::new("cyclic");
-        let task1 = Task::new(
+        let task1 = TaskDefinition::new(
             "task1",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
-        let task2 = Task::new(
+        let task2 = TaskDefinition::new(
             "task2",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
 
         let id1 = dag.add_task(task1);
@@ -706,12 +728,13 @@ mod tests {
         let mut dag = Dag::new("no_rollback");
 
         // Non-idempotent task without rollback should fail validation
-        let task = Task::new(
+        let task = TaskDefinition::new(
             "create_resource",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
         dag.add_task(task);
 
@@ -727,12 +750,13 @@ mod tests {
         let mut dag = Dag::new("idempotent");
 
         // Idempotent task doesn't need rollback
-        let task = Task::new(
+        let task = TaskDefinition::new(
             "fetch_data",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
         dag.add_task(task);
@@ -745,20 +769,22 @@ mod tests {
         let mut dag = Dag::new("with_rollback");
 
         // Non-idempotent forward task with rollback_task specified
-        let forward = Task::new(
+        let forward = TaskDefinition::new(
             "create_db",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
-            Some("delete_db"), // Points to the rollback task
-            dummy_executor,
+            Some("delete_db"),
+            dummy_factory,
         );
         // Rollback task (idempotent, no rollback needed for itself)
-        let rollback = Task::new(
+        let rollback = TaskDefinition::new(
             "delete_db",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
         dag.add_task(forward);
@@ -772,20 +798,22 @@ mod tests {
         let mut dag = Dag::new("rollback_idempotent");
 
         // Forward task with rollback
-        let forward = Task::new(
+        let forward = TaskDefinition::new(
             "create_db",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             Some("delete_db"),
-            dummy_executor,
+            dummy_factory,
         );
         // Rollback tasks should typically be idempotent (delete is usually idempotent)
-        let rollback = Task::new(
+        let rollback = TaskDefinition::new(
             "delete_db",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
         dag.add_task(forward);
@@ -799,29 +827,32 @@ mod tests {
         let mut dag = Dag::new("mixed");
 
         // Idempotent task (no rollback needed)
-        let read_task = Task::new(
+        let read_task = TaskDefinition::new(
             "read_config",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
 
         // Non-idempotent task with rollback
-        let write_task = Task::new(
+        let write_task = TaskDefinition::new(
             "write_data",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
-            Some("delete_data"), // Points to the rollback task
-            dummy_executor,
+            Some("delete_data"),
+            dummy_factory,
         );
-        let rollback_write = Task::new(
+        let rollback_write = TaskDefinition::new(
             "delete_data",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
 
@@ -838,19 +869,21 @@ mod tests {
 
         // Multiple non-idempotent tasks without rollbacks
         // Validation should report an error for at least one of them
-        let task1 = Task::new(
+        let task1 = TaskDefinition::new(
             "task_a",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
-        let task2 = Task::new(
+        let task2 = TaskDefinition::new(
             "task_b",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
         dag.add_task(task1);
         dag.add_task(task2);
@@ -864,12 +897,13 @@ mod tests {
 
     #[test]
     fn test_task_with_idempotent_builder() {
-        let task = Task::new(
+        let task = TaskDefinition::new(
             "my_task",
+            test_dag_context(),
             json!({"key": "value"}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
 
@@ -878,12 +912,13 @@ mod tests {
 
     #[test]
     fn test_task_default_not_idempotent() {
-        let task = Task::new(
+        let task = TaskDefinition::new(
             "my_task",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
 
         assert!(!task.is_idempotent);
@@ -907,12 +942,13 @@ mod tests {
     #[test]
     fn test_task_graph_single_task() {
         let mut dag = Dag::new("single").with_version("1.0");
-        let task = Task::new(
+        let task = TaskDefinition::new(
             "task_a",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
         dag.add_task(task);
@@ -931,28 +967,31 @@ mod tests {
     fn test_task_graph_with_dependencies() {
         let mut dag = Dag::new("deps").with_version("1.0");
 
-        let task_a = Task::new(
+        let task_a = TaskDefinition::new(
             "task_a",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
-        let task_b = Task::new(
+        let task_b = TaskDefinition::new(
             "task_b",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
-        let task_c = Task::new(
+        let task_c = TaskDefinition::new(
             "task_c",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
 
@@ -987,20 +1026,22 @@ mod tests {
         let mut dag = Dag::new("rollback").with_version("2.0");
 
         // Forward task points to its rollback task
-        let forward_task = Task::new(
+        let forward_task = TaskDefinition::new(
             "create_db",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
-            Some("delete_db"), // Points to rollback task
-            dummy_executor,
+            Some("delete_db"),
+            dummy_factory,
         );
         // Rollback task is idempotent (no rollback needed for itself)
-        let rollback_task = Task::new(
+        let rollback_task = TaskDefinition::new(
             "delete_db",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
 
@@ -1027,28 +1068,31 @@ mod tests {
         // Add tasks in non-alphabetical order, verify output is sorted
         let mut dag = Dag::new("order").with_version("1.0");
 
-        let task_z = Task::new(
+        let task_z = TaskDefinition::new(
             "z_task",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
-        let task_a = Task::new(
+        let task_a = TaskDefinition::new(
             "a_task",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
-        let task_m = Task::new(
+        let task_m = TaskDefinition::new(
             "m_task",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
 
@@ -1067,20 +1111,22 @@ mod tests {
     fn test_task_graph_serialization() {
         let mut dag = Dag::new("serialize").with_version("1.5");
 
-        let task_a = Task::new(
+        let task_a = TaskDefinition::new(
             "create",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
-        let task_b = Task::new(
+        let task_b = TaskDefinition::new(
             "configure",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
 
@@ -1130,22 +1176,24 @@ mod tests {
 
         let schema = OutputSchema::new(SchemaType::Object(fields));
 
-        let task_with_schema = Task::new(
+        let task_with_schema = TaskDefinition::new(
             "provision_db",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_output_schema(Some(schema.clone()))
         .with_idempotent(true);
 
-        let task_without_schema = Task::new(
+        let task_without_schema = TaskDefinition::new(
             "cleanup",
+            test_dag_context(),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
 

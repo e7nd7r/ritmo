@@ -46,12 +46,14 @@ use chrono::Utc;
 use futures::StreamExt;
 use thiserror::Error;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::state::{WorkerConfig, WorkerMode, WorkerState, WorkerStateError, WorkerTaskContext};
 use crate::events::{AckError, AcknowledgedEvent, Event, EventSender};
 use crate::registry::DagRegistry;
 use crate::transport::{ClientTransport, EventStream};
+use crate::ExecutionContext;
 
 /// Errors that can occur during worker operations.
 #[derive(Debug, Error)]
@@ -401,7 +403,9 @@ impl<T: ClientTransport> Worker<T> {
                         .await?
                 }
 
-                WorkerState::Executing { context } => self.handle_executing(context).await,
+                WorkerState::Executing { context } => {
+                    self.handle_executing(context, &mut stream).await
+                }
 
                 WorkerState::SendingCompleted {
                     context,
@@ -617,9 +621,18 @@ impl<T: ClientTransport> Worker<T> {
         }
     }
 
-    /// Handle Executing state: run the task.
-    async fn handle_executing(&self, context: WorkerTaskContext) -> WorkerState {
-        // Build DAG and find task
+    /// Handle Executing state: run the task with cancellation support.
+    ///
+    /// Uses `tokio::select!` to race task execution against cancellation events
+    /// from the transport. If a `TaskCancel` event is received, the internal
+    /// `CancellationToken` is signalled, which the task can check via
+    /// `TaskContext::is_cancelled()`.
+    async fn handle_executing(
+        &self,
+        context: WorkerTaskContext,
+        stream: &mut EventStream,
+    ) -> WorkerState {
+        // Build DAG and find task definition
         let dag_def = match self.registry.get_latest(&context.dag_name) {
             Some(def) => def,
             None => {
@@ -643,8 +656,8 @@ impl<T: ClientTransport> Worker<T> {
             }
         };
 
-        let task = match dag.task_by_name(&context.task_name) {
-            Some(task) => task,
+        let task_def = match dag.task_by_name(&context.task_name) {
+            Some(task_def) => task_def,
             None => {
                 return WorkerState::Error {
                     error: WorkerStateError::TaskNotFound {
@@ -655,7 +668,10 @@ impl<T: ClientTransport> Worker<T> {
             }
         };
 
-        // Create event sender for task execution
+        // Create cancellation token for cooperative cancellation
+        let cancellation_token = CancellationToken::new();
+
+        // Create event sender for task messages
         let (tx, mut _rx) = mpsc::channel::<AcknowledgedEvent>(16);
         let event_sender = EventSender::new(
             context.execution_id,
@@ -667,18 +683,69 @@ impl<T: ClientTransport> Worker<T> {
             tx,
         );
 
-        // Execute the task
-        match task.execute(event_sender).await {
-            Ok(result) => WorkerState::SendingCompleted {
-                context,
-                result,
-                send_retry_count: 0,
-            },
-            Err(e) => WorkerState::SendingFailed {
-                context,
-                error: e.to_string(),
-                send_retry_count: 0,
-            },
+        // Create ExecutionContext with all runtime information
+        let execution_ctx = ExecutionContext {
+            execution_id: context.execution_id,
+            dag_name: context.dag_name.clone(),
+            dag_version: dag.version.clone(),
+            task_name: context.task_name.clone(),
+            attempt: context.attempt,
+            max_attempts: context.max_attempts,
+            events: event_sender,
+            input: context.payload.clone(),
+            cancellation_token: cancellation_token.clone(),
+        };
+
+        // Execute the task, racing against cancellation events from transport
+        tokio::select! {
+            // Normal task execution via TaskDefinition
+            result = task_def.build(execution_ctx) => {
+                match result {
+                    Ok(output) => WorkerState::SendingCompleted {
+                        context,
+                        result: output,
+                        send_retry_count: 0,
+                    },
+                    Err(e) => WorkerState::SendingFailed {
+                        context,
+                        error: e.to_string(),
+                        send_retry_count: 0,
+                    },
+                }
+            }
+
+            // Listen for cancellation signal from transport
+            maybe_event = stream.next() => {
+                match maybe_event {
+                    Some(Ok(Event::TaskCancel { task_id, reason, .. }))
+                        if task_id == context.task_id =>
+                    {
+                        // Signal cooperative cancellation
+                        cancellation_token.cancel();
+
+                        // Return failure with cancellation reason
+                        WorkerState::SendingFailed {
+                            context,
+                            error: format!("task cancelled: {}", reason),
+                            send_retry_count: 0,
+                        }
+                    }
+                    Some(Ok(_other)) => {
+                        // Other event received during execution - ignore and continue
+                        WorkerState::Executing { context }
+                    }
+                    Some(Err(e)) => {
+                        // Transport error
+                        WorkerState::Error {
+                            error: WorkerStateError::TransportError(e.to_string()),
+                        }
+                    }
+                    None => {
+                        // Stream closed during execution
+                        WorkerState::Terminated
+                    }
+                }
+            }
         }
     }
 
@@ -857,8 +924,8 @@ impl<T: ClientTransport> Worker<T> {
             .build(&payload)
             .map_err(|e| WorkerError::DagBuildFailed(e.to_string()))?;
 
-        // Find the task in the DAG
-        let task = dag
+        // Find the task definition in the DAG
+        let task_def = dag
             .task_by_name(task_name)
             .ok_or_else(|| WorkerError::TaskNotFound {
                 dag_name: dag_name.to_string(),
@@ -887,6 +954,9 @@ impl<T: ClientTransport> Worker<T> {
 
         // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
 
+        // Create cancellation token for cooperative cancellation
+        let cancellation_token = CancellationToken::new();
+
         // Create event sender for task execution
         let (tx, mut _rx) = mpsc::channel::<AcknowledgedEvent>(16);
         let event_sender = EventSender::new(
@@ -899,8 +969,21 @@ impl<T: ClientTransport> Worker<T> {
             tx,
         );
 
-        // Execute the task
-        let result = task.execute(event_sender).await;
+        // Create ExecutionContext with all runtime information
+        let execution_ctx = ExecutionContext {
+            execution_id,
+            dag_name: dag_name.to_string(),
+            dag_version: dag.version.clone(),
+            task_name: task_name.to_string(),
+            attempt,
+            max_attempts,
+            events: event_sender,
+            input: payload.clone(),
+            cancellation_token,
+        };
+
+        // Execute the task via TaskDefinition
+        let result = task_def.build(execution_ctx).await;
 
         match result {
             Ok(output) => {
@@ -966,7 +1049,7 @@ mod tests {
     use crate::events::Event;
     use crate::registry::{DagBuilder, DagDefinition, Version};
     use crate::transport::{EventStream, TransportError};
-    use crate::{Dag, RetryConfig, Task};
+    use crate::{Dag, RetryConfig};
     use async_trait::async_trait;
     use parking_lot::Mutex;
     use serde_json::json;
@@ -999,6 +1082,10 @@ mod tests {
         }
     }
 
+    /// Test DAG context (empty for tests).
+    #[derive(Clone)]
+    struct TestDagContext;
+
     /// Test DAG builder for worker tests.
     struct TestDagBuilder;
 
@@ -1011,25 +1098,50 @@ mod tests {
         }
 
         fn build_empty(&self) -> Dag {
+            use crate::dag::TaskDefinition;
+            use std::any::Any;
+
             let mut dag = Dag::new("test_dag").with_version("1.0");
 
+            let dag_ctx: Arc<dyn Any + Send + Sync> = Arc::new(TestDagContext);
+
+            // Factory for success task
+            fn success_factory(
+                _ctx: crate::ExecutionContext,
+                _dag: Arc<dyn Any + Send + Sync>,
+            ) -> futures::future::BoxFuture<'static, crate::TaskResult<serde_json::Value>>
+            {
+                Box::pin(async { Ok(json!({"result": "success"})) })
+            }
+
+            // Factory for fail task
+            fn fail_factory(
+                _ctx: crate::ExecutionContext,
+                _dag: Arc<dyn Any + Send + Sync>,
+            ) -> futures::future::BoxFuture<'static, crate::TaskResult<serde_json::Value>>
+            {
+                Box::pin(async { Err(crate::error::TaskError::fatal("task failed")) })
+            }
+
             // Add a simple task that returns success
-            let success_task = Task::new(
+            let success_task = TaskDefinition::new(
                 "success_task",
+                dag_ctx.clone(),
                 json!({}),
                 RetryConfig::default(),
                 None,
-                |_events| Box::pin(async { Ok(json!({"result": "success"})) }),
+                success_factory,
             )
             .with_idempotent(true);
 
             // Add a task that fails
-            let fail_task = Task::new(
+            let fail_task = TaskDefinition::new(
                 "fail_task",
+                dag_ctx,
                 json!({}),
                 RetryConfig::default(),
                 None,
-                |_events| Box::pin(async { Err(crate::error::TaskError::fatal("task failed")) }),
+                fail_factory,
             )
             .with_idempotent(true);
 

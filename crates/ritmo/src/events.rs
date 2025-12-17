@@ -207,6 +207,21 @@ pub enum Event {
         result: Result<(), AckError>,
         timestamp: DateTime<Utc>,
     },
+
+    /// Task cancellation signal from Executor to Worker.
+    ///
+    /// Sent by the Executor (via ServerTransport) when a DAG execution is being
+    /// cancelled. The Worker should signal its CancellationToken to trigger
+    /// cooperative shutdown of the task.
+    TaskCancel {
+        execution_id: Uuid,
+        dag_name: String,
+        task_id: Uuid,
+        task_name: String,
+        /// Reason for cancellation (for logging).
+        reason: String,
+        timestamp: DateTime<Utc>,
+    },
 }
 
 /// Custom serde for Result<(), AckError> since Result doesn't derive Serialize/Deserialize.
@@ -261,7 +276,8 @@ impl Event {
             | Event::TaskFailed { execution_id, .. }
             | Event::TaskRetrying { execution_id, .. }
             | Event::TaskMessage { execution_id, .. }
-            | Event::TaskAssignment { execution_id, .. } => Some(*execution_id),
+            | Event::TaskAssignment { execution_id, .. }
+            | Event::TaskCancel { execution_id, .. } => Some(*execution_id),
             Event::EventAck { .. } => None,
         }
     }
@@ -280,7 +296,8 @@ impl Event {
             | Event::TaskFailed { dag_name, .. }
             | Event::TaskRetrying { dag_name, .. }
             | Event::TaskMessage { dag_name, .. }
-            | Event::TaskAssignment { dag_name, .. } => Some(dag_name),
+            | Event::TaskAssignment { dag_name, .. }
+            | Event::TaskCancel { dag_name, .. } => Some(dag_name),
             Event::EventAck { .. } => None,
         }
     }
@@ -298,6 +315,7 @@ impl Event {
             | Event::TaskRetrying { timestamp, .. }
             | Event::TaskMessage { timestamp, .. }
             | Event::TaskAssignment { timestamp, .. }
+            | Event::TaskCancel { timestamp, .. }
             | Event::EventAck { timestamp, .. } => *timestamp,
         }
     }

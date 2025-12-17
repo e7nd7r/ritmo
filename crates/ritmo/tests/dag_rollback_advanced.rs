@@ -3,7 +3,7 @@
 //!
 //! Tests for rollback chain ordering and partial rollback scenarios.
 
-use pergamini_orchestrator::{dag, rollback_task, task, EventSender, TaskResult};
+use pergamini_orchestrator::{dag, rollback_task, task, TaskContext, TaskResult};
 use serde_json::json;
 
 // =============================================================================
@@ -30,51 +30,33 @@ mod rollback_chain {
 
     // Define rollback tasks first (before forward tasks reference them)
     #[rollback_task(dag = RollbackChainDag)]
-    pub async fn rollback_a(
-        _ctx: &RollbackChainDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn rollback_a(_ctx: TaskContext<RollbackChainDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"rollback": "a"}))
     }
 
     #[rollback_task(dag = RollbackChainDag)]
-    pub async fn rollback_b(
-        _ctx: &RollbackChainDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn rollback_b(_ctx: TaskContext<RollbackChainDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"rollback": "b"}))
     }
 
     #[rollback_task(dag = RollbackChainDag)]
-    pub async fn rollback_c(
-        _ctx: &RollbackChainDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn rollback_c(_ctx: TaskContext<RollbackChainDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"rollback": "c"}))
     }
 
     // Forward tasks with their rollback associations
     #[task(dag = RollbackChainDag, rollback = rollback_a)]
-    pub async fn step_a(
-        _ctx: &RollbackChainDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn step_a(_ctx: TaskContext<RollbackChainDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"step": "a"}))
     }
 
     #[task(dag = RollbackChainDag, depends_on = [step_a], rollback = rollback_b)]
-    pub async fn step_b(
-        _ctx: &RollbackChainDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn step_b(_ctx: TaskContext<RollbackChainDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"step": "b"}))
     }
 
     #[task(dag = RollbackChainDag, depends_on = [step_b], rollback = rollback_c)]
-    pub async fn step_c(
-        _ctx: &RollbackChainDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn step_c(_ctx: TaskContext<RollbackChainDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"step": "c"}))
     }
 
@@ -191,44 +173,29 @@ mod partial_rollback {
 
     // Define rollback tasks first
     #[rollback_task(dag = PartialRollbackDag)]
-    pub async fn undo_a(
-        _ctx: &PartialRollbackDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn undo_a(_ctx: TaskContext<PartialRollbackDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"undo": "a"}))
     }
 
     #[rollback_task(dag = PartialRollbackDag)]
-    pub async fn undo_b(
-        _ctx: &PartialRollbackDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn undo_b(_ctx: TaskContext<PartialRollbackDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"undo": "b"}))
     }
 
     // Forward tasks
     #[task(dag = PartialRollbackDag, rollback = undo_a)]
-    pub async fn task_a(
-        _ctx: &PartialRollbackDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_a(_ctx: TaskContext<PartialRollbackDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"task": "a"}))
     }
 
     #[task(dag = PartialRollbackDag, depends_on = [task_a], rollback = undo_b)]
-    pub async fn task_b(
-        _ctx: &PartialRollbackDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_b(_ctx: TaskContext<PartialRollbackDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"task": "b"}))
     }
 
     // task_c is idempotent (no rollback needed)
     #[task(dag = PartialRollbackDag, depends_on = [task_b], idempotent = true)]
-    pub async fn task_c(
-        _ctx: &PartialRollbackDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_c(_ctx: TaskContext<PartialRollbackDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"task": "c"}))
     }
 

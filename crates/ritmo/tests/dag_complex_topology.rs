@@ -3,7 +3,7 @@
 //!
 //! Tests for more complex graph structures.
 
-use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
+use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -27,58 +27,37 @@ mod nested_diamonds {
     }
 
     #[task(dag = NestedDiamondsDag, idempotent = true)]
-    pub async fn task_a(
-        _ctx: &NestedDiamondsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_a(_ctx: TaskContext<NestedDiamondsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "a"}))
     }
 
     #[task(dag = NestedDiamondsDag, depends_on = [task_a], idempotent = true)]
-    pub async fn task_b(
-        _ctx: &NestedDiamondsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_b(_ctx: TaskContext<NestedDiamondsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "b"}))
     }
 
     #[task(dag = NestedDiamondsDag, depends_on = [task_a], idempotent = true)]
-    pub async fn task_c(
-        _ctx: &NestedDiamondsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_c(_ctx: TaskContext<NestedDiamondsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "c"}))
     }
 
     #[task(dag = NestedDiamondsDag, depends_on = [task_b, task_c], idempotent = true)]
-    pub async fn task_d(
-        _ctx: &NestedDiamondsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_d(_ctx: TaskContext<NestedDiamondsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "d"}))
     }
 
     #[task(dag = NestedDiamondsDag, depends_on = [task_d], idempotent = true)]
-    pub async fn task_e(
-        _ctx: &NestedDiamondsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_e(_ctx: TaskContext<NestedDiamondsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "e"}))
     }
 
     #[task(dag = NestedDiamondsDag, depends_on = [task_d], idempotent = true)]
-    pub async fn task_f(
-        _ctx: &NestedDiamondsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_f(_ctx: TaskContext<NestedDiamondsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "f"}))
     }
 
     #[task(dag = NestedDiamondsDag, depends_on = [task_e, task_f], idempotent = true)]
-    pub async fn task_g(
-        _ctx: &NestedDiamondsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_g(_ctx: TaskContext<NestedDiamondsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "g"}))
     }
 
@@ -167,51 +146,33 @@ mod independent_chains {
 
     // Chain A
     #[task(dag = IndependentChainsDag, idempotent = true)]
-    pub async fn task_a1(
-        _ctx: &IndependentChainsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_a1(_ctx: TaskContext<IndependentChainsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "a1"}))
     }
 
     #[task(dag = IndependentChainsDag, depends_on = [task_a1], idempotent = true)]
-    pub async fn task_a2(
-        _ctx: &IndependentChainsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_a2(_ctx: TaskContext<IndependentChainsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "a2"}))
     }
 
     #[task(dag = IndependentChainsDag, depends_on = [task_a2], idempotent = true)]
-    pub async fn task_a3(
-        _ctx: &IndependentChainsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_a3(_ctx: TaskContext<IndependentChainsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "a3"}))
     }
 
     // Chain B
     #[task(dag = IndependentChainsDag, idempotent = true)]
-    pub async fn task_b1(
-        _ctx: &IndependentChainsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_b1(_ctx: TaskContext<IndependentChainsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "b1"}))
     }
 
     #[task(dag = IndependentChainsDag, depends_on = [task_b1], idempotent = true)]
-    pub async fn task_b2(
-        _ctx: &IndependentChainsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_b2(_ctx: TaskContext<IndependentChainsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "b2"}))
     }
 
     #[task(dag = IndependentChainsDag, depends_on = [task_b2], idempotent = true)]
-    pub async fn task_b3(
-        _ctx: &IndependentChainsDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_b3(_ctx: TaskContext<IndependentChainsDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "b3"}))
     }
 
@@ -330,42 +291,29 @@ mod provision_dag {
     }
 
     #[task(dag = ProvisionDag, idempotent = true)]
-    pub async fn create_database(
-        _ctx: &ProvisionDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn create_database(_ctx: TaskContext<ProvisionDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"database": "created"}))
     }
 
     #[task(dag = ProvisionDag, idempotent = true)]
     pub async fn create_s3_bucket(
-        _ctx: &ProvisionDag,
-        _events: EventSender,
+        _ctx: TaskContext<ProvisionDag>,
     ) -> TaskResult<serde_json::Value> {
         Ok(json!({"bucket": "created"}))
     }
 
     #[task(dag = ProvisionDag, depends_on = [create_database], idempotent = true)]
-    pub async fn run_migrations(
-        _ctx: &ProvisionDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn run_migrations(_ctx: TaskContext<ProvisionDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"migrations": "done"}))
     }
 
     #[task(dag = ProvisionDag, depends_on = [run_migrations], idempotent = true)]
-    pub async fn seed_roles(
-        _ctx: &ProvisionDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn seed_roles(_ctx: TaskContext<ProvisionDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"roles": "seeded"}))
     }
 
     #[task(dag = ProvisionDag, depends_on = [create_database, create_s3_bucket, run_migrations, seed_roles], idempotent = true)]
-    pub async fn finalize(
-        _ctx: &ProvisionDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn finalize(_ctx: TaskContext<ProvisionDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"status": "provisioned"}))
     }
 

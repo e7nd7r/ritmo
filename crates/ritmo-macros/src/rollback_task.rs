@@ -12,6 +12,7 @@ use syn::punctuated::Punctuated;
 use syn::{Ident, ItemFn, LitInt, LitStr, Path, Token};
 
 use crate::payload::extract_payload_attrs;
+use crate::task_common::{generate_retry_config_tokens, generate_task_context_creation};
 
 /// Parsed arguments for the `#[rollback_task]` macro.
 #[derive(Debug)]
@@ -233,31 +234,8 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
         .unwrap_or_else(|| fn_name_str.clone());
 
     // Build retry config factory (function pointer to allow static context)
-    let retry_config_tokens = match (&args.retry, &args.retry_strategy) {
-        (Some(retry_count), _) => {
-            quote! { || pergamini_orchestrator::RetryConfig::with_max_attempts(#retry_count) }
-        }
-        (None, Some(strategy)) => {
-            let strategy_str = strategy.value();
-            match strategy_str.as_str() {
-                "none" => quote! { || pergamini_orchestrator::RetryStrategy::None.to_config() },
-                "quick" => quote! { || pergamini_orchestrator::RetryStrategy::Quick.to_config() },
-                "patient" => {
-                    quote! { || pergamini_orchestrator::RetryStrategy::Patient.to_config() }
-                }
-                "default" => {
-                    quote! { || pergamini_orchestrator::RetryStrategy::Default.to_config() }
-                }
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        strategy,
-                        "unknown retry_strategy, expected: \"none\", \"quick\", \"patient\", or \"default\"",
-                    ));
-                }
-            }
-        }
-        (None, None) => quote! { pergamini_orchestrator::RetryConfig::default },
-    };
+    let retry_config_tokens =
+        generate_retry_config_tokens(args.retry.as_ref(), args.retry_strategy.as_ref())?;
 
     // Generate payload factory
     let payload_factory_tokens = payload_fields.generate_payload_factory(&dag_type);
@@ -278,6 +256,9 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
             .collect();
         syn::Ident::new(&format!("__Rollback_{}", pascal_case), fn_name.span())
     };
+
+    // Generate TaskContext creation code (shared with #[task])
+    let task_ctx_creation = generate_task_context_creation(&dag_type, &task_name);
 
     // Generate the registration
     // Rollback tasks:
@@ -308,13 +289,12 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
                 always_rerun: false,
                 rollback_on_retry: false,
                 retry_config: #retry_config_tokens,
-                factory: |__input: pergamini_orchestrator::TaskExecutionInput|
+                factory: |__exec_ctx: pergamini_orchestrator::ExecutionContext,
+                         __dag_any: std::sync::Arc<dyn std::any::Any + Send + Sync>|
                     -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
                     Box::pin(async move {
-                        let __dag = __input.dag_context
-                            .downcast::<#dag_type>()
-                            .expect(concat!("Invalid DAG context type for rollback task ", #task_name));
-                        #fn_name(&__dag, __input.events).await
+                        #task_ctx_creation
+                        #fn_name(__task_ctx).await
                     })
                 },
                 payload_factory: #payload_factory_tokens,

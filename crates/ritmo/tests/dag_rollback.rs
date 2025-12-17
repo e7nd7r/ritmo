@@ -3,7 +3,7 @@
 //!
 //! Validates that rollback tasks are correctly linked to their forward tasks.
 
-use pergamini_orchestrator::{dag, rollback_task, task, EventSender, TaskResult};
+use pergamini_orchestrator::{dag, rollback_task, task, TaskContext, TaskResult};
 use serde_json::json;
 
 #[dag(name = "rollback_dag", version = "1.0", auto_register = false)]
@@ -13,27 +13,18 @@ pub struct RollbackDag {
 
 // Rollback task - must be defined before forward task references it
 #[rollback_task(dag = RollbackDag)]
-pub async fn delete_database(
-    _ctx: &RollbackDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+pub async fn delete_database(_ctx: TaskContext<RollbackDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"database": "deleted"}))
 }
 
 // Forward tasks
 #[task(dag = RollbackDag, rollback = delete_database)]
-pub async fn create_database(
-    _ctx: &RollbackDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+pub async fn create_database(_ctx: TaskContext<RollbackDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"database": "created"}))
 }
 
 #[task(dag = RollbackDag, depends_on = [create_database], idempotent = true)]
-pub async fn run_migrations(
-    _ctx: &RollbackDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+pub async fn run_migrations(_ctx: TaskContext<RollbackDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"migrations": "done"}))
 }
 

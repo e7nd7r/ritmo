@@ -15,7 +15,7 @@ use pergamini_orchestrator::transport::{
     ChannelClientFactory, ChannelServerTransport, ClientTransport, WorkerId,
 };
 use pergamini_orchestrator::{
-    dag, task, EventSender, ExecutionId, TaskResult, Trigger, TriggerContext, TriggerError,
+    dag, task, ExecutionId, TaskContext, TaskResult, Trigger, TriggerContext, TriggerError,
     TriggerEvent,
 };
 use serde::{Deserialize, Serialize};
@@ -64,17 +64,17 @@ struct TickLinearDag {
 }
 
 #[task(dag = TickLinearDag, idempotent = true)]
-async fn tick_task_a(_ctx: &TickLinearDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn tick_task_a(_ctx: TaskContext<TickLinearDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"task": "a", "status": "done"}))
 }
 
 #[task(dag = TickLinearDag, depends_on = [tick_task_a], idempotent = true)]
-async fn tick_task_b(_ctx: &TickLinearDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn tick_task_b(_ctx: TaskContext<TickLinearDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"task": "b", "status": "done"}))
 }
 
 #[task(dag = TickLinearDag, depends_on = [tick_task_b], idempotent = true)]
-async fn tick_task_c(_ctx: &TickLinearDag, _events: EventSender) -> TaskResult<serde_json::Value> {
+async fn tick_task_c(_ctx: TaskContext<TickLinearDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"task": "c", "status": "done"}))
 }
 
@@ -87,34 +87,22 @@ struct TickDiamondDag {
 }
 
 #[task(dag = TickDiamondDag, idempotent = true)]
-async fn diamond_root(
-    _ctx: &TickDiamondDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn diamond_root(_ctx: TaskContext<TickDiamondDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"task": "root"}))
 }
 
 #[task(dag = TickDiamondDag, depends_on = [diamond_root], idempotent = true)]
-async fn diamond_left(
-    _ctx: &TickDiamondDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn diamond_left(_ctx: TaskContext<TickDiamondDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"task": "left"}))
 }
 
 #[task(dag = TickDiamondDag, depends_on = [diamond_root], idempotent = true)]
-async fn diamond_right(
-    _ctx: &TickDiamondDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn diamond_right(_ctx: TaskContext<TickDiamondDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"task": "right"}))
 }
 
 #[task(dag = TickDiamondDag, depends_on = [diamond_left, diamond_right], idempotent = true)]
-async fn diamond_join(
-    _ctx: &TickDiamondDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn diamond_join(_ctx: TaskContext<TickDiamondDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"task": "join"}))
 }
 

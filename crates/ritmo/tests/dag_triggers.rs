@@ -5,7 +5,7 @@
 //! trigger → DAG mappings at link time via inventory.
 
 use pergamini_orchestrator::{
-    dag, find_trigger_registration_for_dag, task, EventSender, TaskResult, Trigger, TriggerContext,
+    dag, find_trigger_registration_for_dag, task, TaskContext, TaskResult, Trigger, TriggerContext,
     TriggerError,
 };
 use serde::{Deserialize, Serialize};
@@ -102,10 +102,7 @@ struct SingleTriggerDag {
 }
 
 #[task(dag = SingleTriggerDag, idempotent = true)]
-async fn create_account(
-    _ctx: &SingleTriggerDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn create_account(_ctx: TaskContext<SingleTriggerDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
@@ -117,10 +114,7 @@ struct MultiTriggerDag {
 }
 
 #[task(dag = MultiTriggerDag, idempotent = true)]
-async fn process_account(
-    _ctx: &MultiTriggerDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn process_account(_ctx: TaskContext<MultiTriggerDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
@@ -132,10 +126,7 @@ struct NoTriggersDag {
 }
 
 #[task(dag = NoTriggersDag, idempotent = true)]
-async fn no_trigger_task(
-    _ctx: &NoTriggersDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn no_trigger_task(_ctx: TaskContext<NoTriggersDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
@@ -147,10 +138,7 @@ struct SharedTriggerDagA {
 }
 
 #[task(dag = SharedTriggerDagA, idempotent = true)]
-async fn shared_dag_a_task(
-    _ctx: &SharedTriggerDagA,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn shared_dag_a_task(_ctx: TaskContext<SharedTriggerDagA>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 
@@ -161,10 +149,7 @@ struct SharedTriggerDagB {
 }
 
 #[task(dag = SharedTriggerDagB, idempotent = true)]
-async fn shared_dag_b_task(
-    _ctx: &SharedTriggerDagB,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+async fn shared_dag_b_task(_ctx: TaskContext<SharedTriggerDagB>) -> TaskResult<serde_json::Value> {
     Ok(json!({}))
 }
 

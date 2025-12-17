@@ -3,7 +3,7 @@
 //!
 //! Validates that a DAG with a single task compiles and works correctly.
 
-use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
+use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -13,10 +13,7 @@ pub struct SingleTaskDag {
 }
 
 #[task(dag = SingleTaskDag, idempotent = true)]
-pub async fn only_task(
-    _ctx: &SingleTaskDag,
-    _events: EventSender,
-) -> TaskResult<serde_json::Value> {
+pub async fn only_task(_ctx: TaskContext<SingleTaskDag>) -> TaskResult<serde_json::Value> {
     Ok(json!({"result": "done"}))
 }
 

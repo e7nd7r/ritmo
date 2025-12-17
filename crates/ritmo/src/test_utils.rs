@@ -3,25 +3,36 @@
 //! This module provides common test helpers including:
 //! - Pre-built DAG topologies for testing dependency resolution
 //! - Helper functions for task state manipulation
-//! - Dummy executors for unit tests
+//! - Dummy factories for unit tests
 
+use std::any::Any;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use serde_json::json;
 
-use crate::dag::{Dag, Task};
+use crate::dag::{Dag, TaskDefinition};
 use crate::executor::{ExecutorConfig, LocalExecutor};
 use crate::registry::DagRegistry;
 use crate::transport::{ChannelClientFactory, ChannelServerTransport};
 use crate::types::{RetryConfig, TaskId};
-use crate::EventSender;
+use crate::ExecutionContext;
 
-/// A dummy executor that always succeeds with an empty JSON object.
-pub fn dummy_executor(
-    _events: EventSender,
+/// Dummy DAG context for test DAGs.
+#[derive(Clone)]
+pub struct TestDagContext;
+
+/// A dummy factory that always succeeds with an empty JSON object.
+pub fn dummy_factory(
+    _ctx: ExecutionContext,
+    _dag: Arc<dyn Any + Send + Sync>,
 ) -> BoxFuture<'static, crate::TaskResult<serde_json::Value>> {
     Box::pin(async { Ok(json!({})) })
+}
+
+/// Create a test DAG context.
+pub fn test_dag_context() -> Arc<dyn Any + Send + Sync> {
+    Arc::new(TestDagContext)
 }
 
 // ============================================================================
@@ -46,10 +57,32 @@ pub fn dummy_executor(
 /// - C depends on A
 pub fn create_simple_dag() -> Dag {
     let mut dag = Dag::new("simple").with_version("1.0");
+    let ctx = test_dag_context();
 
-    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_a = TaskDefinition::new(
+        "A",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_b = TaskDefinition::new(
+        "B",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_c = TaskDefinition::new(
+        "C",
+        ctx,
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
 
     let id_a = dag.add_task(task_a);
     let id_b = dag.add_task(task_b);
@@ -84,11 +117,40 @@ pub fn create_simple_dag() -> Dag {
 /// - D depends on both B and C (waits for both)
 pub fn create_diamond_dag() -> Dag {
     let mut dag = Dag::new("diamond").with_version("1.0");
+    let ctx = test_dag_context();
 
-    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_d = Task::new("D", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_a = TaskDefinition::new(
+        "A",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_b = TaskDefinition::new(
+        "B",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_c = TaskDefinition::new(
+        "C",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_d = TaskDefinition::new(
+        "D",
+        ctx,
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
 
     let id_a = dag.add_task(task_a);
     let id_b = dag.add_task(task_b);
@@ -120,17 +182,26 @@ pub fn create_diamond_dag() -> Dag {
 /// - B, C, D, E, F all depend on A (can run in parallel after A completes)
 pub fn create_fanout_dag() -> Dag {
     let mut dag = Dag::new("fanout").with_version("1.0");
+    let ctx = test_dag_context();
 
-    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_a = TaskDefinition::new(
+        "A",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
     let id_a = dag.add_task(task_a);
 
     for name in ["B", "C", "D", "E", "F"] {
-        let task = Task::new(
+        let task = TaskDefinition::new(
             name,
+            Arc::clone(&ctx),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
         let id = dag.add_task(task);
         dag.add_dependency(id, id_a);
@@ -156,17 +227,26 @@ pub fn create_fanout_dag() -> Dag {
 /// - F depends on all of them (waits for all to complete)
 pub fn create_fanin_dag() -> Dag {
     let mut dag = Dag::new("fanin").with_version("1.0");
+    let ctx = test_dag_context();
 
-    let task_f = Task::new("F", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_f = TaskDefinition::new(
+        "F",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
     let id_f = dag.add_task(task_f);
 
     for name in ["A", "B", "C", "D", "E"] {
-        let task = Task::new(
+        let task = TaskDefinition::new(
             name,
+            Arc::clone(&ctx),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
         let id = dag.add_task(task);
         dag.add_dependency(id_f, id);
@@ -186,17 +266,26 @@ pub fn create_fanin_dag() -> Dag {
 /// - Strictly sequential execution: A → B → C → D → E
 pub fn create_chain_dag() -> Dag {
     let mut dag = Dag::new("chain").with_version("1.0");
+    let ctx = test_dag_context();
 
-    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_a = TaskDefinition::new(
+        "A",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
     let mut prev_id = dag.add_task(task_a);
 
     for name in ["B", "C", "D", "E"] {
-        let task = Task::new(
+        let task = TaskDefinition::new(
             name,
+            Arc::clone(&ctx),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
         let id = dag.add_task(task);
         dag.add_dependency(id, prev_id);
@@ -227,11 +316,33 @@ pub fn create_chain_dag() -> Dag {
 /// - Branch 2: D → E → F
 pub fn create_parallel_branches_dag() -> Dag {
     let mut dag = Dag::new("parallel_branches").with_version("1.0");
+    let ctx = test_dag_context();
 
     // Branch 1: A -> B -> C
-    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_a = TaskDefinition::new(
+        "A",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_b = TaskDefinition::new(
+        "B",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_c = TaskDefinition::new(
+        "C",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
 
     let id_a = dag.add_task(task_a);
     let id_b = dag.add_task(task_b);
@@ -241,9 +352,30 @@ pub fn create_parallel_branches_dag() -> Dag {
     dag.add_dependency(id_c, id_b);
 
     // Branch 2: D -> E -> F
-    let task_d = Task::new("D", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_e = Task::new("E", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_f = Task::new("F", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_d = TaskDefinition::new(
+        "D",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_e = TaskDefinition::new(
+        "E",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_f = TaskDefinition::new(
+        "F",
+        ctx,
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
 
     let id_d = dag.add_task(task_d);
     let id_e = dag.add_task(task_e);
@@ -284,13 +416,56 @@ pub fn create_parallel_branches_dag() -> Dag {
 /// - F depends on both D and E (diamond bottom)
 pub fn create_complex_dag() -> Dag {
     let mut dag = Dag::new("complex").with_version("1.0");
+    let ctx = test_dag_context();
 
-    let task_a = Task::new("A", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_b = Task::new("B", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_c = Task::new("C", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_d = Task::new("D", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_e = Task::new("E", json!({}), RetryConfig::default(), None, dummy_executor);
-    let task_f = Task::new("F", json!({}), RetryConfig::default(), None, dummy_executor);
+    let task_a = TaskDefinition::new(
+        "A",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_b = TaskDefinition::new(
+        "B",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_c = TaskDefinition::new(
+        "C",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_d = TaskDefinition::new(
+        "D",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_e = TaskDefinition::new(
+        "E",
+        Arc::clone(&ctx),
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
+    let task_f = TaskDefinition::new(
+        "F",
+        ctx,
+        json!({}),
+        RetryConfig::default(),
+        None,
+        dummy_factory,
+    );
 
     let id_a = dag.add_task(task_a);
     let id_b = dag.add_task(task_b);

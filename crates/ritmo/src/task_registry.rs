@@ -8,41 +8,30 @@ use std::any::{Any, TypeId};
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{EventSender, RetryConfig, TaskResult};
 
-/// Input data provided to a task factory during execution.
+/// Execution context provided by the Worker at runtime.
 ///
-/// This struct contains all the information needed to construct a `TaskContext<D>`
-/// and execute a task. It is created by the scheduler/executor and passed to the
-/// task factory.
+/// This struct contains all runtime information needed to execute a task.
+/// It is created by the Worker when executing a task and passed to the
+/// task factory function.
 ///
 /// # Fields
 ///
-/// - `dag_context`: The user-defined DAG struct (type-erased as `Arc<dyn Any>`)
-/// - `events`: The event sender for emitting messages during execution
-/// - `input`: JSON data from dependency outputs (or trigger output for root tasks)
 /// - `execution_id`: Unique identifier for this DAG execution instance
 /// - `dag_name`: Name of the DAG being executed
 /// - `dag_version`: Version of the DAG being executed
 /// - `task_name`: Name of this task within the DAG
 /// - `attempt`: Current attempt number (1-indexed)
 /// - `max_attempts`: Maximum number of attempts allowed for this task
+/// - `events`: The event sender for emitting messages during execution
+/// - `input`: JSON data from dependency outputs (or trigger output for root tasks)
+/// - `cancellation_token`: Token for cooperative cancellation
 #[derive(Debug)]
-pub struct TaskExecutionInput {
-    /// The user-defined DAG context (type-erased).
-    pub dag_context: Arc<dyn Any + Send + Sync>,
-
-    /// Event sender for emitting messages.
-    pub events: EventSender,
-
-    /// Input JSON from dependency outputs.
-    ///
-    /// For root tasks, this contains trigger output and DAG context.
-    /// For non-root tasks, this contains merged outputs from dependencies.
-    pub input: serde_json::Value,
-
+pub struct ExecutionContext {
     /// Unique identifier for this DAG execution instance.
     pub execution_id: Uuid,
 
@@ -60,20 +49,56 @@ pub struct TaskExecutionInput {
 
     /// Maximum number of attempts allowed for this task.
     pub max_attempts: u32,
+
+    /// Event sender for emitting messages.
+    pub events: EventSender,
+
+    /// Input JSON from dependency outputs.
+    ///
+    /// For root tasks, this contains trigger output and DAG context.
+    /// For non-root tasks, this contains merged outputs from dependencies.
+    pub input: serde_json::Value,
+
+    /// Cancellation token for cooperative cancellation.
+    ///
+    /// Tasks can check `is_cancelled()` on their `TaskContext` to detect
+    /// cancellation requests and exit gracefully.
+    pub cancellation_token: CancellationToken,
 }
 
 /// Type alias for task factory functions.
 ///
-/// A factory takes task execution input and returns a boxed future
+/// A factory takes execution context and DAG context, returning a boxed future
 /// that produces a TaskResult.
+///
+/// The factory receives:
+/// - [`ExecutionContext`]: Runtime info from Worker (execution_id, events, input, cancellation_token)
+/// - `Arc<dyn Any + Send + Sync>`: The DAG context (to be downcasted to concrete type)
 ///
 /// The factory is responsible for:
 /// 1. Downcasting the DAG context to the concrete type
-/// 2. Constructing `TaskContext<D>` from the input
-/// 3. Extracting typed inputs using `Input<T>` extractors
-/// 4. Calling the user's task function
-/// 5. Serializing the typed output to JSON
-pub type TaskFactory = fn(TaskExecutionInput) -> BoxFuture<'static, TaskResult<serde_json::Value>>;
+/// 2. Constructing `TaskContext<D>` from the execution context
+/// 3. Passing the cancellation token to `TaskContext`
+/// 4. Extracting typed inputs using `Input<T>` extractors
+/// 5. Calling the user's task function
+/// 6. Serializing the typed output to JSON
+///
+/// # Example
+///
+/// ```ignore
+/// let factory: TaskFactoryFn = |ctx, dag_any| {
+///     Box::pin(async move {
+///         let dag = dag_any.downcast::<MyDag>().expect("Invalid DAG type");
+///         let task_ctx = TaskContext::new(...)
+///             .with_cancellation_token(ctx.cancellation_token);
+///         my_task(task_ctx).await
+///     })
+/// };
+/// ```
+pub type TaskFactoryFn = fn(
+    ExecutionContext,
+    Arc<dyn Any + Send + Sync>,
+) -> BoxFuture<'static, TaskResult<serde_json::Value>>;
 
 /// Type alias for payload factory functions.
 ///
@@ -165,11 +190,11 @@ pub struct TaskRegistration {
     /// Factory function that creates the task's future.
     ///
     /// The factory receives:
-    /// - The DAG context (as `Arc<dyn Any + Send + Sync>`)
-    /// - An `EventSender` for emitting messages
+    /// - [`ExecutionContext`]: Runtime info from Worker (execution_id, events, input, cancellation_token)
+    /// - `Arc<dyn Any + Send + Sync>`: The DAG context (to be downcasted to concrete type)
     ///
     /// Returns a boxed future that produces a `TaskResult`.
-    pub factory: TaskFactory,
+    pub factory: TaskFactoryFn,
 
     /// Factory function that creates the initial payload for this task.
     ///
@@ -242,7 +267,7 @@ pub struct TaskRegistrationBuilder {
     always_rerun: bool,
     rollback_on_retry: bool,
     retry_config: RetryConfigFactory,
-    factory: Option<TaskFactory>,
+    factory: Option<TaskFactoryFn>,
     payload_factory: Option<PayloadFactory>,
 }
 
@@ -314,7 +339,7 @@ impl TaskRegistrationBuilder {
     }
 
     /// Set the task factory function.
-    pub fn factory(mut self, f: TaskFactory) -> Self {
+    pub fn factory(mut self, f: TaskFactoryFn) -> Self {
         self.factory = Some(f);
         self
     }
@@ -348,51 +373,6 @@ impl TaskRegistrationBuilder {
     }
 }
 
-/// Helper macro for creating a task factory function.
-///
-/// This wraps an async function to match the `factory` signature.
-/// The wrapped function receives `TaskContext<D>` and can use extractors.
-#[macro_export]
-macro_rules! task_factory {
-    ($dag_type:ty, $task_fn:path) => {
-        |input: $crate::TaskExecutionInput|
-         -> futures::future::BoxFuture<'static, $crate::TaskResult<serde_json::Value>> {
-            Box::pin(async move {
-                let dag = input.dag_context
-                    .downcast::<$dag_type>()
-                    .expect("Invalid DAG context type");
-                let ctx = $crate::TaskContext::new(
-                    input.execution_id,
-                    input.dag_name,
-                    input.dag_version,
-                    input.task_name,
-                    input.attempt,
-                    input.max_attempts,
-                    dag,
-                    input.events,
-                    input.input,
-                );
-                $task_fn(ctx).await.map(|output| serde_json::to_value(output).expect("Failed to serialize output"))
-            })
-        }
-    };
-}
-
-/// Helper macro for creating a payload factory function.
-///
-/// This wraps a closure that takes the DAG context and returns JSON.
-#[macro_export]
-macro_rules! payload_factory {
-    ($dag_type:ty, $expr:expr) => {
-        |ctx: &dyn std::any::Any| -> serde_json::Value {
-            let ctx = ctx
-                .downcast_ref::<$dag_type>()
-                .expect("Invalid DAG context type");
-            $expr(ctx)
-        }
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,24 +391,22 @@ mod tests {
         Ok(json!({"status": "done"}))
     }
 
-    fn make_test_factory() -> TaskFactory {
-        |input: TaskExecutionInput| {
+    fn make_test_factory() -> TaskFactoryFn {
+        |exec_ctx: ExecutionContext, dag_any: Arc<dyn Any + Send + Sync>| {
             Box::pin(async move {
-                let dag = input
-                    .dag_context
-                    .downcast::<TestDag>()
-                    .expect("Invalid context");
+                let dag = dag_any.downcast::<TestDag>().expect("Invalid context");
                 let ctx = TaskContext::new(
-                    input.execution_id,
-                    input.dag_name,
-                    input.dag_version,
-                    input.task_name,
-                    input.attempt,
-                    input.max_attempts,
+                    exec_ctx.execution_id,
+                    exec_ctx.dag_name,
+                    exec_ctx.dag_version,
+                    exec_ctx.task_name,
+                    exec_ctx.attempt,
+                    exec_ctx.max_attempts,
                     dag,
-                    input.events,
-                    input.input,
-                );
+                    exec_ctx.events,
+                    exec_ctx.input,
+                )
+                .with_cancellation_token(exec_ctx.cancellation_token);
                 test_task(ctx).await
             })
         }
@@ -445,8 +423,8 @@ mod tests {
         RetryConfig::with_max_attempts(5)
     }
 
-    /// Helper to create a TaskExecutionInput for testing.
-    fn create_test_input(dag: TestDag) -> TaskExecutionInput {
+    /// Helper to create an ExecutionContext and DAG context for testing.
+    fn create_test_context(dag: TestDag) -> (ExecutionContext, Arc<dyn Any + Send + Sync>) {
         let (tx, _rx) = tokio::sync::mpsc::channel(10);
         let execution_id = Uuid::now_v7();
         let events = EventSender::new(
@@ -459,17 +437,21 @@ mod tests {
             tx,
         );
 
-        TaskExecutionInput {
-            dag_context: Arc::new(dag),
-            events,
-            input: json!({}),
+        let exec_ctx = ExecutionContext {
             execution_id,
             dag_name: "test_dag".to_string(),
             dag_version: "1.0".to_string(),
             task_name: "my_task".to_string(),
             attempt: 1,
             max_attempts: 3,
-        }
+            events,
+            input: json!({}),
+            cancellation_token: CancellationToken::new(),
+        };
+
+        let dag_ctx: Arc<dyn Any + Send + Sync> = Arc::new(dag);
+
+        (exec_ctx, dag_ctx)
     }
 
     #[test]
@@ -525,11 +507,11 @@ mod tests {
             .payload_factory(make_test_payload_factory())
             .build();
 
-        let input = create_test_input(TestDag {
+        let (exec_ctx, dag_ctx) = create_test_context(TestDag {
             tenant_id: "test-123".to_string(),
         });
 
-        let result = (reg.factory)(input).await;
+        let result = (reg.factory)(exec_ctx, dag_ctx).await;
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), json!({"status": "done"}));
     }

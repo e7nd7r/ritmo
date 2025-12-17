@@ -3,7 +3,7 @@
 //!
 //! Validates runtime validation catches errors like cycles and unknown dependencies.
 
-use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
+use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 
 // =============================================================================
@@ -15,33 +15,31 @@ use serde_json::json;
 // on manually constructed DAGs instead.
 
 mod cycle_detection {
-    use pergamini_orchestrator::{Dag, DagValidationError, RetryConfig, Task};
+    use pergamini_orchestrator::test_utils::{dummy_factory, test_dag_context};
+    use pergamini_orchestrator::{Dag, DagValidationError, RetryConfig, TaskDefinition};
     use serde_json::json;
-
-    fn dummy_executor(
-        _events: pergamini_orchestrator::EventSender,
-    ) -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>>
-    {
-        Box::pin(async { Ok(json!({})) })
-    }
+    use std::sync::Arc;
 
     #[test]
     fn test_cycle_detected() {
         let mut dag = Dag::new("cyclic").with_version("1.0");
+        let ctx = test_dag_context();
 
-        let task1 = Task::new(
+        let task1 = TaskDefinition::new(
             "task_a",
+            Arc::clone(&ctx),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
-        let task2 = Task::new(
+        let task2 = TaskDefinition::new(
             "task_b",
+            ctx,
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
 
         let id1 = dag.add_task(task1);
@@ -58,13 +56,15 @@ mod cycle_detection {
     #[test]
     fn test_self_cycle_detected() {
         let mut dag = Dag::new("self_cyclic").with_version("1.0");
+        let ctx = test_dag_context();
 
-        let task1 = Task::new(
+        let task1 = TaskDefinition::new(
             "task_a",
+            ctx,
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
 
         let id1 = dag.add_task(task1);
@@ -79,30 +79,34 @@ mod cycle_detection {
     #[test]
     fn test_no_cycle_valid() {
         let mut dag = Dag::new("acyclic").with_version("1.0");
+        let ctx = test_dag_context();
 
         // Mark tasks as idempotent so they don't require rollbacks
-        let task1 = Task::new(
+        let task1 = TaskDefinition::new(
             "task_a",
+            Arc::clone(&ctx),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
-        let task2 = Task::new(
+        let task2 = TaskDefinition::new(
             "task_b",
+            Arc::clone(&ctx),
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
-        let task3 = Task::new(
+        let task3 = TaskDefinition::new(
             "task_c",
+            ctx,
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
 
@@ -146,18 +150,12 @@ mod unknown_dependency {
         }
 
         #[task(dag = ValidDepsDag, idempotent = true)]
-        pub async fn first_task(
-            _ctx: &ValidDepsDag,
-            _events: EventSender,
-        ) -> TaskResult<serde_json::Value> {
+        pub async fn first_task(_ctx: TaskContext<ValidDepsDag>) -> TaskResult<serde_json::Value> {
             Ok(json!({}))
         }
 
         #[task(dag = ValidDepsDag, depends_on = [first_task], idempotent = true)]
-        pub async fn second_task(
-            _ctx: &ValidDepsDag,
-            _events: EventSender,
-        ) -> TaskResult<serde_json::Value> {
+        pub async fn second_task(_ctx: TaskContext<ValidDepsDag>) -> TaskResult<serde_json::Value> {
             Ok(json!({}))
         }
 
@@ -179,37 +177,35 @@ mod unknown_dependency {
 // (see DES003-16). Retry safety validation will be implemented at the task level.
 
 mod rollback_tasks {
-    use pergamini_orchestrator::{Dag, RetryConfig, Task};
+    use pergamini_orchestrator::test_utils::{dummy_factory, test_dag_context};
+    use pergamini_orchestrator::{Dag, RetryConfig, TaskDefinition};
     use serde_json::json;
-
-    fn dummy_executor(
-        _events: pergamini_orchestrator::EventSender,
-    ) -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>>
-    {
-        Box::pin(async { Ok(json!({})) })
-    }
+    use std::sync::Arc;
 
     #[test]
     fn test_dag_with_rollback_validates_ok() {
         let mut dag = Dag::new("rollback_dag")
             .with_version("1.0")
             .with_max_attempts(3);
+        let ctx = test_dag_context();
 
         // Forward task with rollback_task pointing to rollback_a
-        let forward = Task::new(
+        let forward = TaskDefinition::new(
             "task_a",
+            Arc::clone(&ctx),
             json!({}),
             RetryConfig::default(),
             Some("rollback_a"),
-            dummy_executor,
+            dummy_factory,
         );
         // Rollback task marked as is_rollback
-        let rollback = Task::new(
+        let rollback = TaskDefinition::new(
             "rollback_a",
+            ctx,
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_rollback(true)
         .with_idempotent(true);
@@ -225,14 +221,16 @@ mod rollback_tasks {
         let mut dag = Dag::new("retry_dag")
             .with_version("1.0")
             .with_max_attempts(3);
+        let ctx = test_dag_context();
 
         // Mark task as idempotent (no rollback needed)
-        let task = Task::new(
+        let task = TaskDefinition::new(
             "task_a",
+            ctx,
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         )
         .with_idempotent(true);
         dag.add_task(task);
@@ -245,14 +243,16 @@ mod rollback_tasks {
     #[test]
     fn test_non_idempotent_task_requires_rollback() {
         let mut dag = Dag::new("needs_rollback").with_version("1.0");
+        let ctx = test_dag_context();
 
         // Non-idempotent task without rollback should fail validation
-        let task = Task::new(
+        let task = TaskDefinition::new(
             "create_resource",
+            ctx,
             json!({}),
             RetryConfig::default(),
             None,
-            dummy_executor,
+            dummy_factory,
         );
         dag.add_task(task);
 

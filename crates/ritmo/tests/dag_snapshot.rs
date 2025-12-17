@@ -11,40 +11,41 @@
 //! the task graph structure. If a change is intentional (e.g., adding a new task),
 //! the developer must explicitly acknowledge it.
 
-use futures::future::BoxFuture;
-use pergamini_orchestrator::{Dag, EventSender, RetryConfig, Task, TaskResult};
+use pergamini_orchestrator::test_utils::{dummy_factory, test_dag_context};
+use pergamini_orchestrator::{Dag, RetryConfig, TaskDefinition};
 use serde_json::json;
-
-fn dummy_executor(_events: EventSender) -> BoxFuture<'static, TaskResult<serde_json::Value>> {
-    Box::pin(async { Ok(json!({})) })
-}
+use std::sync::Arc;
 
 /// Create a simple linear DAG: A -> B -> C
 fn create_linear_dag() -> Dag {
     let mut dag = Dag::new("linear_example").with_version("1.0");
+    let ctx = test_dag_context();
 
-    let task_a = Task::new(
+    let task_a = TaskDefinition::new(
         "create_resource",
+        Arc::clone(&ctx),
         json!({}),
         RetryConfig::default(),
         None,
-        dummy_executor,
+        dummy_factory,
     )
     .with_idempotent(true);
-    let task_b = Task::new(
+    let task_b = TaskDefinition::new(
         "configure_resource",
+        Arc::clone(&ctx),
         json!({}),
         RetryConfig::default(),
         None,
-        dummy_executor,
+        dummy_factory,
     )
     .with_idempotent(true);
-    let task_c = Task::new(
+    let task_c = TaskDefinition::new(
         "verify_resource",
+        ctx,
         json!({}),
         RetryConfig::default(),
         None,
-        dummy_executor,
+        dummy_factory,
     )
     .with_idempotent(true);
 
@@ -66,37 +67,42 @@ fn create_linear_dag() -> Dag {
 ///       D
 fn create_diamond_dag() -> Dag {
     let mut dag = Dag::new("diamond_example").with_version("2.0");
+    let ctx = test_dag_context();
 
-    let task_a = Task::new(
+    let task_a = TaskDefinition::new(
         "start",
+        Arc::clone(&ctx),
         json!({}),
         RetryConfig::default(),
         None,
-        dummy_executor,
+        dummy_factory,
     )
     .with_idempotent(true);
-    let task_b = Task::new(
+    let task_b = TaskDefinition::new(
         "path_one",
+        Arc::clone(&ctx),
         json!({}),
         RetryConfig::default(),
         None,
-        dummy_executor,
+        dummy_factory,
     )
     .with_idempotent(true);
-    let task_c = Task::new(
+    let task_c = TaskDefinition::new(
         "path_two",
+        Arc::clone(&ctx),
         json!({}),
         RetryConfig::default(),
         None,
-        dummy_executor,
+        dummy_factory,
     )
     .with_idempotent(true);
-    let task_d = Task::new(
+    let task_d = TaskDefinition::new(
         "finish",
+        ctx,
         json!({}),
         RetryConfig::default(),
         None,
-        dummy_executor,
+        dummy_factory,
     )
     .with_idempotent(true);
 
@@ -118,31 +124,35 @@ fn create_rollback_dag() -> Dag {
     let mut dag = Dag::new("rollback_example")
         .with_version("1.5")
         .with_max_attempts(3);
+    let ctx = test_dag_context();
 
     // Forward task with rollback_task pointing to delete_database
-    let create = Task::new(
+    let create = TaskDefinition::new(
         "create_database",
+        Arc::clone(&ctx),
         json!({}),
         RetryConfig::default(),
         Some("delete_database"),
-        dummy_executor,
+        dummy_factory,
     );
     // Idempotent task with no rollback needed
-    let migrate = Task::new(
+    let migrate = TaskDefinition::new(
         "run_migrations",
+        Arc::clone(&ctx),
         json!({}),
         RetryConfig::default(),
         None,
-        dummy_executor,
+        dummy_factory,
     )
     .with_idempotent(true);
     // Rollback task marked as is_rollback
-    let rollback_create = Task::new(
+    let rollback_create = TaskDefinition::new(
         "delete_database",
+        ctx,
         json!({}),
         RetryConfig::default(),
         None,
-        dummy_executor,
+        dummy_factory,
     )
     .with_rollback(true)
     .with_idempotent(true);

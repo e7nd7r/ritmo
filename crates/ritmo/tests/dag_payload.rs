@@ -3,7 +3,7 @@
 //!
 //! Validates the #[payload] attribute for defining task initial payloads.
 
-use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
+use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 
 // =============================================================================
@@ -20,10 +20,7 @@ mod context_field {
 
     #[task(dag = CtxFieldDag, idempotent = true)]
     #[payload(tenant_id = ctx.tenant_id)]
-    pub async fn task_with_ctx(
-        _ctx: &CtxFieldDag,
-        _events: EventSender,
-    ) -> TaskResult<serde_json::Value> {
+    pub async fn task_with_ctx(_ctx: TaskContext<CtxFieldDag>) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "done"}))
     }
 
@@ -67,8 +64,7 @@ mod nested_field {
     #[task(dag = NestedFieldDag, idempotent = true)]
     #[payload(db_name = ctx.config.database_name)]
     pub async fn task_with_nested(
-        _ctx: &NestedFieldDag,
-        _events: EventSender,
+        _ctx: TaskContext<NestedFieldDag>,
     ) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "done"}))
     }
@@ -111,8 +107,7 @@ mod mixed_payload {
     #[task(dag = MixedPayloadDag, idempotent = true)]
     #[payload(tenant_id = ctx.tenant_id, resource_type = "database", priority = 5, enabled = true)]
     pub async fn task_with_mixed(
-        _ctx: &MixedPayloadDag,
-        _events: EventSender,
+        _ctx: TaskContext<MixedPayloadDag>,
     ) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "done"}))
     }
@@ -152,8 +147,7 @@ mod empty_payload {
 
     #[task(dag = EmptyPayloadDag, idempotent = true)]
     pub async fn task_no_payload(
-        _ctx: &EmptyPayloadDag,
-        _events: EventSender,
+        _ctx: TaskContext<EmptyPayloadDag>,
     ) -> TaskResult<serde_json::Value> {
         Ok(json!({"result": "done"}))
     }

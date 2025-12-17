@@ -11,6 +11,7 @@ mod dag;
 mod payload;
 mod rollback_task;
 mod task;
+mod task_common;
 mod task_output;
 
 /// Define a DAG struct with metadata, auto-generated `into_dag()` method, and registry integration.
@@ -122,7 +123,7 @@ pub fn dag(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```ignore
 /// #[task(dag = ProvisionDag)]
 /// #[payload(tenant_id = ctx.tenant_id, resource_type = "neon_database")]
-/// pub async fn create_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+/// pub async fn create_database(ctx: TaskContext<ProvisionDag>) -> TaskResult<Value> {
 ///     // ... task implementation
 /// }
 /// ```
@@ -136,18 +137,13 @@ pub fn dag(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::{task, EventSender, TaskResult};
+/// use pergamini_orchestrator::{task, TaskContext, TaskResult};
+/// use serde_json::Value;
 ///
-/// #[task(dag = ProvisionDag, depends_on = [create_database])]
-/// pub async fn run_migrations(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+/// #[task(dag = ProvisionDag, depends_on = [create_database], rollback = rollback_migrations)]
+/// pub async fn run_migrations(ctx: TaskContext<ProvisionDag>) -> TaskResult<Value> {
 ///     // ... task implementation
 ///     Ok(serde_json::json!({"status": "done"}))
-/// }
-///
-/// #[task(dag = ProvisionDag, rollback_for = create_database)]
-/// pub async fn delete_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
-///     // ... rollback implementation
-///     Ok(serde_json::json!({}))
 /// }
 /// ```
 ///
@@ -197,17 +193,18 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::{rollback_task, EventSender, TaskResult};
+/// use pergamini_orchestrator::{rollback_task, task, TaskContext, TaskResult};
+/// use serde_json::Value;
 ///
 /// #[rollback_task(dag = ProvisionDag)]
-/// pub async fn delete_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+/// pub async fn delete_database(ctx: TaskContext<ProvisionDag>) -> TaskResult<Value> {
 ///     // Undo create_database - safe to call multiple times
 ///     Ok(serde_json::json!({}))
 /// }
 ///
 /// // Forward task references the rollback task
 /// #[task(dag = ProvisionDag, rollback = delete_database)]
-/// pub async fn create_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
+/// pub async fn create_database(ctx: TaskContext<ProvisionDag>) -> TaskResult<Value> {
 ///     Ok(serde_json::json!({"db_id": "..."}))
 /// }
 /// ```

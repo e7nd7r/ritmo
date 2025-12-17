@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::Utc;
 use futures::StreamExt;
 use parking_lot::RwLock;
 use tokio::sync::mpsc;
@@ -43,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{EventReceiver, ExecutionContext, Executor, ExecutorConfig, ExecutorError};
-use crate::dag::Task;
+use crate::dag::TaskDefinition;
 use crate::events::{AckError, Event};
 use crate::registry::DagRegistry;
 use crate::transport::{ClientConnector, ServerTransport, WorkerId};
@@ -58,6 +59,14 @@ struct RunningTask {
     handle: JoinHandle<()>,
     /// Token for cooperative cancellation.
     cancellation_token: CancellationToken,
+    /// Worker ID for transport routing.
+    worker_id: WorkerId,
+    /// Execution ID for the DAG execution.
+    execution_id: Uuid,
+    /// DAG name for event construction.
+    dag_name: String,
+    /// Task name for event construction.
+    task_name: String,
 }
 
 /// Executor that runs tasks via Workers over a transport.
@@ -183,13 +192,20 @@ where
     S: ServerTransport,
     C: ClientConnector,
 {
-    async fn execute(&self, task: &Task, ctx: ExecutionContext) -> Result<(), ExecutorError> {
+    async fn execute(
+        &self,
+        task: &TaskDefinition,
+        ctx: ExecutionContext,
+    ) -> Result<(), ExecutorError> {
         if !self.has_capacity() {
             return Err(ExecutorError::SpawnFailed("executor at capacity".into()));
         }
 
         let task_id = ctx.task_id;
         let cancellation_token = CancellationToken::new();
+
+        // Create worker_id before spawning so we can track it
+        let worker_id = WorkerId::new();
 
         // Data for spawned Worker
         let connector = self.connector.clone();
@@ -200,8 +216,11 @@ where
         let execution_payload = ctx.execution_payload.clone();
         let running_tasks = self.running_tasks.clone();
 
+        // Clone for storage in RunningTask (originals move into async block)
+        let dag_name_for_storage = dag_name.clone();
+        let task_name_for_storage = task_name.clone();
+
         let handle = tokio::spawn(async move {
-            let worker_id = WorkerId::new();
             match connector.connect(worker_id).await {
                 Ok(transport) => {
                     let worker = Worker::new(transport, registry);
@@ -227,10 +246,54 @@ where
             RunningTask {
                 handle,
                 cancellation_token,
+                worker_id,
+                execution_id,
+                dag_name: dag_name_for_storage,
+                task_name: task_name_for_storage,
             },
         );
 
         Ok(())
+    }
+
+    async fn signal_cancellation(
+        &self,
+        task_id: Uuid,
+        reason: &str,
+    ) -> Result<bool, ExecutorError> {
+        // Get task info without removing it (task is still running)
+        let task_info = {
+            let running = self.running_tasks.read();
+            running.get(&task_id).map(|t| {
+                (
+                    t.worker_id,
+                    t.execution_id,
+                    t.dag_name.clone(),
+                    t.task_name.clone(),
+                )
+            })
+        };
+
+        if let Some((worker_id, execution_id, dag_name, task_name)) = task_info {
+            // Send cancellation event via transport
+            let event = Event::TaskCancel {
+                execution_id,
+                dag_name,
+                task_id,
+                task_name,
+                reason: reason.to_string(),
+                timestamp: Utc::now(),
+            };
+
+            self.transport
+                .send(event, worker_id)
+                .await
+                .map_err(|e| ExecutorError::Internal(format!("failed to send cancel: {}", e)))?;
+
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     async fn cancel_task(&self, task_id: Uuid) -> Result<bool, ExecutorError> {

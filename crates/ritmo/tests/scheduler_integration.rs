@@ -14,43 +14,38 @@
 
 mod common;
 
-use pergamini_orchestrator::dag::{Dag, Task};
+use pergamini_orchestrator::dag::Dag;
 use pergamini_orchestrator::scheduler::{DagStatus, Scheduler, TaskStatus};
 use pergamini_orchestrator::schema::{OutputSchema, SchemaField, SchemaType};
 use pergamini_orchestrator::storage::{InMemoryBackend, StorageBackend};
+use pergamini_orchestrator::test_utils::{dummy_factory, test_dag_context};
 use pergamini_orchestrator::types::RetryConfig;
-use pergamini_orchestrator::EventSender;
+use pergamini_orchestrator::TaskDefinition;
 use pergamini_orchestrator::{
     get_schema_mismatch_tasks, validate_compatibility, DAG_EXECUTIONS_COLLECTION,
     TASK_STATES_COLLECTION,
 };
 use serde_json::json;
+use std::sync::Arc;
 
 // =============================================================================
 // Test Helpers
 // =============================================================================
 
-/// Create a mock task that succeeds with the given result.
-fn mock_task(name: &str, result: serde_json::Value) -> Task {
-    let result_clone = result.clone();
-    Task::new(
-        name,
-        json!({}),
-        RetryConfig::default(),
-        None,
-        move |_events: EventSender| {
-            let r = result_clone.clone();
-            Box::pin(async move { Ok(r) })
-        },
-    )
-}
-
 /// Create a mock DAG with specified version and tasks.
 fn mock_dag_with_tasks(name: &str, version: &str, task_names: &[&str]) -> Dag {
     let mut dag = Dag::new(name).with_version(version);
+    let ctx = test_dag_context();
 
     for &task_name in task_names {
-        let task = mock_task(task_name, json!({"done": true}));
+        let task = TaskDefinition::new(
+            task_name,
+            Arc::clone(&ctx),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         dag.add_task(task);
     }
 
@@ -60,10 +55,18 @@ fn mock_dag_with_tasks(name: &str, version: &str, task_names: &[&str]) -> Dag {
 /// Create a mock DAG with dependencies.
 fn mock_dag_with_deps(name: &str, version: &str, tasks_with_deps: &[(&str, &[&str])]) -> Dag {
     let mut dag = Dag::new(name).with_version(version);
+    let ctx = test_dag_context();
 
     // First pass: add all tasks
     for &(task_name, _) in tasks_with_deps {
-        let task = mock_task(task_name, json!({"done": true}));
+        let task = TaskDefinition::new(
+            task_name,
+            Arc::clone(&ctx),
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         dag.add_task(task);
     }
 
@@ -648,9 +651,17 @@ mod schema_validation {
 
         // Create a DAG with output schema requiring db_url and db_name
         let mut dag = Dag::new("provision").with_version("1.5");
+        let ctx = test_dag_context();
 
         // Add task with output schema
-        let mut task = mock_task("create_db", json!({"db_url": "test", "db_name": "mydb"}));
+        let mut task = TaskDefinition::new(
+            "create_db",
+            ctx,
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         task.output_schema = Some(schema_with_required_fields(&["db_url", "db_name"]));
         dag.add_task(task);
 
@@ -713,8 +724,16 @@ mod schema_validation {
         let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.0");
+        let ctx = test_dag_context();
 
-        let mut task = mock_task("create_db", json!({}));
+        let mut task = TaskDefinition::new(
+            "create_db",
+            ctx,
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         task.output_schema = Some(schema_with_required_fields(&["db_url", "db_name"]));
         dag.add_task(task);
 
@@ -746,8 +765,16 @@ mod schema_validation {
         let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.5");
+        let ctx = test_dag_context();
 
-        let mut task = mock_task("create_db", json!({}));
+        let mut task = TaskDefinition::new(
+            "create_db",
+            ctx,
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         task.output_schema = Some(schema_with_required_fields(&["db_url", "db_name"]));
         dag.add_task(task);
 
@@ -781,8 +808,16 @@ mod schema_validation {
         let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.0");
+        let ctx = test_dag_context();
 
-        let mut task = mock_task("create_db", json!({}));
+        let mut task = TaskDefinition::new(
+            "create_db",
+            ctx,
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         task.output_schema = Some(schema_with_required_fields(&["db_url"]));
         dag.add_task(task);
 
@@ -812,9 +847,17 @@ mod schema_validation {
         let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.5");
+        let ctx = test_dag_context();
 
         // Schema expects db_port as Number, db_url as String
-        let mut task = mock_task("create_db", json!({}));
+        let mut task = TaskDefinition::new(
+            "create_db",
+            ctx,
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         task.output_schema = Some(schema_with_typed_fields(&[
             ("db_url", SchemaType::String),
             ("db_port", SchemaType::Number),
@@ -849,9 +892,17 @@ mod schema_validation {
         let scheduler = create_test_scheduler(backend).await;
 
         let mut dag = Dag::new("provision").with_version("1.5");
+        let ctx = test_dag_context();
 
         // Schema expects tags as Array of strings
-        let mut task = mock_task("create_db", json!({}));
+        let mut task = TaskDefinition::new(
+            "create_db",
+            ctx,
+            json!({}),
+            RetryConfig::default(),
+            None,
+            dummy_factory,
+        );
         task.output_schema = Some(schema_with_typed_fields(&[
             ("db_url", SchemaType::String),
             ("tags", SchemaType::Array(Box::new(SchemaType::String))),

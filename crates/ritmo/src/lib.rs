@@ -42,7 +42,7 @@ pub mod state;
 pub mod storage;
 pub mod task_context;
 pub mod task_registry;
-#[cfg(test)]
+#[cfg(any(test, feature = "integration"))]
 pub mod test_utils;
 pub mod transport;
 pub mod trigger;
