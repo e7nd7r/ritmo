@@ -143,8 +143,8 @@ impl TaskGraph {
 /// // Worker creates ExecutionContext with real values
 /// let ctx = ExecutionContext { ... };
 ///
-/// // Build and execute
-/// let result = task_def.build(ctx).await;
+/// // Execute the task
+/// let result = task_def.execute(ctx).await;
 /// ```
 pub struct TaskDefinition {
     /// Unique identifier for this task.
@@ -260,7 +260,7 @@ impl TaskDefinition {
         self
     }
 
-    /// Build an executable task future from this definition.
+    /// Execute this task with the given execution context.
     ///
     /// This is called by the Worker when ready to execute. The Worker provides
     /// the [`ExecutionContext`] with all runtime information:
@@ -280,10 +280,10 @@ impl TaskDefinition {
     ///     ...
     /// };
     ///
-    /// // Build and execute
-    /// let result = task_def.build(ctx).await;
+    /// // Execute the task
+    /// let result = task_def.execute(ctx).await;
     /// ```
-    pub fn build(
+    pub fn execute(
         &self,
         ctx: ExecutionContext,
     ) -> BoxFuture<'static, TaskResult<serde_json::Value>> {

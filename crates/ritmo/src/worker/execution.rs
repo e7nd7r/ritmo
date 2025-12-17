@@ -699,7 +699,7 @@ impl<T: ClientTransport> Worker<T> {
         // Execute the task, racing against cancellation events from transport
         tokio::select! {
             // Normal task execution via TaskDefinition
-            result = task_def.build(execution_ctx) => {
+            result = task_def.execute(execution_ctx) => {
                 match result {
                     Ok(output) => WorkerState::SendingCompleted {
                         context,
@@ -983,7 +983,7 @@ impl<T: ClientTransport> Worker<T> {
         };
 
         // Execute the task via TaskDefinition
-        let result = task_def.build(execution_ctx).await;
+        let result = task_def.execute(execution_ctx).await;
 
         match result {
             Ok(output) => {
