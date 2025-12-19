@@ -680,3 +680,173 @@ async fn test_scheduler_tick_on_completed_dag() {
     let work_done = scheduler.tick(&exec_uuid).await.unwrap();
     assert!(!work_done, "tick should return false for completed DAG");
 }
+
+// ============================================================================
+// DES009: TaskAttempt Lifecycle Tests
+// ============================================================================
+
+/// Collection name for task attempts (matches internal constant).
+const TASK_ATTEMPTS_COLLECTION: &str = "task_attempts";
+
+/// Test that tick() creates a TaskAttempt when dispatching a task.
+///
+/// DES009-P5: Verify TaskAttempt creation on dispatch.
+#[tokio::test]
+async fn test_dispatch_creates_attempt() {
+    use pergamini_orchestrator::state::{AttemptStatus, TaskAttempt};
+    use pergamini_orchestrator::storage::StorageBackend;
+
+    let (scheduler, _factory) = create_scheduler_with_events().await;
+
+    // Trigger the linear DAG
+    let execution_id = trigger_dag(&scheduler, "tick_linear", "attempt_test").await;
+    let exec_uuid = execution_id.as_uuid();
+
+    // Before tick: no TaskAttempt should exist for task_a
+    let tasks_before = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_a_before = tasks_before
+        .iter()
+        .find(|t| t.task_name == "tick_task_a")
+        .unwrap();
+    assert!(
+        task_a_before.current_attempt_id.is_none(),
+        "Task should have no attempt before dispatch"
+    );
+
+    // First tick dispatches task_a
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    // After tick: TaskAttempt should exist
+    let tasks_after = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_a = tasks_after
+        .iter()
+        .find(|t| t.task_name == "tick_task_a")
+        .unwrap();
+
+    // Verify task has attempt reference
+    assert!(
+        task_a.current_attempt_id.is_some(),
+        "Task should have attempt_id after dispatch"
+    );
+    assert_eq!(task_a.current_attempt, 1, "Should be first attempt");
+
+    // Verify TaskAttempt exists in storage with correct state
+    let attempt_id = task_a.current_attempt_id.unwrap();
+    let attempt: Option<TaskAttempt> = scheduler
+        .backend()
+        .get(TASK_ATTEMPTS_COLLECTION, &attempt_id.to_string())
+        .await
+        .unwrap();
+
+    let attempt = attempt.expect("TaskAttempt should exist in storage");
+    assert_eq!(
+        attempt.task_state_id, task_a.id,
+        "Attempt should reference task"
+    );
+    assert_eq!(attempt.attempt, 1, "Should be attempt 1");
+    assert_eq!(
+        attempt.status,
+        AttemptStatus::Dispatched,
+        "Attempt should be in Dispatched status"
+    );
+    assert!(
+        attempt.started_at.is_none(),
+        "started_at should not be set yet"
+    );
+    assert!(
+        attempt.completed_at.is_none(),
+        "completed_at should not be set"
+    );
+}
+
+/// Test that retry creates a new TaskAttempt while preserving the old one.
+///
+/// DES009-P5: Verify attempt preservation on retry.
+#[tokio::test]
+async fn test_retry_creates_new_attempt() {
+    use pergamini_orchestrator::state::{AttemptStatus, TaskAttempt};
+    use pergamini_orchestrator::storage::StorageBackend;
+
+    let (scheduler, factory) = create_scheduler_with_events().await;
+
+    // Trigger the linear DAG
+    let execution_id = trigger_dag(&scheduler, "tick_linear", "retry_attempt_test").await;
+    let exec_uuid = execution_id.as_uuid();
+
+    // First tick dispatches task_a (attempt 1)
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    // Get attempt 1 info
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_a = tasks.iter().find(|t| t.task_name == "tick_task_a").unwrap();
+    let attempt_1_id = task_a.current_attempt_id.unwrap();
+
+    // Fail attempt 1
+    fail_task(
+        &scheduler,
+        &factory,
+        exec_uuid,
+        "tick_linear",
+        "tick_task_a",
+        "first attempt failed",
+    )
+    .await;
+    scheduler.process_events().await.unwrap();
+
+    // Verify task is in RetryPending (ready for retry)
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_a = tasks.iter().find(|t| t.task_name == "tick_task_a").unwrap();
+    assert_eq!(
+        task_a.status,
+        TaskStatus::RetryPending,
+        "Task should be RetryPending after failure"
+    );
+
+    // Second tick should dispatch retry (attempt 2)
+    scheduler.tick(&exec_uuid).await.unwrap();
+
+    // Verify new attempt was created
+    let tasks = scheduler.get_task_states(&exec_uuid).await.unwrap();
+    let task_a = tasks.iter().find(|t| t.task_name == "tick_task_a").unwrap();
+    let attempt_2_id = task_a.current_attempt_id.unwrap();
+
+    assert_ne!(
+        attempt_1_id, attempt_2_id,
+        "New attempt should have different ID"
+    );
+    assert_eq!(task_a.current_attempt, 2, "Should be attempt 2");
+
+    // Verify old attempt (1) is preserved with Failed status
+    let attempt_1: TaskAttempt = scheduler
+        .backend()
+        .get(TASK_ATTEMPTS_COLLECTION, &attempt_1_id.to_string())
+        .await
+        .unwrap()
+        .expect("Old attempt should still exist");
+
+    assert_eq!(attempt_1.attempt, 1);
+    assert_eq!(
+        attempt_1.status,
+        AttemptStatus::Failed,
+        "Old attempt should be marked Failed"
+    );
+    assert!(
+        attempt_1.error.is_some(),
+        "Old attempt should have error message"
+    );
+
+    // Verify new attempt (2) exists with Dispatched status
+    let attempt_2: TaskAttempt = scheduler
+        .backend()
+        .get(TASK_ATTEMPTS_COLLECTION, &attempt_2_id.to_string())
+        .await
+        .unwrap()
+        .expect("New attempt should exist");
+
+    assert_eq!(attempt_2.attempt, 2);
+    assert_eq!(
+        attempt_2.status,
+        AttemptStatus::Dispatched,
+        "New attempt should be Dispatched"
+    );
+}
