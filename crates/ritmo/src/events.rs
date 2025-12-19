@@ -724,4 +724,111 @@ mod tests {
             "timeout waiting for acknowledgment"
         );
     }
+
+    #[test]
+    fn test_task_cancel_serialization() {
+        let execution_id = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
+        let event = Event::TaskCancel {
+            execution_id,
+            dag_name: "test_dag".to_string(),
+            task_id,
+            task_name: "test_task".to_string(),
+            reason: "user requested".to_string(),
+            timestamp: Utc::now(),
+        };
+
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"type\":\"task_cancel\""));
+        assert!(json.contains("\"reason\":\"user requested\""));
+        assert!(json.contains("\"dag_name\":\"test_dag\""));
+
+        // Verify roundtrip
+        let deserialized: Event = serde_json::from_str(&json).unwrap();
+        if let Event::TaskCancel {
+            execution_id: e_id,
+            task_id: t_id,
+            reason,
+            ..
+        } = deserialized
+        {
+            assert_eq!(e_id, execution_id);
+            assert_eq!(t_id, task_id);
+            assert_eq!(reason, "user requested");
+        } else {
+            panic!("Expected TaskCancel");
+        }
+    }
+
+    #[test]
+    fn test_dag_cancelled_serialization() {
+        let execution_id = Uuid::now_v7();
+        let event = Event::DagCancelled {
+            execution_id,
+            dag_name: "test_dag".to_string(),
+            dag_version: "1.0.0".to_string(),
+            tasks_completed: 3,
+            tasks_cancelled: 2,
+            payload: json!({"tenant_id": "test"}),
+            timestamp: Utc::now(),
+        };
+
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"type\":\"dag_cancelled\""));
+        assert!(json.contains("\"tasks_completed\":3"));
+        assert!(json.contains("\"tasks_cancelled\":2"));
+        assert!(json.contains("\"dag_version\":\"1.0.0\""));
+
+        // Verify roundtrip
+        let deserialized: Event = serde_json::from_str(&json).unwrap();
+        if let Event::DagCancelled {
+            execution_id: e_id,
+            tasks_completed,
+            tasks_cancelled,
+            ..
+        } = deserialized
+        {
+            assert_eq!(e_id, execution_id);
+            assert_eq!(tasks_completed, 3);
+            assert_eq!(tasks_cancelled, 2);
+        } else {
+            panic!("Expected DagCancelled");
+        }
+    }
+
+    #[test]
+    fn test_task_cancel_accessors() {
+        let execution_id = Uuid::now_v7();
+        let task_id = Uuid::now_v7();
+        let event = Event::TaskCancel {
+            execution_id,
+            dag_name: "test_dag".to_string(),
+            task_id,
+            task_name: "test_task".to_string(),
+            reason: "graceful shutdown".to_string(),
+            timestamp: Utc::now(),
+        };
+
+        assert_eq!(event.execution_id(), Some(execution_id));
+        assert_eq!(event.dag_name(), Some("test_dag"));
+        assert!(!event.is_ack());
+    }
+
+    #[test]
+    fn test_dag_cancelled_accessors() {
+        let execution_id = Uuid::now_v7();
+        let event = Event::DagCancelled {
+            execution_id,
+            dag_name: "test_dag".to_string(),
+            dag_version: "1.0.0".to_string(),
+            tasks_completed: 5,
+            tasks_cancelled: 1,
+            payload: json!({}),
+            timestamp: Utc::now(),
+        };
+
+        assert_eq!(event.execution_id(), Some(execution_id));
+        assert_eq!(event.dag_name(), Some("test_dag"));
+        assert!(!event.is_ack());
+    }
 }
