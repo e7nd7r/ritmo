@@ -1,14 +1,17 @@
 //! Recovery methods for the Scheduler.
 //!
 //! This module contains methods for crash recovery, including finding
-//! incomplete executions and resuming them.
+//! incomplete executions, resuming them, and verifying state consistency.
 
-use super::{DagExecution, DagResult, ExecutionId, SchedulerError, TaskState, TaskStatus};
+use super::{
+    DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError, TaskState, TaskStatus,
+};
 use crate::dispatcher::TriggerReceiver;
 use crate::executor::Executor;
 use crate::orchestration::{
     get_schema_mismatch_tasks, DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
 };
+use crate::state::{InterruptedTask, ProgressMismatch, StatusCorrection, VerificationReport};
 use crate::storage::{Filter, StorageBackend};
 
 use super::Scheduler;
@@ -243,6 +246,193 @@ where
         }
 
         Ok(())
+    }
+
+    // ========================================================================
+    // Verification Methods (DES-009)
+    // ========================================================================
+
+    /// Verify state consistency and repair any inconsistencies.
+    ///
+    /// This method should be called after creating a new Scheduler instance
+    /// to ensure the state is consistent after a potential crash.
+    ///
+    /// # What It Checks
+    ///
+    /// 1. **Progress counters**: Verifies `tasks_completed` and `tasks_failed`
+    ///    match the actual count from task states
+    /// 2. **Interrupted tasks**: Identifies tasks stuck in `Running` or `Scheduled`
+    ///    state and resets them to `Pending`
+    /// 3. **Stuck executions**: Detects executions where all tasks are terminal
+    ///    but the execution status is not
+    ///
+    /// # Returns
+    ///
+    /// A `VerificationReport` containing details of any inconsistencies
+    /// found and repairs made.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let scheduler = Scheduler::new(backend, executor, config);
+    /// let report = scheduler.verify_and_repair().await?;
+    ///
+    /// if !report.is_clean() {
+    ///     tracing::warn!(
+    ///         "Repaired {} progress mismatches, {} interrupted tasks",
+    ///         report.progress_mismatches.len(),
+    ///         report.interrupted_tasks.len()
+    ///     );
+    /// }
+    /// ```
+    pub async fn verify_and_repair(&self) -> DagResult<VerificationReport> {
+        let mut report = VerificationReport::default();
+
+        // 1. Find all non-terminal executions
+        let active_executions = self.find_active_executions().await?;
+        report.executions_checked = active_executions.len();
+
+        for execution in active_executions {
+            // 2. Load task states for this execution
+            let task_states = self.get_task_states(&execution.id).await?;
+
+            // 3. Check for interrupted tasks (Running/Scheduled)
+            for task in &task_states {
+                if matches!(task.status, TaskStatus::Running | TaskStatus::Scheduled) {
+                    report.interrupted_tasks.push(InterruptedTask {
+                        execution_id: execution.id,
+                        task_name: task.task_name.clone(),
+                        original_status: task.status,
+                    });
+                }
+            }
+
+            // 4. Recalculate progress from task states (source of truth)
+            // Only count non-rollback tasks for progress
+            let actual_completed = task_states
+                .iter()
+                .filter(|t| !t.is_rollback && t.status == TaskStatus::Completed)
+                .count();
+            let actual_failed = task_states
+                .iter()
+                .filter(|t| !t.is_rollback && t.status == TaskStatus::Failed)
+                .count();
+
+            // 5. Check for progress mismatches
+            if execution.tasks_completed != actual_completed
+                || execution.tasks_failed != actual_failed
+            {
+                report.progress_mismatches.push(ProgressMismatch {
+                    execution_id: execution.id,
+                    dag_name: execution.dag_name.clone(),
+                    stored_completed: execution.tasks_completed,
+                    actual_completed,
+                    stored_failed: execution.tasks_failed,
+                    actual_failed,
+                });
+
+                // Repair: update execution with correct counts
+                let mut fixed = execution.clone();
+                fixed.tasks_completed = actual_completed;
+                fixed.tasks_failed = actual_failed;
+                self.backend
+                    .set(DAG_EXECUTIONS_COLLECTION, &fixed.id.to_string(), &fixed)
+                    .await
+                    .map_err(SchedulerError::Storage)?;
+            }
+
+            // 6. Check for stuck status (all tasks terminal but execution not)
+            // Only check non-rollback tasks for completion
+            let all_tasks_terminal = task_states
+                .iter()
+                .filter(|t| !t.is_rollback)
+                .all(|t| t.status.is_terminal());
+
+            if all_tasks_terminal && !execution.status.is_terminal() {
+                // Determine correct terminal status
+                let has_failed = task_states
+                    .iter()
+                    .filter(|t| !t.is_rollback)
+                    .any(|t| t.status == TaskStatus::Failed);
+
+                let new_status = if has_failed {
+                    DagStatus::Failed
+                } else {
+                    DagStatus::Completed
+                };
+
+                report.status_corrections.push(StatusCorrection {
+                    execution_id: execution.id,
+                    old_status: execution.status,
+                    new_status,
+                    reason: "All tasks terminal but execution was not".to_string(),
+                });
+
+                // Repair: update execution status
+                let mut fixed = execution.clone();
+                fixed.status = new_status;
+                fixed.completed_at = Some(chrono::Utc::now());
+                self.backend
+                    .set(DAG_EXECUTIONS_COLLECTION, &fixed.id.to_string(), &fixed)
+                    .await
+                    .map_err(SchedulerError::Storage)?;
+            }
+        }
+
+        // 7. Reset interrupted tasks across all active executions
+        // This reuses the existing reset_interrupted_tasks logic
+        for interrupted in &report.interrupted_tasks {
+            // Get current task state and reset it
+            let filter = Filter::And(vec![
+                Filter::eq("dag_execution_id", interrupted.execution_id.to_string()),
+                Filter::eq("task_name", interrupted.task_name.clone()),
+            ]);
+            let task_states: Vec<TaskState> = self
+                .backend
+                .query(TASK_STATES_COLLECTION, &filter)
+                .await
+                .map_err(SchedulerError::Storage)?;
+
+            if let Some(task_state) = task_states.into_iter().next() {
+                let mut updated = task_state;
+                updated.status = TaskStatus::Pending;
+                updated.started_at = None;
+                updated.completed_at = None;
+                updated.result = None;
+                updated.error = None;
+                updated.current_attempt = 0;
+                updated.current_attempt_id = None;
+
+                self.backend
+                    .set(TASK_STATES_COLLECTION, &updated.storage_key(), &updated)
+                    .await
+                    .map_err(SchedulerError::Storage)?;
+            }
+        }
+
+        Ok(report)
+    }
+
+    /// Find all non-terminal executions.
+    ///
+    /// Returns executions that are not in a terminal state (Pending, Running,
+    /// RollingBack, or Cancelling). These may need verification and repair.
+    async fn find_active_executions(&self) -> DagResult<Vec<DagExecution>> {
+        // Query for non-terminal statuses
+        let filter = Filter::Or(vec![
+            Filter::eq("status", "pending"),
+            Filter::eq("status", "running"),
+            Filter::eq("status", "rolling_back"),
+            Filter::eq("status", "cancelling"),
+        ]);
+
+        let executions: Vec<DagExecution> = self
+            .backend
+            .query(DAG_EXECUTIONS_COLLECTION, &filter)
+            .await
+            .map_err(SchedulerError::Storage)?;
+
+        Ok(executions)
     }
 }
 
@@ -548,5 +738,289 @@ mod tests {
             .unwrap();
         assert_eq!(failed_task.status, TaskStatus::Failed);
         assert!(failed_task.error.is_some());
+    }
+
+    // ========================================================================
+    // Verification Tests (DES-009)
+    // ========================================================================
+
+    #[tokio::test]
+    async fn test_verify_and_repair_clean_state() {
+        let backend = InMemoryBackend::new();
+        let executor = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
+
+        // No executions - should return clean report
+        let report = scheduler.verify_and_repair().await.unwrap();
+
+        assert!(report.is_clean());
+        assert_eq!(report.executions_checked, 0);
+        assert_eq!(report.total_repairs(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_verify_and_repair_progress_mismatch() {
+        let backend = InMemoryBackend::new();
+        let executor = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Set task to Completed but don't update execution progress
+        let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+        tasks[0].status = TaskStatus::Completed;
+        tasks[0].result = Some(serde_json::json!({"done": true}));
+        scheduler
+            .backend
+            .set(TASK_STATES_COLLECTION, &tasks[0].storage_key(), &tasks[0])
+            .await
+            .unwrap();
+
+        // Set execution to Running (so it's checked)
+        let mut execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        execution.status = DagStatus::Running;
+        // Don't update tasks_completed - this creates the mismatch
+        scheduler
+            .backend
+            .set(
+                DAG_EXECUTIONS_COLLECTION,
+                &execution.id.to_string(),
+                &execution,
+            )
+            .await
+            .unwrap();
+
+        // Verify and repair
+        let report = scheduler.verify_and_repair().await.unwrap();
+
+        assert!(!report.is_clean());
+        assert_eq!(report.progress_mismatches.len(), 1);
+        assert_eq!(report.progress_mismatches[0].stored_completed, 0);
+        assert_eq!(report.progress_mismatches[0].actual_completed, 1);
+
+        // Verify execution was repaired
+        let fixed_execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixed_execution.tasks_completed, 1);
+    }
+
+    #[tokio::test]
+    async fn test_verify_and_repair_interrupted_task() {
+        let backend = InMemoryBackend::new();
+        let executor = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Set task to Running (interrupted)
+        let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+        tasks[0].status = TaskStatus::Running;
+        tasks[0].started_at = Some(chrono::Utc::now());
+        scheduler
+            .backend
+            .set(TASK_STATES_COLLECTION, &tasks[0].storage_key(), &tasks[0])
+            .await
+            .unwrap();
+
+        // Set execution to Running
+        let mut execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        execution.status = DagStatus::Running;
+        scheduler
+            .backend
+            .set(
+                DAG_EXECUTIONS_COLLECTION,
+                &execution.id.to_string(),
+                &execution,
+            )
+            .await
+            .unwrap();
+
+        // Verify and repair
+        let report = scheduler.verify_and_repair().await.unwrap();
+
+        assert!(!report.is_clean());
+        assert_eq!(report.interrupted_tasks.len(), 1);
+        assert_eq!(
+            report.interrupted_tasks[0].original_status,
+            TaskStatus::Running
+        );
+
+        // Verify task was reset to Pending
+        let tasks_after = scheduler.get_task_states(&execution_id).await.unwrap();
+        let reset_task = tasks_after
+            .iter()
+            .find(|t| t.task_name == tasks[0].task_name)
+            .unwrap();
+        assert_eq!(reset_task.status, TaskStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn test_verify_and_repair_stuck_execution() {
+        let backend = InMemoryBackend::new();
+        let executor = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Set all tasks to Completed
+        let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+        for mut task in tasks {
+            task.status = TaskStatus::Completed;
+            task.result = Some(serde_json::json!({"done": true}));
+            scheduler
+                .backend
+                .set(TASK_STATES_COLLECTION, &task.storage_key(), &task)
+                .await
+                .unwrap();
+        }
+
+        // Keep execution as Running (stuck)
+        let mut execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        execution.status = DagStatus::Running;
+        execution.tasks_completed = execution.task_count; // Correct count
+        scheduler
+            .backend
+            .set(
+                DAG_EXECUTIONS_COLLECTION,
+                &execution.id.to_string(),
+                &execution,
+            )
+            .await
+            .unwrap();
+
+        // Verify and repair
+        let report = scheduler.verify_and_repair().await.unwrap();
+
+        assert!(!report.is_clean());
+        assert_eq!(report.status_corrections.len(), 1);
+        assert_eq!(report.status_corrections[0].old_status, DagStatus::Running);
+        assert_eq!(
+            report.status_corrections[0].new_status,
+            DagStatus::Completed
+        );
+
+        // Verify execution status was corrected
+        let fixed_execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixed_execution.status, DagStatus::Completed);
+        assert!(fixed_execution.completed_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_verify_and_repair_stuck_execution_with_failure() {
+        let backend = InMemoryBackend::new();
+        let executor = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Set ALL tasks to terminal states - some completed, one failed
+        let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
+        for (i, mut task) in tasks.into_iter().enumerate() {
+            if i == 1 {
+                // One task failed
+                task.status = TaskStatus::Failed;
+                task.error = Some("Connection refused".to_string());
+            } else {
+                // Other tasks completed
+                task.status = TaskStatus::Completed;
+                task.result = Some(serde_json::json!({"done": true}));
+            }
+            scheduler
+                .backend
+                .set(TASK_STATES_COLLECTION, &task.storage_key(), &task)
+                .await
+                .unwrap();
+        }
+
+        // Keep execution as Running (stuck) with correct progress
+        let mut execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        execution.status = DagStatus::Running;
+        execution.tasks_completed = execution.task_count - 1; // All but one completed
+        execution.tasks_failed = 1;
+        scheduler
+            .backend
+            .set(
+                DAG_EXECUTIONS_COLLECTION,
+                &execution.id.to_string(),
+                &execution,
+            )
+            .await
+            .unwrap();
+
+        // Verify and repair
+        let report = scheduler.verify_and_repair().await.unwrap();
+
+        assert!(!report.is_clean());
+        assert_eq!(report.status_corrections.len(), 1);
+        assert_eq!(report.status_corrections[0].old_status, DagStatus::Running);
+        assert_eq!(report.status_corrections[0].new_status, DagStatus::Failed);
+
+        // Verify execution status was corrected to Failed
+        let fixed_execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixed_execution.status, DagStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn test_verify_ignores_terminal_executions() {
+        let backend = InMemoryBackend::new();
+        let executor = create_test_executor().await;
+        let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
+        let dag = create_simple_dag();
+
+        let execution_id = scheduler.schedule(&dag).await.unwrap();
+
+        // Set execution to Completed (terminal)
+        let mut execution = scheduler
+            .get_execution(&execution_id)
+            .await
+            .unwrap()
+            .unwrap();
+        execution.status = DagStatus::Completed;
+        scheduler
+            .backend
+            .set(
+                DAG_EXECUTIONS_COLLECTION,
+                &execution.id.to_string(),
+                &execution,
+            )
+            .await
+            .unwrap();
+
+        // Verify and repair - should not check terminal executions
+        let report = scheduler.verify_and_repair().await.unwrap();
+
+        assert!(report.is_clean());
+        assert_eq!(report.executions_checked, 0);
     }
 }

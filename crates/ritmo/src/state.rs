@@ -701,6 +701,121 @@ impl From<DagExecution> for ActiveExecution {
     }
 }
 
+// ============================================================================
+// Verification Types (DES-009)
+// ============================================================================
+
+/// Report of inconsistencies found and repairs made during verification.
+///
+/// This report is returned by [`Scheduler::verify_and_repair()`] and contains
+/// details about any state inconsistencies detected and corrected during
+/// startup verification.
+///
+/// # Example
+///
+/// ```ignore
+/// let report = scheduler.verify_and_repair().await?;
+///
+/// if !report.is_clean() {
+///     tracing::warn!(
+///         "Repaired {} inconsistencies",
+///         report.total_repairs()
+///     );
+/// }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct VerificationReport {
+    /// Number of executions checked.
+    pub executions_checked: usize,
+
+    /// Progress counter mismatches found and repaired.
+    pub progress_mismatches: Vec<ProgressMismatch>,
+
+    /// Tasks that were interrupted (Running/Scheduled → reset to Pending).
+    pub interrupted_tasks: Vec<InterruptedTask>,
+
+    /// Execution status corrections made.
+    pub status_corrections: Vec<StatusCorrection>,
+}
+
+impl VerificationReport {
+    /// Check if no inconsistencies were found.
+    pub fn is_clean(&self) -> bool {
+        self.progress_mismatches.is_empty()
+            && self.interrupted_tasks.is_empty()
+            && self.status_corrections.is_empty()
+    }
+
+    /// Get total number of repairs made.
+    pub fn total_repairs(&self) -> usize {
+        self.progress_mismatches.len()
+            + self.interrupted_tasks.len()
+            + self.status_corrections.len()
+    }
+}
+
+/// Progress counter mismatch between stored execution and actual task states.
+///
+/// This occurs when `tasks_completed` or `tasks_failed` in the execution
+/// record doesn't match the count derived from task states.
+#[derive(Debug, Clone)]
+pub struct ProgressMismatch {
+    /// Execution ID where mismatch was found.
+    pub execution_id: Uuid,
+
+    /// DAG name for context.
+    pub dag_name: String,
+
+    /// Stored `tasks_completed` value.
+    pub stored_completed: usize,
+
+    /// Actual completed count from task states.
+    pub actual_completed: usize,
+
+    /// Stored `tasks_failed` value.
+    pub stored_failed: usize,
+
+    /// Actual failed count from task states.
+    pub actual_failed: usize,
+}
+
+/// Task that was interrupted mid-execution.
+///
+/// Tasks in `Running` or `Scheduled` state at startup are considered
+/// interrupted (scheduler crashed or restarted). These are reset to
+/// `Pending` for re-execution.
+#[derive(Debug, Clone)]
+pub struct InterruptedTask {
+    /// Execution ID containing the interrupted task.
+    pub execution_id: Uuid,
+
+    /// Name of the interrupted task.
+    pub task_name: String,
+
+    /// Status the task was in when interrupted.
+    pub original_status: TaskStatus,
+}
+
+/// Correction made to an execution's status.
+///
+/// This occurs when all tasks are in terminal states but the execution
+/// itself is not, indicating a crash between task completion and
+/// execution status update.
+#[derive(Debug, Clone)]
+pub struct StatusCorrection {
+    /// Execution ID that was corrected.
+    pub execution_id: Uuid,
+
+    /// Original (incorrect) status.
+    pub old_status: DagStatus,
+
+    /// Corrected status.
+    pub new_status: DagStatus,
+
+    /// Reason for the correction.
+    pub reason: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
