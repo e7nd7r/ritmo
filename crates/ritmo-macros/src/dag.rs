@@ -20,6 +20,10 @@ pub struct DagArgs {
     pub rerun_on_schema_mismatch: Option<LitBool>,
     /// List of trigger types that can initiate this DAG.
     pub triggers: Vec<Path>,
+    /// Worker state type for Dep<T> extraction.
+    /// If specified, tasks can use Dep<T> parameters to extract dependencies
+    /// from the worker state via AsRef<T>.
+    pub state: Option<Path>,
 }
 
 impl Parse for DagArgs {
@@ -30,6 +34,7 @@ impl Parse for DagArgs {
         let mut auto_register = None;
         let mut rerun_on_schema_mismatch = None;
         let mut triggers = None;
+        let mut state = None;
 
         let args = Punctuated::<DagArg, Token![,]>::parse_terminated(input)?;
 
@@ -89,6 +94,15 @@ impl Parse for DagArgs {
                     }
                     triggers = Some(arg.value_path_list()?);
                 }
+                "state" => {
+                    if state.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            arg.key,
+                            "duplicate `state` argument",
+                        ));
+                    }
+                    state = Some(arg.value_path()?);
+                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         arg.key,
@@ -105,6 +119,7 @@ impl Parse for DagArgs {
             auto_register,
             rerun_on_schema_mismatch,
             triggers: triggers.unwrap_or_default(),
+            state,
         })
     }
 }
@@ -186,6 +201,16 @@ impl DagArg {
             _ => Err(syn::Error::new_spanned(
                 &self.value,
                 "expected array of types (e.g., [Trigger1, Trigger2])",
+            )),
+        }
+    }
+
+    fn value_path(&self) -> syn::Result<Path> {
+        match &self.value {
+            syn::Expr::Path(expr_path) => Ok(expr_path.path.clone()),
+            _ => Err(syn::Error::new_spanned(
+                &self.value,
+                "expected type path (e.g., MyState or crate::state::MyState)",
             )),
         }
     }
@@ -463,7 +488,22 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
         #(#trigger_registrations)*
     };
 
-    Ok(expanded)
+    // Generate HasWorkerState impl if state attribute is provided
+    let has_worker_state_impl = args.state.as_ref().map(|state_type| {
+        quote! {
+            impl #impl_generics pergamini_orchestrator::HasWorkerState for #struct_name #ty_generics #where_clause {
+                type State = #state_type;
+            }
+        }
+    });
+
+    let final_expanded = quote! {
+        #expanded
+
+        #has_worker_state_impl
+    };
+
+    Ok(final_expanded)
 }
 
 #[cfg(test)]
@@ -690,5 +730,87 @@ mod tests {
 
         let args: DagArgs = syn::parse2(tokens).unwrap();
         assert!(args.triggers.is_empty());
+    }
+
+    #[test]
+    fn test_parse_dag_args_state_simple() {
+        let tokens: TokenStream = quote! {
+            name = "test", version = "1.0", state = MyWorkerState
+        };
+
+        let args: DagArgs = syn::parse2(tokens).unwrap();
+        assert!(args.state.is_some());
+        let state = args.state.unwrap();
+        assert_eq!(state.segments.len(), 1);
+        assert_eq!(
+            state.segments.last().unwrap().ident.to_string(),
+            "MyWorkerState"
+        );
+    }
+
+    #[test]
+    fn test_parse_dag_args_state_with_path() {
+        let tokens: TokenStream = quote! {
+            name = "test", version = "1.0", state = crate::state::ProvisionWorkerState
+        };
+
+        let args: DagArgs = syn::parse2(tokens).unwrap();
+        assert!(args.state.is_some());
+        let state = args.state.unwrap();
+        // Full path should have 3 segments: crate, state, ProvisionWorkerState
+        assert_eq!(state.segments.len(), 3);
+        assert_eq!(
+            state.segments.last().unwrap().ident.to_string(),
+            "ProvisionWorkerState"
+        );
+    }
+
+    #[test]
+    fn test_parse_dag_args_state_duplicate() {
+        let tokens: TokenStream = quote! {
+            name = "test", version = "1.0", state = StateA, state = StateB
+        };
+
+        let result: syn::Result<DagArgs> = syn::parse2(tokens);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn test_parse_dag_args_no_state() {
+        let tokens: TokenStream = quote! {
+            name = "test", version = "1.0"
+        };
+
+        let args: DagArgs = syn::parse2(tokens).unwrap();
+        assert!(args.state.is_none());
+    }
+
+    #[test]
+    fn test_parse_dag_args_state_with_other_attrs() {
+        let tokens: TokenStream = quote! {
+            name = "provision",
+            version = "2.0",
+            retry = 3,
+            state = MyState,
+            triggers = [MyTrigger]
+        };
+
+        let args: DagArgs = syn::parse2(tokens).unwrap();
+        assert_eq!(args.name.unwrap().value(), "provision");
+        assert_eq!(args.version.unwrap().value(), "2.0");
+        assert_eq!(args.retry.unwrap().base10_parse::<u32>().unwrap(), 3);
+        assert!(args.state.is_some());
+        assert_eq!(
+            args.state
+                .unwrap()
+                .segments
+                .last()
+                .unwrap()
+                .ident
+                .to_string(),
+            "MyState"
+        );
+        assert_eq!(args.triggers.len(), 1);
     }
 }

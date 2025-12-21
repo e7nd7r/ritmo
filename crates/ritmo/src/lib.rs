@@ -94,3 +94,49 @@ pub trait RollbackTask {
     /// Marker constant to identify rollback tasks.
     const IS_ROLLBACK: bool = true;
 }
+
+/// Trait to associate a DAG with its worker state type.
+///
+/// This trait is automatically implemented by the `#[dag]` macro when the
+/// `state` attribute is provided. It enables `#[task]` macros to know what
+/// type to downcast worker state to for `Dep<T>` extraction.
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::{dag, Dep};
+///
+/// #[derive(Clone)]
+/// struct MyWorkerState {
+///     db: DbPool,
+///     cloud: CloudProvider,
+/// }
+///
+/// // The `state` attribute generates HasWorkerState impl
+/// #[dag(name = "provision", version = "1.0", state = MyWorkerState)]
+/// struct ProvisionDag {
+///     tenant_id: String,
+/// }
+///
+/// // Tasks can now use Dep<T> to extract dependencies from worker state
+/// #[task(dag = ProvisionDag)]
+/// async fn create_database(
+///     ctx: TaskContext<ProvisionDag>,
+///     Dep(db): Dep<DbPool>,
+/// ) -> TaskResult<Output> {
+///     // db is extracted from MyWorkerState via AsRef<DbPool>
+/// }
+/// ```
+///
+/// # Note
+///
+/// Only DAGs that declare a `state` type implement this trait. Tasks using
+/// `Dep<T>` parameters require this trait bound, which results in a clear
+/// compile-time error if the DAG doesn't have a state type.
+pub trait HasWorkerState {
+    /// The worker state type for this DAG.
+    ///
+    /// The state type must implement `AsRef<T>` for each dependency type `T`
+    /// that tasks want to extract via `Dep<T>`.
+    type State: Send + Sync + 'static;
+}
