@@ -694,6 +694,7 @@ impl<T: ClientTransport> Worker<T> {
             events: event_sender,
             input: context.payload.clone(),
             cancellation_token: cancellation_token.clone(),
+            worker_state: None, // TODO: DES013-03 will pass worker state here
         };
 
         // Execute the task, racing against cancellation events from transport
@@ -980,6 +981,7 @@ impl<T: ClientTransport> Worker<T> {
             events: event_sender,
             input: payload.clone(),
             cancellation_token,
+            worker_state: None, // TODO: DES013-03 will pass worker state here
         };
 
         // Execute the task via TaskDefinition

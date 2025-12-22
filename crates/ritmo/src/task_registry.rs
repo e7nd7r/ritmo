@@ -30,6 +30,7 @@ use crate::{EventSender, RetryConfig, TaskResult};
 /// - `events`: The event sender for emitting messages during execution
 /// - `input`: JSON data from dependency outputs (or trigger output for root tasks)
 /// - `cancellation_token`: Token for cooperative cancellation
+/// - `worker_state`: Optional type-erased worker state for `Dep<T>` extraction
 #[derive(Debug)]
 pub struct ExecutionContext {
     /// Unique identifier for this DAG execution instance.
@@ -64,6 +65,17 @@ pub struct ExecutionContext {
     /// Tasks can check `is_cancelled()` on their `TaskContext` to detect
     /// cancellation requests and exit gracefully.
     pub cancellation_token: CancellationToken,
+
+    /// Worker state for infrastructure dependency injection.
+    ///
+    /// Contains the worker's state (database pools, cloud providers, etc.)
+    /// type-erased as `Arc<dyn Any>`. Task factories downcast to the
+    /// concrete type declared in `#[dag(state = T)]` to extract `Dep<T>`
+    /// dependencies.
+    ///
+    /// This is `None` when the worker was created without state via
+    /// `Worker::new()`. Tasks using `Dep<T>` require this to be `Some`.
+    pub worker_state: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 /// Type alias for task factory functions.
@@ -447,6 +459,7 @@ mod tests {
             events,
             input: json!({}),
             cancellation_token: CancellationToken::new(),
+            worker_state: None,
         };
 
         let dag_ctx: Arc<dyn Any + Send + Sync> = Arc::new(dag);
