@@ -113,6 +113,7 @@ impl From<WorkerStateError> for WorkerError {
 /// # Type Parameters
 ///
 /// * `T` - The transport type implementing `ClientTransport`
+/// * `S` - The worker state type for `Dep<T>` extraction (defaults to `()`)
 ///
 /// # Usage Modes
 ///
@@ -124,7 +125,13 @@ impl From<WorkerStateError> for WorkerError {
 /// When `config.ack_timeout` is set, the Worker waits for acknowledgment from the
 /// Scheduler after sending lifecycle events (TaskStarted, TaskCompleted, TaskFailed).
 /// This ensures the Scheduler has persisted the event before the Worker proceeds.
-pub struct Worker<T: ClientTransport> {
+///
+/// # Worker State
+///
+/// Workers can optionally carry infrastructure state (database pools, cloud providers, etc.)
+/// that tasks can access via `Dep<T>` extractors. Use `Worker::with_state()` to create
+/// a worker with state.
+pub struct Worker<T: ClientTransport, S = ()> {
     /// Transport for communicating with the Executor.
     transport: T,
 
@@ -133,12 +140,18 @@ pub struct Worker<T: ClientTransport> {
 
     /// Configuration for ack waiting and retries.
     config: WorkerConfig,
+
+    /// Infrastructure state for `Dep<T>` extraction.
+    ///
+    /// When present, this state is passed to task factories via `ExecutionContext`,
+    /// allowing tasks to extract dependencies using `Dep<T>` parameters.
+    state: Option<Arc<S>>,
 }
 
-impl<T: ClientTransport> Worker<T> {
+impl<T: ClientTransport> Worker<T, ()> {
     /// Create a new Worker with the given transport and registry.
     ///
-    /// Uses default WorkerConfig (no ack waiting).
+    /// Uses default WorkerConfig (no ack waiting) and no worker state.
     ///
     /// # Arguments
     ///
@@ -148,22 +161,68 @@ impl<T: ClientTransport> Worker<T> {
     /// # Example
     ///
     /// ```ignore
+    /// // Basic worker
     /// let worker = Worker::new(transport, Arc::new(registry));
+    ///
+    /// // With config
+    /// let worker = Worker::new(transport, Arc::new(registry))
+    ///     .with_config(config);
+    ///
+    /// // With state for Dep<T> extraction
+    /// let worker = Worker::new(transport, Arc::new(registry))
+    ///     .with_state(my_state);
+    ///
+    /// // With both
+    /// let worker = Worker::new(transport, Arc::new(registry))
+    ///     .with_config(config)
+    ///     .with_state(my_state);
     /// ```
     pub fn new(transport: T, registry: Arc<DagRegistry>) -> Self {
         Self {
             transport,
             registry,
             config: WorkerConfig::default(),
+            state: None,
         }
     }
 
-    /// Create a new Worker with custom configuration.
+    /// Add infrastructure state for `Dep<T>` extraction.
+    ///
+    /// The state is made available to task factories via `ExecutionContext.worker_state`,
+    /// allowing tasks to extract dependencies using `Dep<T>` parameters.
     ///
     /// # Arguments
     ///
-    /// * `transport` - The transport for communicating with the Executor
-    /// * `registry` - The registry containing task definitions
+    /// * `state` - Infrastructure state (e.g., database pools, cloud providers)
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// #[derive(Clone)]
+    /// struct MyWorkerState {
+    ///     db: DbPool,
+    ///     cloud: CloudProvider,
+    /// }
+    ///
+    /// let state = MyWorkerState { db, cloud };
+    /// let worker = Worker::new(transport, registry)
+    ///     .with_state(state);
+    /// ```
+    pub fn with_state<S: Send + Sync + 'static>(self, state: S) -> Worker<T, S> {
+        Worker {
+            transport: self.transport,
+            registry: self.registry,
+            config: self.config,
+            state: Some(Arc::new(state)),
+        }
+    }
+}
+
+impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
+    /// Set custom configuration for ack waiting and retries.
+    ///
+    /// # Arguments
+    ///
     /// * `config` - Configuration for ack waiting and retries
     ///
     /// # Example
@@ -172,14 +231,12 @@ impl<T: ClientTransport> Worker<T> {
     /// use std::time::Duration;
     /// let config = WorkerConfig::default()
     ///     .with_ack_timeout(Duration::from_secs(10));
-    /// let worker = Worker::with_config(transport, Arc::new(registry), config);
+    /// let worker = Worker::new(transport, registry)
+    ///     .with_config(config);
     /// ```
-    pub fn with_config(transport: T, registry: Arc<DagRegistry>, config: WorkerConfig) -> Self {
-        Self {
-            transport,
-            registry,
-            config,
-        }
+    pub fn with_config(mut self, config: WorkerConfig) -> Self {
+        self.config = config;
+        self
     }
 
     /// Get a reference to the transport.
@@ -694,7 +751,10 @@ impl<T: ClientTransport> Worker<T> {
             events: event_sender,
             input: context.payload.clone(),
             cancellation_token: cancellation_token.clone(),
-            worker_state: None, // TODO: DES013-03 will pass worker state here
+            worker_state: self
+                .state
+                .clone()
+                .map(|s| s as std::sync::Arc<dyn std::any::Any + Send + Sync>),
         };
 
         // Execute the task, racing against cancellation events from transport
@@ -981,7 +1041,10 @@ impl<T: ClientTransport> Worker<T> {
             events: event_sender,
             input: payload.clone(),
             cancellation_token,
-            worker_state: None, // TODO: DES013-03 will pass worker state here
+            worker_state: self
+                .state
+                .clone()
+                .map(|s| s as std::sync::Arc<dyn std::any::Any + Send + Sync>),
         };
 
         // Execute the task via TaskDefinition
@@ -1518,7 +1581,7 @@ mod tests {
 
         // Use OneShot mode so worker exits after task completes
         let config = WorkerConfig::new().with_mode(WorkerMode::OneShot);
-        let worker = Worker::with_config(transport.clone(), registry, config);
+        let worker = Worker::new(transport.clone(), registry).with_config(config);
 
         let result = worker.run().await;
         assert!(result.is_ok());
@@ -1593,7 +1656,7 @@ mod tests {
 
         // OneShot mode so worker exits after task
         let config = WorkerConfig::new().with_mode(WorkerMode::OneShot);
-        let worker = Worker::with_config(transport.clone(), registry, config);
+        let worker = Worker::new(transport.clone(), registry).with_config(config);
 
         // Worker should complete even if task fails
         let result = worker.run().await;
@@ -1659,7 +1722,7 @@ mod tests {
 
         // OneShot mode so worker exits after task
         let config = WorkerConfig::new().with_mode(WorkerMode::OneShot);
-        let worker = Worker::with_config(transport.clone(), registry, config);
+        let worker = Worker::new(transport.clone(), registry).with_config(config);
         let _ = worker.run().await;
 
         let events = transport.sent_events();
