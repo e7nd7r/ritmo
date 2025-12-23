@@ -1,7 +1,7 @@
 ---
 title: "DES-008: Orchestrator Playground CLI"
 date: 2025-12-12
-status: planning
+status: in_progress
 iteration: 1
 author: Pergamini Team
 tags: [design, pctl, orchestrator, testing, playground, cli]
@@ -9,6 +9,7 @@ priority: high
 related_adrs: [ADR-003]
 related_designs: [DES-003, DES-005, DES-007]
 changelog:
+  - 2025-12-23 (v1): Phase 1 complete (DES008-01 to 05)
   - 2025-12-12 (v1): Initial design for playground CLI
 ---
 
