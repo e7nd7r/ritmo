@@ -8,6 +8,7 @@ use proc_macro_error2::proc_macro_error;
 use syn::{parse_macro_input, DeriveInput, ItemFn};
 
 mod dag;
+mod from_deps;
 mod payload;
 mod rollback_task;
 mod task;
@@ -319,6 +320,72 @@ pub fn derive_trigger_output(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
 
     task_output::expand_trigger_output(input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Derive macro for generating `AsRef<T>` implementations for worker state structs.
+///
+/// This macro generates an `AsRef<FieldType>` implementation for each named field
+/// in the struct, enabling automatic extraction of dependencies via `Dep<T>` in
+/// task functions.
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::FromDeps;
+///
+/// #[derive(Clone, FromDeps)]
+/// struct ProvisionWorkerState {
+///     db: DbPool,
+///     cloud: CloudProvider,
+/// }
+///
+/// // Generated implementations:
+/// // impl AsRef<DbPool> for ProvisionWorkerState {
+/// //     fn as_ref(&self) -> &DbPool { &self.db }
+/// // }
+/// // impl AsRef<CloudProvider> for ProvisionWorkerState {
+/// //     fn as_ref(&self) -> &CloudProvider { &self.cloud }
+/// // }
+/// ```
+///
+/// # Usage with Tasks
+///
+/// Once your state derives `FromDeps`, tasks can extract dependencies:
+///
+/// ```ignore
+/// #[dag(name = "provision", version = "1.0", state = ProvisionWorkerState)]
+/// struct ProvisionDag { ... }
+///
+/// #[task(dag = ProvisionDag)]
+/// async fn create_database(
+///     ctx: TaskContext<ProvisionDag>,
+///     Dep(db): Dep<DbPool>,      // Extracted via AsRef<DbPool>
+///     Dep(cloud): Dep<CloudProvider>,  // Extracted via AsRef<CloudProvider>
+/// ) -> TaskResult<Output> {
+///     // Use db and cloud...
+/// }
+/// ```
+///
+/// # Requirements
+///
+/// - The struct must have named fields (not tuple or unit structs)
+/// - Each field type becomes available for `Dep<T>` extraction
+/// - The worker must be created with `Worker::with_state(state)`
+///
+/// # Errors
+///
+/// The derive macro will fail to compile if applied to:
+/// - Tuple structs: `struct State(DbPool, CloudProvider)`
+/// - Unit structs: `struct State;`
+/// - Enums or unions
+#[proc_macro_derive(FromDeps)]
+#[proc_macro_error]
+pub fn derive_from_deps(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+
+    from_deps::expand_from_deps(input)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

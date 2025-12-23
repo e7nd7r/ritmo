@@ -82,6 +82,7 @@ pub use inventory;
 pub use pergamini_orchestrator_macros::dag;
 pub use pergamini_orchestrator_macros::rollback_task;
 pub use pergamini_orchestrator_macros::task;
+pub use pergamini_orchestrator_macros::FromDeps;
 pub use pergamini_orchestrator_macros::TaskOutput;
 pub use pergamini_orchestrator_macros::TriggerOutput;
 
