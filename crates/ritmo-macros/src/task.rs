@@ -20,7 +20,6 @@ struct ParsedTaskParams {
     /// Input extractors (Input<T> parameters).
     input_extractors: Vec<ExtractorParam>,
     /// Dep extractors (Dep<T> parameters) - requires worker state.
-    #[allow(dead_code)]
     dep_extractors: Vec<ExtractorParam>,
 }
 
@@ -713,6 +712,45 @@ fn generate_new_style_factory(
 ) -> TokenStream {
     let dag_type = &params.dag_type;
 
+    // Generate extraction code for Dep<T> parameters (requires worker state)
+    let dep_extractions: Vec<TokenStream> = params
+        .dep_extractors
+        .iter()
+        .map(|extractor| {
+            let binding = &extractor.binding;
+            let inner_type = &extractor.inner_type;
+            quote! {
+                let #binding = {
+                    // Get state type from DAG trait (compile error if DAG has no state)
+                    type __StateType = <#dag_type as pergamini_orchestrator::HasWorkerState>::State;
+
+                    // Get worker state from execution context
+                    let __state_any = __exec_ctx.worker_state
+                        .as_ref()
+                        .expect(concat!(
+                            "Task '", #task_name, "' uses Dep<", stringify!(#inner_type),
+                            "> but worker has no state. Create worker with Worker::with_state()."
+                        ));
+
+                    // Downcast to concrete state type
+                    let __state = __state_any
+                        .downcast_ref::<__StateType>()
+                        .expect(concat!(
+                            "Worker state type mismatch for task '", #task_name,
+                            "'. Expected ", stringify!(__StateType)
+                        ));
+
+                    // Extract the dependency
+                    <pergamini_orchestrator::Dep<#inner_type>
+                        as pergamini_orchestrator::FromDeps<__StateType>>::from_deps(__state)
+                        .await
+                        .map_err(Into::into)?
+                        .into_inner()
+                };
+            }
+        })
+        .collect();
+
     // Generate extraction code for Input<T> parameters
     let input_extractions: Vec<TokenStream> = params
         .input_extractors
@@ -732,6 +770,11 @@ fn generate_new_style_factory(
 
     // Build the function call arguments
     let fn_args: Vec<TokenStream> = std::iter::once(quote! { __ctx })
+        .chain(params.dep_extractors.iter().map(|e| {
+            let binding = &e.binding;
+            let inner_type = &e.inner_type;
+            quote! { pergamini_orchestrator::Dep::<#inner_type>(#binding) }
+        }))
         .chain(params.input_extractors.iter().map(|e| {
             let binding = &e.binding;
             let inner_type = &e.inner_type;
@@ -747,6 +790,9 @@ fn generate_new_style_factory(
                 let __dag = __dag_any
                     .downcast::<#dag_type>()
                     .expect(concat!("Invalid DAG context type for task ", #task_name));
+
+                // Extract Dep<T> parameters (before creating TaskContext, uses __exec_ctx)
+                #(#dep_extractions)*
 
                 let __ctx = pergamini_orchestrator::TaskContext::new(
                     __exec_ctx.execution_id,
@@ -1099,5 +1145,75 @@ mod tests {
         let result: syn::Result<TaskArgs> = syn::parse2(tokens);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("duplicate"));
+    }
+
+    #[test]
+    fn test_parse_task_params_with_dep() {
+        let input: ItemFn = syn::parse_quote! {
+            async fn my_task(
+                ctx: TaskContext<MyDag>,
+                Dep(db): Dep<DbPool>,
+            ) -> TaskResult<()> {}
+        };
+
+        let params = parse_task_params(&input).unwrap();
+        assert_eq!(params.dag_type.segments.last().unwrap().ident, "MyDag");
+        assert_eq!(params.dep_extractors.len(), 1);
+        assert_eq!(params.dep_extractors[0].binding.to_string(), "db");
+        assert!(params.input_extractors.is_empty());
+    }
+
+    #[test]
+    fn test_parse_task_params_with_multiple_deps() {
+        let input: ItemFn = syn::parse_quote! {
+            async fn my_task(
+                ctx: TaskContext<MyDag>,
+                Dep(db): Dep<DbPool>,
+                Dep(cloud): Dep<CloudProvider>,
+            ) -> TaskResult<()> {}
+        };
+
+        let params = parse_task_params(&input).unwrap();
+        assert_eq!(params.dep_extractors.len(), 2);
+        assert_eq!(params.dep_extractors[0].binding.to_string(), "db");
+        assert_eq!(params.dep_extractors[1].binding.to_string(), "cloud");
+    }
+
+    #[test]
+    fn test_parse_task_params_with_mixed_extractors() {
+        let input: ItemFn = syn::parse_quote! {
+            async fn my_task(
+                ctx: TaskContext<MyDag>,
+                Dep(db): Dep<DbPool>,
+                Input(config): Input<TaskConfig>,
+                Dep(cloud): Dep<CloudProvider>,
+            ) -> TaskResult<()> {}
+        };
+
+        let params = parse_task_params(&input).unwrap();
+
+        // Deps should be in order
+        assert_eq!(params.dep_extractors.len(), 2);
+        assert_eq!(params.dep_extractors[0].binding.to_string(), "db");
+        assert_eq!(params.dep_extractors[1].binding.to_string(), "cloud");
+
+        // Inputs should be in order
+        assert_eq!(params.input_extractors.len(), 1);
+        assert_eq!(params.input_extractors[0].binding.to_string(), "config");
+    }
+
+    #[test]
+    fn test_parse_task_params_dep_without_destructure() {
+        // Dep<T> can also be used without destructuring pattern
+        let input: ItemFn = syn::parse_quote! {
+            async fn my_task(
+                ctx: TaskContext<MyDag>,
+                db: Dep<DbPool>,
+            ) -> TaskResult<()> {}
+        };
+
+        let params = parse_task_params(&input).unwrap();
+        assert_eq!(params.dep_extractors.len(), 1);
+        assert_eq!(params.dep_extractors[0].binding.to_string(), "db");
     }
 }
