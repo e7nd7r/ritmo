@@ -308,7 +308,7 @@ pub fn generate_task_factory(
                     <pergamini_orchestrator::Dep<#inner_type>
                         as pergamini_orchestrator::FromDeps<__StateType>>::from_deps(__state)
                         .await
-                        .map_err(Into::into)?
+                        .map_err(|e| -> pergamini_orchestrator::TaskError { e.into() })?
                         .into_inner()
                 };
             }
