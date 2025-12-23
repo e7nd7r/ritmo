@@ -7,7 +7,14 @@
 //! - State type downcasting
 //! - AsRef<T> trait usage
 //! - Integration with #[task] and #[rollback_task] macros
+//! - **Runtime task execution via Worker::run_once()**
 
+use async_trait::async_trait;
+use parking_lot::Mutex;
+use pergamini_orchestrator::events::Event;
+use pergamini_orchestrator::registry::{DagDefinition, DagRegistry, Version};
+use pergamini_orchestrator::transport::{ClientTransport, EventStream, TransportError};
+use pergamini_orchestrator::worker::Worker;
 use pergamini_orchestrator::{
     dag, rollback_task, task, Dep, FromDeps, HasWorkerState, Input, TaskContext, TaskResult,
 };
@@ -15,6 +22,40 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use uuid::Uuid;
+
+// ============================================================================
+// Mock Transport for Tests
+// ============================================================================
+
+/// Mock transport that records sent events (for Worker tests).
+#[derive(Clone, Default)]
+struct MockTransport {
+    events: Arc<Mutex<Vec<Event>>>,
+}
+
+impl MockTransport {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    #[allow(dead_code)]
+    fn events(&self) -> Vec<Event> {
+        self.events.lock().clone()
+    }
+}
+
+#[async_trait]
+impl ClientTransport for MockTransport {
+    async fn send(&self, event: Event) -> Result<(), TransportError> {
+        self.events.lock().push(event);
+        Ok(())
+    }
+
+    async fn recv(&self) -> Result<EventStream, TransportError> {
+        unimplemented!("not needed for dep extraction tests")
+    }
+}
 
 // ============================================================================
 // Test Infrastructure Types
@@ -39,6 +80,10 @@ impl MockDbPool {
         self.call_count.fetch_add(1, Ordering::SeqCst);
         self.connection_string.clone()
     }
+
+    fn call_count(&self) -> u32 {
+        self.call_count.load(Ordering::SeqCst)
+    }
 }
 
 /// Mock cloud provider for testing
@@ -59,6 +104,10 @@ impl MockCloudProvider {
     fn use_provider(&self) -> String {
         self.call_count.fetch_add(1, Ordering::SeqCst);
         self.region.clone()
+    }
+
+    fn call_count(&self) -> u32 {
+        self.call_count.load(Ordering::SeqCst)
     }
 }
 
@@ -105,7 +154,9 @@ pub struct FullWorkerState {
 // Test 1: Single Dep<T> extraction
 // ============================================================================
 
-#[dag(name = "single_dep_dag", version = "1.0", state = SingleDepWorkerState, auto_register = false)]
+// Note: auto_register = true (default) generates SingleDepDagBuilder for us
+#[dag(name = "single_dep_dag", version = "1.0", state = SingleDepWorkerState)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SingleDepDag {
     pub tenant_id: String,
 }
@@ -150,11 +201,60 @@ fn test_has_worker_state_trait() {
     assert_has_worker_state::<MultiDepDag>();
 }
 
+/// Runtime test: Execute task through Worker and verify Dep<T> extraction works.
+#[tokio::test]
+async fn test_single_dep_runtime_execution() {
+    // Setup mock infrastructure
+    let db = MockDbPool::new("postgres://test");
+    let state = SingleDepWorkerState { db: db.clone() };
+
+    // Create registry and register DAG
+    let registry = Arc::new(DagRegistry::new());
+    registry.register(DagDefinition::new(
+        "single_dep_dag",
+        Version::new(1, 0),
+        Arc::new(SingleDepDagBuilder),
+    ));
+
+    // Create worker with state
+    let transport = MockTransport::new();
+    let worker = Worker::new(transport, registry).with_state(state);
+
+    // Execute task
+    let task_id = Uuid::now_v7();
+    let execution_id = Uuid::now_v7();
+    let payload = json!({"tenant_id": "test-tenant"});
+
+    let result = worker
+        .run_once(
+            "single_dep_dag",
+            "task_with_single_dep",
+            task_id,
+            execution_id,
+            payload,
+        )
+        .await;
+
+    // Verify task succeeded and dependency was used
+    assert!(result.is_ok(), "Task should succeed: {:?}", result);
+    assert_eq!(
+        db.call_count(),
+        1,
+        "MockDbPool should have been called once"
+    );
+
+    // Verify result contains expected data
+    let output = result.unwrap();
+    assert_eq!(output["connection"], "postgres://test");
+    assert_eq!(output["status"], "ok");
+}
+
 // ============================================================================
 // Test 2: Multiple Dep<T> params in same task
 // ============================================================================
 
-#[dag(name = "multi_dep_dag", version = "1.0", state = MultiDepWorkerState, auto_register = false)]
+#[dag(name = "multi_dep_dag", version = "1.0", state = MultiDepWorkerState)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MultiDepDag {
     pub resource_id: String,
 }
@@ -190,6 +290,64 @@ fn test_multiple_deps_same_task_compiles() {
     assert_eq!(task.name, "task_with_multiple_deps");
 }
 
+/// Runtime test: Execute task with multiple Dep<T> parameters.
+#[tokio::test]
+async fn test_multiple_deps_runtime_execution() {
+    // Setup mock infrastructure
+    let db = MockDbPool::new("postgres://multi");
+    let cloud = MockCloudProvider::new("us-west-2");
+    let state = MultiDepWorkerState {
+        db: db.clone(),
+        cloud: cloud.clone(),
+    };
+
+    // Create registry and register DAG
+    let registry = Arc::new(DagRegistry::new());
+    registry.register(DagDefinition::new(
+        "multi_dep_dag",
+        Version::new(1, 0),
+        Arc::new(MultiDepDagBuilder),
+    ));
+
+    // Create worker with state
+    let transport = MockTransport::new();
+    let worker = Worker::new(transport, registry).with_state(state);
+
+    // Execute task
+    let task_id = Uuid::now_v7();
+    let execution_id = Uuid::now_v7();
+    let payload = json!({"resource_id": "res-123"});
+
+    let result = worker
+        .run_once(
+            "multi_dep_dag",
+            "task_with_multiple_deps",
+            task_id,
+            execution_id,
+            payload,
+        )
+        .await;
+
+    // Verify task succeeded and both dependencies were used
+    assert!(result.is_ok(), "Task should succeed: {:?}", result);
+    assert_eq!(
+        db.call_count(),
+        1,
+        "MockDbPool should have been called once"
+    );
+    assert_eq!(
+        cloud.call_count(),
+        1,
+        "MockCloudProvider should have been called once"
+    );
+
+    // Verify result contains expected data
+    let output = result.unwrap();
+    assert_eq!(output["connection"], "postgres://multi");
+    assert_eq!(output["region"], "us-west-2");
+    assert_eq!(output["status"], "ok");
+}
+
 // ============================================================================
 // Test 3: Mixed Input<T> and Dep<T>
 // ============================================================================
@@ -201,10 +359,11 @@ pub struct PreviousTaskOutput {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MixedInput {
-    pub previous_task: PreviousTaskOutput,
+    pub root_task: PreviousTaskOutput,
 }
 
-#[dag(name = "mixed_dag", version = "1.0", state = MultiDepWorkerState, auto_register = false)]
+#[dag(name = "mixed_dag", version = "1.0", state = MultiDepWorkerState)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MixedDag {
     pub project_id: String,
 }
@@ -229,7 +388,7 @@ pub async fn task_with_mixed_extractors(
     Ok(json!({
         "connection": conn,
         "region": region,
-        "input_db_id": input.previous_task.db_id,
+        "input_db_id": input.root_task.db_id,
         "status": "ok"
     }))
 }
@@ -256,11 +415,71 @@ fn test_mixed_input_and_deps_compiles() {
     assert!(mixed_task.depends_on.contains(&root_task.id));
 }
 
+/// Runtime test: Execute task with both Input<T> and Dep<T> extractors.
+#[tokio::test]
+async fn test_mixed_extractors_runtime_execution() {
+    // Setup mock infrastructure
+    let db = MockDbPool::new("postgres://mixed");
+    let cloud = MockCloudProvider::new("eu-central-1");
+    let state = MultiDepWorkerState {
+        db: db.clone(),
+        cloud: cloud.clone(),
+    };
+
+    // Create registry and register DAG
+    let registry = Arc::new(DagRegistry::new());
+    registry.register(DagDefinition::new(
+        "mixed_dag",
+        Version::new(1, 0),
+        Arc::new(MixedDagBuilder),
+    ));
+
+    // Create worker with state
+    let transport = MockTransport::new();
+    let worker = Worker::new(transport, registry).with_state(state);
+
+    // Execute dependent task with input from root task
+    let task_id = Uuid::now_v7();
+    let execution_id = Uuid::now_v7();
+    // Payload includes DAG context and upstream task outputs
+    let payload = json!({
+        "project_id": "proj-789",
+        "root_task": {"db_id": "db-456"}
+    });
+
+    let result = worker
+        .run_once(
+            "mixed_dag",
+            "task_with_mixed_extractors",
+            task_id,
+            execution_id,
+            payload,
+        )
+        .await;
+
+    // Verify task succeeded and dependencies were used
+    assert!(result.is_ok(), "Task should succeed: {:?}", result);
+    assert_eq!(db.call_count(), 1, "MockDbPool should have been called");
+    assert_eq!(
+        cloud.call_count(),
+        1,
+        "MockCloudProvider should have been called"
+    );
+
+    // Verify result contains expected data from both Dep<T> and Input<T>
+    let output = result.unwrap();
+    assert_eq!(output["connection"], "postgres://mixed");
+    assert_eq!(output["region"], "eu-central-1");
+    assert_eq!(output["input_db_id"], "db-456");
+    assert_eq!(output["status"], "ok");
+}
+
 // ============================================================================
 // Test 4: Rollback task with Dep<T>
 // ============================================================================
 
-#[dag(name = "rollback_dep_dag", version = "1.0", state = SingleDepWorkerState, auto_register = false)]
+#[dag(name = "rollback_dep_dag", version = "1.0", state = SingleDepWorkerState)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RollbackDepDag {
     pub resource_id: String,
 }
@@ -304,6 +523,50 @@ fn test_rollback_task_with_deps_compiles() {
 
     // Rollback task should be marked as rollback
     assert!(rollback.is_rollback);
+}
+
+/// Runtime test: Execute rollback task with Dep<T> extraction.
+#[tokio::test]
+async fn test_rollback_task_runtime_execution() {
+    // Setup mock infrastructure
+    let db = MockDbPool::new("postgres://rollback");
+    let state = SingleDepWorkerState { db: db.clone() };
+
+    // Create registry and register DAG
+    let registry = Arc::new(DagRegistry::new());
+    registry.register(DagDefinition::new(
+        "rollback_dep_dag",
+        Version::new(1, 0),
+        Arc::new(RollbackDepDagBuilder),
+    ));
+
+    // Create worker with state
+    let transport = MockTransport::new();
+    let worker = Worker::new(transport, registry).with_state(state);
+
+    // Execute rollback task directly (simulating rollback phase)
+    let task_id = Uuid::now_v7();
+    let execution_id = Uuid::now_v7();
+    let payload = json!({"resource_id": "res-rollback"});
+
+    let result = worker
+        .run_once(
+            "rollback_dep_dag",
+            "rollback_with_dep",
+            task_id,
+            execution_id,
+            payload,
+        )
+        .await;
+
+    // Verify task succeeded and dependency was used
+    assert!(result.is_ok(), "Rollback task should succeed: {:?}", result);
+    assert_eq!(db.call_count(), 1, "MockDbPool should have been called");
+
+    // Verify result contains expected data
+    let output = result.unwrap();
+    assert_eq!(output["rollback_connection"], "postgres://rollback");
+    assert_eq!(output["status"], "rolled_back");
 }
 
 // ============================================================================
@@ -389,7 +652,8 @@ fn test_dag_structure_with_deps() {
 // Test 7: DAG without state attribute
 // ============================================================================
 
-#[dag(name = "no_state_dag", version = "1.0", auto_register = false)]
+#[dag(name = "no_state_dag", version = "1.0")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoStateDag {
     pub value: String,
 }
@@ -409,6 +673,42 @@ fn test_dag_without_state_compiles() {
 
     assert_eq!(dag.name, "no_state_dag");
     assert_eq!(dag.task_count(), 1);
+}
+
+/// Runtime test: Execute task in DAG without state (no Dep<T> usage).
+#[tokio::test]
+async fn test_dag_without_state_runtime_execution() {
+    // Create registry and register DAG (no state needed)
+    let registry = Arc::new(DagRegistry::new());
+    registry.register(DagDefinition::new(
+        "no_state_dag",
+        Version::new(1, 0),
+        Arc::new(NoStateDagBuilder),
+    ));
+
+    // Create worker without state
+    let transport = MockTransport::new();
+    let worker = Worker::new(transport, registry);
+
+    // Execute task
+    let task_id = Uuid::now_v7();
+    let execution_id = Uuid::now_v7();
+    let payload = json!({"value": "no-state"});
+
+    let result = worker
+        .run_once(
+            "no_state_dag",
+            "task_without_deps",
+            task_id,
+            execution_id,
+            payload,
+        )
+        .await;
+
+    // Verify task succeeded
+    assert!(result.is_ok(), "Task should succeed: {:?}", result);
+    let output = result.unwrap();
+    assert_eq!(output["status"], "ok");
 }
 
 // ============================================================================
@@ -436,7 +736,8 @@ pub struct Step3Input {
     pub step2: Step2Output,
 }
 
-#[dag(name = "chain_dag", version = "1.0", state = FullWorkerState, auto_register = false)]
+#[dag(name = "chain_dag", version = "1.0", state = FullWorkerState)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChainDag {
     pub chain_id: String,
 }
@@ -505,4 +806,125 @@ fn test_complex_dependency_chain() {
     let step3_task = dag.task_by_name("step3").unwrap();
     assert!(step3_task.depends_on.contains(&step1_id));
     assert!(step3_task.depends_on.contains(&step2_id));
+}
+
+/// Runtime test: Execute tasks in complex chain with Dep<T> and Input<T>.
+#[tokio::test]
+async fn test_complex_chain_runtime_execution() {
+    // Setup mock infrastructure
+    let db = MockDbPool::new("postgres://chain");
+    let cloud = MockCloudProvider::new("ap-southeast-1");
+    let http = MockHttpClient::new("https://api.chain.com");
+    let state = FullWorkerState {
+        db: db.clone(),
+        cloud: cloud.clone(),
+        http,
+    };
+
+    // Create registry and register DAG
+    let registry = Arc::new(DagRegistry::new());
+    registry.register(DagDefinition::new(
+        "chain_dag",
+        Version::new(1, 0),
+        Arc::new(ChainDagBuilder),
+    ));
+
+    // Create worker with state
+    let transport = MockTransport::new();
+    let worker = Worker::new(transport, registry).with_state(state);
+
+    // Execute step1 (root task)
+    let task_id = Uuid::now_v7();
+    let execution_id = Uuid::now_v7();
+    let payload = json!({"chain_id": "chain-test"});
+
+    let step1_result = worker
+        .run_once("chain_dag", "step1", task_id, execution_id, payload.clone())
+        .await;
+
+    assert!(
+        step1_result.is_ok(),
+        "step1 should succeed: {:?}",
+        step1_result
+    );
+    assert_eq!(
+        db.call_count(),
+        1,
+        "MockDbPool should have been called in step1"
+    );
+
+    let step1_output = step1_result.unwrap();
+    assert_eq!(step1_output["step1_result"], "step1_done");
+
+    // Execute step2 (depends on step1)
+    let task_id = Uuid::now_v7();
+    let payload_with_step1 = json!({
+        "chain_id": "chain-test",
+        "step1": step1_output
+    });
+
+    let step2_result = worker
+        .run_once(
+            "chain_dag",
+            "step2",
+            task_id,
+            execution_id,
+            payload_with_step1,
+        )
+        .await;
+
+    assert!(
+        step2_result.is_ok(),
+        "step2 should succeed: {:?}",
+        step2_result
+    );
+    assert_eq!(
+        cloud.call_count(),
+        1,
+        "MockCloudProvider should have been called in step2"
+    );
+
+    let step2_output = step2_result.unwrap();
+    assert_eq!(step2_output["step2_result"], "step2_from_step1_done");
+
+    // Execute step3 (depends on step1 and step2)
+    let task_id = Uuid::now_v7();
+    let payload_with_all = json!({
+        "chain_id": "chain-test",
+        "step1": step1_output,
+        "step2": step2_output
+    });
+
+    let step3_result = worker
+        .run_once(
+            "chain_dag",
+            "step3",
+            task_id,
+            execution_id,
+            payload_with_all,
+        )
+        .await;
+
+    assert!(
+        step3_result.is_ok(),
+        "step3 should succeed: {:?}",
+        step3_result
+    );
+    // step3 calls both db and cloud
+    assert_eq!(
+        db.call_count(),
+        2,
+        "MockDbPool should have been called in step1 and step3"
+    );
+    assert_eq!(
+        cloud.call_count(),
+        2,
+        "MockCloudProvider should have been called in step2 and step3"
+    );
+
+    let step3_output = step3_result.unwrap();
+    assert_eq!(step3_output["connection"], "postgres://chain");
+    assert_eq!(step3_output["region"], "ap-southeast-1");
+    assert_eq!(step3_output["step1"], "step1_done");
+    assert_eq!(step3_output["step2"], "step2_from_step1_done");
 }
