@@ -12,7 +12,7 @@ use syn::punctuated::Punctuated;
 use syn::{Ident, ItemFn, LitInt, LitStr, Path, Token};
 
 use crate::payload::extract_payload_attrs;
-use crate::task_common::{generate_retry_config_tokens, generate_task_context_creation};
+use crate::task_common::{generate_retry_config_tokens, generate_task_factory, TaskKind};
 
 /// Parsed arguments for the `#[rollback_task]` macro.
 #[derive(Debug)]
@@ -257,8 +257,8 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
         syn::Ident::new(&format!("__Rollback_{}", pascal_case), fn_name.span())
     };
 
-    // Generate TaskContext creation code (shared with #[task])
-    let task_ctx_creation = generate_task_context_creation(&dag_type, &task_name);
+    // Generate the factory with extractor support
+    let factory_tokens = generate_task_factory(&input, &task_name, TaskKind::RollbackTask)?;
 
     // Generate the registration
     // Rollback tasks:
@@ -289,14 +289,7 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
                 always_rerun: false,
                 rollback_on_retry: false,
                 retry_config: #retry_config_tokens,
-                factory: |__exec_ctx: pergamini_orchestrator::ExecutionContext,
-                         __dag_any: std::sync::Arc<dyn std::any::Any + Send + Sync>|
-                    -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
-                    Box::pin(async move {
-                        #task_ctx_creation
-                        #fn_name(__task_ctx).await
-                    })
-                },
+                factory: #factory_tokens,
                 payload_factory: #payload_factory_tokens,
             }
         }
