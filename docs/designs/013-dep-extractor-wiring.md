@@ -1,7 +1,7 @@
 ---
 title: "DES-013: Wire Dep<T> Extractors from DAG to Worker"
 date: 2025-12-19
-status: approved
+status: implemented
 iteration: 1
 author: Pergamini Team
 tags: [design, orchestrator, extractors, dependency-injection, worker]
@@ -9,6 +9,7 @@ priority: high
 related_adrs: [ADR-003]
 related_designs: [DES-007, DES-012]
 changelog:
+  - 2025-12-23 (v1): Implementation complete (PR #149, #156, #157)
   - 2025-12-21 (v1): Design approved
   - 2025-12-19 (v1): Initial design
 ---
