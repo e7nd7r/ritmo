@@ -6,6 +6,8 @@
 //! This module provides utilities for displaying task execution progress
 //! with colored output, timestamps, and optional JSON formatting.
 //!
+//! For command output rendering (list, status, etc.), see the `render` module.
+//!
 //! # Example Output
 //!
 //! ```text
@@ -17,6 +19,7 @@
 //! DAG completed successfully in 2.5s
 //! ```
 
+use crate::render::symbols;
 use colored::Colorize;
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::Serialize;
@@ -45,24 +48,24 @@ impl TaskStatus {
     /// Get the symbol for this status.
     pub fn symbol(&self) -> &'static str {
         match self {
-            TaskStatus::Pending => "○",
-            TaskStatus::Running => "●",
-            TaskStatus::Completed => "✓",
-            TaskStatus::Failed => "✗",
-            TaskStatus::Skipped => "⊘",
-            TaskStatus::Cancelled => "⊗",
+            TaskStatus::Pending => symbols::PENDING,
+            TaskStatus::Running => symbols::RUNNING,
+            TaskStatus::Completed => symbols::SUCCESS,
+            TaskStatus::Failed => symbols::FAILED,
+            TaskStatus::Skipped => symbols::SKIPPED,
+            TaskStatus::Cancelled => symbols::CANCELLED,
         }
     }
 
     /// Get the colored symbol for this status.
     pub fn colored_symbol(&self) -> String {
         match self {
-            TaskStatus::Pending => "○".dimmed().to_string(),
-            TaskStatus::Running => "●".cyan().to_string(),
-            TaskStatus::Completed => "✓".green().to_string(),
-            TaskStatus::Failed => "✗".red().to_string(),
-            TaskStatus::Skipped => "⊘".yellow().to_string(),
-            TaskStatus::Cancelled => "⊗".magenta().to_string(),
+            TaskStatus::Pending => symbols::PENDING.dimmed().to_string(),
+            TaskStatus::Running => symbols::RUNNING.cyan().to_string(),
+            TaskStatus::Completed => symbols::SUCCESS.green().to_string(),
+            TaskStatus::Failed => symbols::FAILED.red().to_string(),
+            TaskStatus::Skipped => symbols::SKIPPED.yellow().to_string(),
+            TaskStatus::Cancelled => symbols::CANCELLED.magenta().to_string(),
         }
     }
 }
@@ -375,7 +378,7 @@ impl ProgressDisplay {
             }
             OutputFormat::Text => {
                 if self.config.colors {
-                    println!("{} {}", "ℹ".blue(), message);
+                    println!("{} {}", symbols::INFO.blue(), message);
                 } else {
                     println!("i {}", message);
                 }
@@ -395,7 +398,7 @@ impl ProgressDisplay {
             }
             OutputFormat::Text => {
                 if self.config.colors {
-                    println!("{} {}", "⚠".yellow(), message.yellow());
+                    println!("{} {}", symbols::WARNING.yellow(), message.yellow());
                 } else {
                     println!("! {}", message);
                 }
@@ -415,7 +418,7 @@ impl ProgressDisplay {
             }
             OutputFormat::Text => {
                 if self.config.colors {
-                    eprintln!("{} {}", "✗".red(), message.red());
+                    eprintln!("{} {}", symbols::FAILED.red(), message.red());
                 } else {
                     eprintln!("x {}", message);
                 }
@@ -443,12 +446,12 @@ mod tests {
 
     #[test]
     fn test_task_status_symbols() {
-        assert_eq!(TaskStatus::Pending.symbol(), "○");
-        assert_eq!(TaskStatus::Running.symbol(), "●");
-        assert_eq!(TaskStatus::Completed.symbol(), "✓");
-        assert_eq!(TaskStatus::Failed.symbol(), "✗");
-        assert_eq!(TaskStatus::Skipped.symbol(), "⊘");
-        assert_eq!(TaskStatus::Cancelled.symbol(), "⊗");
+        assert_eq!(TaskStatus::Pending.symbol(), symbols::PENDING);
+        assert_eq!(TaskStatus::Running.symbol(), symbols::RUNNING);
+        assert_eq!(TaskStatus::Completed.symbol(), symbols::SUCCESS);
+        assert_eq!(TaskStatus::Failed.symbol(), symbols::FAILED);
+        assert_eq!(TaskStatus::Skipped.symbol(), symbols::SKIPPED);
+        assert_eq!(TaskStatus::Cancelled.symbol(), symbols::CANCELLED);
     }
 
     #[test]

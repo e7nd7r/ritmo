@@ -38,3 +38,7 @@ dotenvy.workspace = true
 # Progress display
 indicatif = "0.17"
 colored = "2"
+
+# Output formatting
+tabled = "0.17"
+termimad = "0.30"

@@ -1,3 +1,9 @@
+pub mod handlers;
+pub mod views;
+
+// Re-export OutputFormat for use in main.rs
+pub use crate::render::OutputFormat;
+
 use clap::{Parser, Subcommand, ValueEnum};
 
 /// Orchestrator Playground CLI
@@ -15,9 +21,9 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
-    /// Output in JSON format
-    #[arg(long, global = true)]
-    pub json: bool,
+    /// Output format (human, table, json)
+    #[arg(short, long, global = true, default_value = "human")]
+    pub output: OutputFormat,
 
     /// Disable colored output
     #[arg(long, global = true)]
@@ -67,10 +73,7 @@ pub enum Commands {
     // CLIENT COMMANDS
     // ─────────────────────────────────────────────────────────────────────────────
     /// List available test DAGs
-    List {
-        #[command(flatten)]
-        mode: ExecutionModeArgs,
-    },
+    List,
 
     /// Run a DAG and watch progress
     Run {

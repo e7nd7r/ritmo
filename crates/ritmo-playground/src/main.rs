@@ -1,5 +1,6 @@
 mod cli;
 mod display;
+mod render;
 mod runner;
 
 use clap::Parser;
@@ -40,9 +41,8 @@ async fn main() -> Result<()> {
         }
 
         // Client commands
-        Commands::List { mode } => {
-            print_mode(&mode);
-            todo!("List command not yet implemented")
+        Commands::List => {
+            cli::handlers::list::execute(cli.output, cli.no_color);
         }
 
         Commands::Run { dag, payload, mode } => {
@@ -111,6 +111,8 @@ async fn main() -> Result<()> {
             todo!("Chaos command not yet implemented")
         }
     }
+
+    Ok(())
 }
 
 fn print_mode(mode: &cli::ExecutionModeArgs) {
