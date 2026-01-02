@@ -2,14 +2,16 @@
 title: "DES-008: Orchestrator Playground CLI"
 date: 2025-12-12
 status: in_progress
-iteration: 1
+iteration: 2
 author: Pergamini Team
 tags: [design, pctl, orchestrator, testing, playground, cli]
 priority: high
+epic: EPIC-005
 related_adrs: [ADR-003]
 related_designs: [DES-003, DES-005, DES-007]
 changelog:
-  - 2025-12-23 (v1): Phase 1 complete (DES008-01 to 05)
+  - 2025-01-02 (v2): Added epic field, updated Implementation Checklist nomenclature
+  - 2025-12-23 (v1.1): Phase 1 complete (DES008-01 to 05)
   - 2025-12-12 (v1): Initial design for playground CLI
 ---
 
@@ -1581,102 +1583,66 @@ message TriggerResponse {
 
 ---
 
-## Implementation Tasks
+## Implementation Checklist
 
-### Phase 1: Core Infrastructure
+**Epic:** [EPIC-005] Orchestrator Playground CLI
 
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES008-01 | Create playground crate structure | High |
-| DES008-02 | Add infrastructure/ with docker-compose (Postgres + NATS) | High |
-| DES008-03 | Implement CLI with clap (mode selection) | High |
-| DES008-04 | Implement scheduler runner (tick loop) | High |
-| DES008-05 | Implement progress display helpers | High |
+### Feature: [EPIC005-F1] Core Setup
 
-### Phase 2: CLI Mode
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC005-01 | Create playground crate structure | ✅ Done |
+| EPIC005-02 | Add infrastructure with docker-compose | ✅ Done |
+| EPIC005-03 | Implement CLI with clap | ✅ Done |
+| EPIC005-04 | Implement scheduler runner | ✅ Done |
+| EPIC005-05 | Implement progress display helpers | ✅ Done |
 
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES008-06 | Implement `list` command | High |
-| DES008-07 | Implement `run` command with progress display | High |
-| DES008-08 | Implement `status` command | High |
-| DES008-09 | Implement `resume` command | High |
-| DES008-10 | Implement `cancel` command | Medium |
-| DES008-11 | Implement `history` command | Low |
+### Feature: [EPIC005-F2] CLI Mode
 
-### Phase 3: Test DAGs
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC005-06 | Implement `list` command | ✅ Done |
+| EPIC005-07 | Implement `run` command with progress display | 📋 Planned |
+| EPIC005-08 | Implement `status` command | 📋 Planned |
+| EPIC005-09 | Implement `resume` command | 📋 Planned |
+| EPIC005-10 | Implement `cancel` command | 📋 Planned |
+| EPIC005-11 | Implement `history` command | 📋 Planned |
 
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES008-12 | Create simple_pipeline DAG (linear topology) | High |
-| DES008-13 | Create diamond DAG (parallel + join) | High |
-| DES008-14 | Create flaky_task DAG (retry testing) | High |
-| DES008-15 | Create slow_pipeline DAG (timeout testing) | High |
-| DES008-16 | Create wide_fanout DAG (concurrency) | High |
-| DES008-17 | Create typed_io DAG (`#[derive(TaskOutput)]`, `Dep<T>`) | High |
-| DES008-18 | Create infra_deps DAG (`Dep<DatabasePool>`, `Dep<HttpClient>`) | High |
-| DES008-19 | Create order_workflow DAG (trigger-activated) | High |
-| DES008-20 | Create multi_dep DAG (3+ upstream deps) | High |
-| DES008-21 | Create rollback_flow DAG (`#[rollback_task]`) | High |
+### Feature: [EPIC005-F3] Test DAGs
 
-### Phase 4: Server Mode (gRPC)
+> **Note:** Tasks will be created when feature is started.
 
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES008-22 | Define playground.proto | High |
-| DES008-23 | Implement gRPC server scaffold | High |
-| DES008-24 | Implement ScheduleDAG RPC | High |
-| DES008-25 | Implement GetStatus RPC | High |
-| DES008-26 | Implement StreamEvents RPC (streaming) | High |
-| DES008-27 | Implement CancelExecution RPC | Medium |
-| DES008-28 | Implement ResumeExecution RPC | Medium |
-| DES008-29 | Implement FireTrigger RPC | High |
-| DES008-30 | Add HTTP health/metrics endpoint | Low |
+Planned test DAGs: simple_pipeline, diamond, flaky_task, slow_pipeline, wide_fanout, typed_io, infra_deps, order_workflow, multi_dep, rollback_flow
 
-### Phase 5: Pub/Sub Mode (NATS)
+### Feature: [EPIC005-F4] Server Mode (gRPC)
 
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES008-31 | Implement NATS connection management | High |
-| DES008-32 | Implement trigger listener (subscribe) | High |
-| DES008-33 | Implement event publisher (publish) | High |
-| DES008-34 | Implement trigger → Dispatcher integration | High |
-| DES008-35 | Add docker-compose with NATS | Medium |
+> **Note:** Tasks will be created when feature is started.
 
-### Phase 6: Triggers
+Planned: gRPC server scaffold, ScheduleDAG/GetStatus/StreamEvents/CancelExecution/ResumeExecution/FireTrigger RPCs, HTTP health/metrics endpoint
 
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES008-36 | Define order.created trigger | High |
-| DES008-37 | Implement `trigger` command | High |
-| DES008-38 | Test trigger → DAG matching | High |
-| DES008-39 | Test payload transformation | High |
+### Feature: [EPIC005-F5] Pub/Sub Mode (NATS)
 
-### Phase 7: Metrics & Observability
+> **Note:** Tasks will be created when feature is started.
 
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES008-40 | Add Prometheus + Grafana to docker-compose | High |
-| DES008-41 | Implement /metrics endpoint with prometheus exporter | High |
-| DES008-42 | Add scheduler metrics (tick duration, count) | High |
-| DES008-43 | Add task/DAG execution metrics | High |
-| DES008-44 | Add trigger dispatch metrics | Medium |
-| DES008-45 | Create Grafana dashboard JSON | Medium |
+Planned: NATS connection management, trigger listener, event publisher, Dispatcher integration
 
-### Phase 8: Test Suites
+### Feature: [EPIC005-F6] Triggers
 
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES008-46 | Implement `test basic` suite | High |
-| DES008-47 | Implement `test recovery` suite (retry, rollback, resume) | High |
-| DES008-48 | Implement `test concurrency` suite | High |
-| DES008-49 | Implement `test triggers` suite | High |
-| DES008-50 | Implement `test events` suite | High |
-| DES008-51 | Implement `test versioning` suite | High |
-| DES008-52 | Implement `test storage` suite | High |
-| DES008-53 | Implement `test executor` suite | High |
-| DES008-54 | Implement `test ergonomics` suite | Medium |
-| DES008-55 | Implement chaos/stress commands | Low |
+> **Note:** Tasks will be created when feature is started.
+
+Planned: order.created trigger, `trigger` command, trigger → DAG matching tests
+
+### Feature: [EPIC005-F7] Metrics & Observability
+
+> **Note:** Tasks will be created when feature is started.
+
+Planned: Prometheus + Grafana, /metrics endpoint, scheduler/task/DAG/trigger metrics, Grafana dashboard
+
+### Feature: [EPIC005-F8] Test Suites
+
+> **Note:** Tasks will be created when feature is started.
+
+Planned test suites: basic, recovery, concurrency, triggers, events, versioning, storage, executor, ergonomics, chaos/stress
 
 ---
 

@@ -1,14 +1,16 @@
 ---
 title: "DES-005: Executor"
 date: 2025-12-10
-status: planning
-iteration: 1
+status: approved
+iteration: 8
 author: Pergamini Team
 tags: [design, pctl, orchestrator, executor, task-execution, retry, timeout]
 priority: high
+epic: EPIC-003
 related_adrs: [ADR-003]
 related_designs: [DES-003, DES-006]
 changelog:
+  - 2025-01-02 (v8): Added epic field, updated Implementation Checklist nomenclature
   - 2025-12-12 (v7): Made LocalExecutor generic over transport; added ClientConnector trait; added ChannelTransport for testing; updated execute() to non-blocking
   - 2025-12-11 (v6): Split EventTransport into ServerTransport/ClientTransport traits with internal connection management
   - 2025-12-11 (v5): Replaced ChannelTransport with WebSocketTransport for unified local/distributed transport
@@ -1163,66 +1165,56 @@ libs/orchestrator/src/
 
 ---
 
-## Implementation Tasks
+## Implementation Checklist
 
-### Transport Tasks
+**Epic:** [EPIC-003] Executor
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES005-T01 | Define ServerTransport and ClientTransport traits | High | ✅ Done |
-| DES005-T02 | Define TransportError, WorkerEvent, WorkerId types | High | ✅ Done |
-| DES005-T03 | Implement WebSocketServerTransport and WebSocketClientTransport | High | ✅ Done |
-| DES005-T04 | Unit tests for WebSocket transports | High | ✅ Done |
-| DES005-T05 | Define ClientConnector trait | High | ✅ Done |
-| DES005-T06 | Implement ChannelServerTransport and ChannelClientFactory | High | ✅ Done |
+### Feature: [EPIC003-F0] Transport Layer
 
-### Worker Tasks
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC003-F0-01 | Define ServerTransport and ClientTransport traits | ✅ Done |
+| EPIC003-F0-02 | Define TransportError, WorkerEvent, WorkerId types | ✅ Done |
+| EPIC003-F0-03 | Implement WebSocketServerTransport and WebSocketClientTransport | ✅ Done |
+| EPIC003-F0-04 | Unit tests for WebSocket transports | ✅ Done |
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES005-W01 | Define Worker struct with ClientTransport | High | ✅ Done |
-| DES005-W02 | Implement Worker::run_once() for one-shot execution | High | ✅ Done |
-| DES005-W03 | Implement Worker::run() for continuous mode | Medium | ✅ Done |
-| DES005-W04 | Unit tests for Worker | High | ✅ Done |
+### Feature: [EPIC003-F1] Executor Core
 
-### LocalExecutor Tasks
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC003-F1-01 | Create executor module structure | ✅ Done |
+| EPIC003-F1-02 | Define Executor trait with cancel_task() | ✅ Done |
+| EPIC003-F1-03 | Define ExecutorError, TaskOutcome types | ✅ Done |
+| EPIC003-F1-04 | Define ExecutorConfig, ExecutionContext with CancellationToken | ✅ Done |
+| EPIC003-F1-05 | Implement LocalExecutor with Worker and ServerTransport | ✅ Done |
+| EPIC003-F1-06 | Implement retry loop with backoff and cancellation | ✅ Done |
+| EPIC003-F1-07 | Implement timeout handling with tokio::select! | ✅ Done |
+| EPIC003-F1-08 | Implement cancel_task() for LocalExecutor | ✅ Done |
+| EPIC003-F1-09 | Implement logging and telemetry integration | ✅ Done |
+| EPIC003-F1-10 | Design and implement batch execution optimization | ✅ Done |
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES005-E01 | Create executor module structure | High | ✅ Done |
-| DES005-E02 | Define Executor trait with cancel_task() | High | ✅ Done |
-| DES005-E03 | Define ExecutorError, TaskOutcome types | High | ✅ Done |
-| DES005-E04 | Define ExecutorConfig, ExecutionContext with CancellationToken | High | ✅ Done |
-| DES005-E05 | Implement LocalExecutor with Worker and ServerTransport | High | ✅ Done |
-| DES005-E06 | Implement retry loop with backoff and cancellation | High | ✅ Done |
-| DES005-E07 | Implement timeout handling with tokio::select! | Medium | ✅ Done |
-| DES005-E08 | Implement cancel_task() for LocalExecutor | High | ✅ Done |
-| DES005-E09 | Unit tests for LocalExecutor (including cancellation) | High | ✅ Done |
-| DES005-E10 | Implement execute() for LocalExecutor | High | ✅ Done |
-| DES005-E11 | Make LocalExecutor generic over `<S: ServerTransport, C: ClientConnector>` | High | ✅ Done |
-| DES005-E12 | Add `execution_payload` to ExecutionContext | High | ✅ Done |
+### Feature: [EPIC003-F2] Worker
 
-### Scheduler Integration Tasks
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC003-F2-01 | Define Worker struct with ClientTransport | ✅ Done |
+| EPIC003-F2-02 | Implement Worker::run_once() for one-shot execution | ✅ Done |
+| EPIC003-F2-03 | Implement Worker::run() for continuous mode | ✅ Done |
+| EPIC003-F2-04 | Unit tests for Worker | ✅ Done |
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES005-S01 | Update Scheduler to be generic on Executor | High | ✅ Done |
-| DES005-S02 | Refactor LocalExecutor with generic transport | High | ✅ Done |
-| DES005-S03 | Integration tests with Scheduler | High | 📋 Planning |
-| DES005-S04 | Update lib.rs exports (executor, transport types) | Low | 📋 Planning |
+### Feature: [EPIC003-F3] Scheduler Integration
 
-### Event Flow Tasks (Critical for End-to-End)
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC003-F3-01 | Update Scheduler to be generic on Executor | ✅ Done |
+| EPIC003-F3-02 | Implement tick() with Executor integration | ✅ Done |
+| EPIC003-F3-03 | Integration tests with Scheduler | ✅ Done |
+| EPIC003-F3-04 | Implement Scheduler cancellation support | ✅ Done |
+| EPIC003-F3-05 | Update lib.rs exports | ✅ Done |
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES003-06 | Scheduler receives events from Executor via `event_rx` | High | 📋 Planning |
-| DES003-06 | Process TaskCompleted → transition task to Completed | High | 📋 Planning |
-| DES003-06 | Process TaskFailed → handle retry or final failure | High | 📋 Planning |
-| DES003-06 | Emit DAG-level events (DagStarted, DagCompleted, DagFailed) | High | 📋 Planning |
+### Feature: [EPIC003-F4] K8s Executor
 
-**Note:** DES003-06 is tracked in Trello: [Implement Scheduler Event Emission](https://trello.com/c/XSiqIn7c)
-
-**Note:** K8sExecutor tasks are defined in [DES-006](./006-k8s-executor.md).
+See [DES-006: K8sExecutor](./006-k8s-executor.md) for implementation details.
 
 ---
 

@@ -1,13 +1,16 @@
 ---
 title: "DES-009: Scheduler Transactional State Updates"
 date: 2025-12-13
-status: in-progress
-iteration: 1
+status: complete
+iteration: 3
 author: Pergamini Team
 tags: [design, pctl, orchestrator, scheduler, transactions, crash-recovery, consistency, task-attempts]
 priority: high
+epic: EPIC-002
+feature: EPIC002-F1
 related_designs: [DES-003]
 changelog:
+  - 2025-01-02 (v3): Added epic/feature fields, updated Implementation Checklist nomenclature
   - 2025-12-14 (v2): Added Retry Model clarification - Scheduler owns retry decisions; added RetryPending status
   - 2025-12-13 (v1): Initial design for transactional updates, task attempt tracking, and startup verification
 ---
@@ -936,69 +939,19 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
 
 ---
 
-## Implementation Tasks
+## Implementation Checklist
 
-Each phase will be implemented as a separate PR.
+**Epic:** [EPIC-002] Scheduler
+**Feature:** [EPIC002-F1] Transactional State
 
-### DES009-P1: Data Model
-
-**Branch:** `feat/des009-p1-data-model`
-
-- [ ] Add `TaskAttempt` struct and `AttemptStatus` enum
-- [ ] Add `TASK_ATTEMPTS_COLLECTION` constant
-- [ ] Update `TaskState` to reference current attempt
-- [ ] Update `Event` variants to include `attempt_id`
-
-### DES009-P2: Event Acknowledgment
-
-**Branch:** `feat/des009-p2-event-acknowledgment`
-
-**Worker State Machine:**
-- [ ] Add `WorkerMode` enum (OneShot, Continuous)
-- [ ] Add `WorkerConfig` struct with ack timeout/retry settings
-- [ ] Add `WorkerState` enum with all execution states
-- [ ] Implement state transition logic in `Worker::run()`
-- [ ] Implement `handle_awaiting_*_ack` methods with timeout and retry
-
-**Transport Modifications:**
-- [ ] Add `EventAck` variant to `Event` enum
-- [ ] Add `request_id` field to lifecycle events for ack correlation
-- [ ] Enable bidirectional channel transport (Worker can receive events)
-- [ ] Update `ChannelClientTransport::recv()` to return event stream
-
-**Executor Changes:**
-- [ ] Wrap incoming events in `AcknowledgedEvent` when forwarding to Scheduler
-- [ ] Send `EventAck` back to Worker via transport after receiving ack from Scheduler
-
-**Scheduler Changes:**
-- [ ] Update `process_events()` to handle `AcknowledgedEvent`
-- [ ] Send ack via `ack_tx` after transaction commit
-
-### DES009-P3: Transactional Updates
-
-**Branch:** `feat/des009-p3-transactional-updates`
-
-- [ ] Refactor `handle_task_started` - create attempt, tx, ack
-- [ ] Refactor `handle_task_completed` - update attempt, tx, ack
-- [ ] Refactor `handle_task_failed` - update attempt, tx, ack
-- [ ] Update `tick()` dispatch to create TaskAttempt
-
-### DES009-P4: Verification
-
-**Branch:** `feat/des009-p4-verification`
-
-- [ ] Add `VerificationReport` and related structs
-- [ ] Add `verify_and_repair()` method
-- [ ] Handle orphaned attempts (Dispatched/Running on startup)
-
-### DES009-P5: Testing
-
-**Branch:** `feat/des009-p5-testing`
-
-- [ ] Add tests for TaskAttempt lifecycle
-- [ ] Add tests for idempotent event handling
-- [ ] Add tests for verification and repair
-- [ ] Add tests for ack retry behavior
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC002-F1-01 | Data Model | ✅ Done |
+| EPIC002-F1-02 | Event Acknowledgment | ✅ Done |
+| EPIC002-F1-03 | Worker State Machine Implementation | ✅ Done |
+| EPIC002-F1-04 | Transactional Updates | ✅ Done |
+| EPIC002-F1-05 | Verification | ✅ Done |
+| EPIC002-F1-06 | Testing | ✅ Done |
 
 ---
 

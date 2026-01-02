@@ -2,14 +2,17 @@
 title: "DES-003: Scheduler"
 date: 2025-12-08
 status: completed
-iteration: 2
+iteration: 8
 author: Pergamini Team
 tags: [design, pctl, orchestrator, scheduler, dag, dependency-resolution, versioning]
 priority: high
+epic: EPIC-002
+feature: EPIC002-F0
 related_adrs: [ADR-003]
 related_designs: [DES-001, DES-002, DES-004, DES-009]
 testing_doc: 003-scheduler-testing.md
 changelog:
+  - 2025-01-02 (v8): Added epic/feature fields, updated Implementation Checklist nomenclature
   - 2025-12-14 (v7): Retry model clarification - Scheduler owns retry decisions; added RetryPending and Scheduled to TaskStatus; removed will_retry from TaskFailed event
   - 2025-12-10 (v6): Implementation complete - all 17 tasks done; updated schema types to use BTreeMap for deterministic serialization
   - 2025-12-09 (v5): Added DES003-16 task-level idempotency; updated DES003-13 with re-run strategy requiring idempotency or rollback
@@ -2100,27 +2103,31 @@ loop {
 
 ---
 
-## Implementation Tasks
+## Implementation Checklist
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES003-01 | Core Scheduler struct and config | High | ✅ Done |
-| DES003-02 | State types (DagExecution, TaskState) | High | ✅ Done |
-| DES003-03 | Execution loop and dependency resolution | High | ✅ Done |
-| DES003-04 | DAG-level retry and rollback coordination | Medium | ✅ Done |
-| DES003-05 | Recovery (resume incomplete DAGs) | Medium | ✅ Done |
-| DES003-06 | Event emission (TaskMessage) | Medium | ✅ Done |
-| DES003-07 | DagRegistry and version resolution | High | ✅ Done |
-| DES003-08 | Compatibility validation (task name checks) | High | ✅ Done |
-| DES003-09 | Task graph snapshot testing infrastructure | Medium | ✅ Done |
-| DES003-10 | Deprecation marker support in `#[task]` macro | Low | ✅ Done |
-| DES003-11 | Active execution protection | Medium | ✅ Done |
-| DES003-12 | Result schema validation on resume | Medium | ✅ Done |
-| DES003-13 | ResumePolicy with re-run support | Low | ✅ Done |
-| DES003-14 | Integration tests | High | ✅ Done |
-| DES003-15 | Main Scheduler public API (schedule, tick, run) | High | ✅ Done |
-| DES003-16 | Task-level idempotency and rollback validation | High | ✅ Done |
-| DES003-17 | Add output_schema to task graph snapshots | Medium | ✅ Done |
+**Feature:** [EPIC002-F0] Scheduler Core
+
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC002-F0-01 | Core Scheduler struct and config | ✅ Done |
+| EPIC002-F0-02 | State types (DagExecution, TaskState) | ✅ Done |
+| EPIC002-F0-03 | Execution loop and dependency resolution | ✅ Done |
+| EPIC002-F0-04 | DAG-level retry and rollback coordination | ✅ Done |
+| EPIC002-F0-05 | Recovery (resume incomplete DAGs) | ✅ Done |
+| EPIC002-F0-06 | Event emission integration | ✅ Done |
+| EPIC002-F0-07 | DagRegistry and version resolution | ✅ Done |
+| EPIC002-F0-08 | Compatibility validation (task name checks) | ✅ Done |
+| EPIC002-F0-09 | Task graph snapshot testing infrastructure | ✅ Done |
+| EPIC002-F0-10 | Deprecation marker support in #[task] macro | ✅ Done |
+| EPIC002-F0-11 | Active execution protection | ✅ Done |
+| EPIC002-F0-12 | Result schema validation on resume | ✅ Done |
+| EPIC002-F0-13 | ResumePolicy with re-run support | ✅ Done |
+| EPIC002-F0-14 | Integration tests | ✅ Done |
+| EPIC002-F0-15 | Main Scheduler public API (schedule, tick, run) | ✅ Done |
+| EPIC002-F0-16 | Task-level idempotency and rollback validation | ✅ Done |
+| EPIC002-F0-17 | Add output_schema to task graph snapshots | ✅ Done |
+| EPIC002-F0-18 | Implement Scheduler Event Emission | ✅ Done |
+| EPIC002-F0-19 | Integrate assemble_task_input into scheduler | ⏳ Pending |
 
 ### Implementation Summary
 

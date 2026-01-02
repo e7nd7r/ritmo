@@ -2,12 +2,15 @@
 title: "DES-003-T: Scheduler Testing Scenarios"
 date: 2025-12-08
 status: completed
-iteration: 1
+iteration: 4
 author: Pergamini Team
 tags: [design, pctl, orchestrator, scheduler, testing, integration-tests]
 priority: high
+epic: EPIC-002
+feature: EPIC002-F0
 related_designs: [DES-003]
 changelog:
+  - 2025-01-02 (v4): Added epic/feature fields
   - 2025-12-10 (v3): Implementation complete - 321+ tests covering all scenarios
   - 2025-12-09 (v2): Added always_rerun and rerun_on_schema_mismatch test scenarios
   - 2025-12-08 (v1): Initial testing scenarios document

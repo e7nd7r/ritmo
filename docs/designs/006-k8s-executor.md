@@ -2,13 +2,16 @@
 title: "DES-006: K8sExecutor"
 date: 2025-12-10
 status: planning
-iteration: 1
+iteration: 8
 author: Pergamini Team
 tags: [design, pctl, orchestrator, executor, kubernetes, k8s, operator, jobs]
 priority: high
+epic: EPIC-003
+feature: EPIC003-F4
 related_adrs: [ADR-003]
 related_designs: [DES-005]
 changelog:
+  - 2025-01-02 (v8): Added epic/feature fields, updated Implementation Checklist nomenclature
   - 2025-12-10 (v7): Decided Q6 - Axum-style DI with FromDeps trait and Dep<T> extractor
   - 2025-12-10 (v6): Decided Q5 - Payload via EventTransport
   - 2025-12-10 (v5): Decided Q4 - Executor-level retries only (no K8s backoffLimit)
@@ -656,65 +659,70 @@ serviceAccountName: my-app-worker  # For cloud IAM (IRSA, Workload Identity)
 
 ---
 
-## Implementation Tasks
+## Implementation Checklist
+
+**Epic:** [EPIC-003] Executor
+**Feature:** [EPIC003-F4] K8s Executor
 
 ### Design Decisions (Complete)
 
-| Task | Description | Status |
-|------|-------------|--------|
-| DES006-D01 | Worker image architecture | ✅ Single binary, multi-mode |
-| DES006-D02 | Result/error retrieval | ✅ EventTransport trait (see DES-005) |
-| DES006-D03 | Operator vs direct Job management | ✅ Direct Job management |
-| DES006-D04 | Retry handling | ✅ Executor-level only (backoffLimit: 0) |
-| DES006-D05 | Task payload passing | ✅ Via EventTransport events |
-| DES006-D06 | Dependency injection | ✅ Axum-style FromDeps (see DES-007) |
+| Decision | Description | Resolution |
+|----------|-------------|------------|
+| Q1 | Worker image architecture | Single binary, multi-mode |
+| Q2 | Result/error retrieval | EventTransport trait (see DES-005) |
+| Q3 | Operator vs direct Job management | Direct Job management |
+| Q4 | Retry handling | Executor-level only (backoffLimit: 0) |
+| Q5 | Task payload passing | Via EventTransport events |
+| Q6 | Dependency injection | Axum-style FromDeps (see DES-007) |
 
-### Implementation Tasks
+### Planned Tasks
+
+> **Note:** Tasks will be created in Trello when this feature is started. Proposed task breakdown:
 
 #### K8sExecutor Core
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES006-01 | Define K8sExecutorConfig struct | High | 📋 Planning |
-| DES006-02 | Define K8sExecutor<T: EventTransport> struct | High | 📋 Planning |
-| DES006-03 | Implement Executor trait for K8sExecutor | High | 📋 Planning |
-| DES006-04 | Define RunningJob tracking struct | High | 📋 Planning |
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC003-F4-01 | Define K8sExecutorConfig struct | 📋 Planned |
+| EPIC003-F4-02 | Define K8sExecutor<T: EventTransport> struct | 📋 Planned |
+| EPIC003-F4-03 | Implement Executor trait for K8sExecutor | 📋 Planned |
+| EPIC003-F4-04 | Define RunningJob tracking struct | 📋 Planned |
 
 #### Job Management
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES006-05 | Implement build_job_spec() | High | 📋 Planning |
-| DES006-06 | Implement create_job() with kube-rs | High | 📋 Planning |
-| DES006-07 | Implement poll_job_status() | High | 📋 Planning |
-| DES006-08 | Implement delete_job() for cleanup | High | 📋 Planning |
-| DES006-09 | Implement cancel_task() (delete Job) | High | 📋 Planning |
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC003-F4-05 | Implement build_job_spec() | 📋 Planned |
+| EPIC003-F4-06 | Implement create_job() with kube-rs | 📋 Planned |
+| EPIC003-F4-07 | Implement poll_job_status() | 📋 Planned |
+| EPIC003-F4-08 | Implement delete_job() for cleanup | 📋 Planned |
+| EPIC003-F4-09 | Implement cancel_task() (delete Job) | 📋 Planned |
 
 #### Event Integration
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES006-10 | Implement TaskAssigned event publishing | High | 📋 Planning |
-| DES006-11 | Implement TaskCompleted/TaskFailed event handling | High | 📋 Planning |
-| DES006-12 | Implement GrpcTransport | High | 📋 Planning |
-| DES006-13 | Implement KafkaTransport (optional) | Low | 📋 Planning |
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC003-F4-10 | Implement TaskAssigned event publishing | 📋 Planned |
+| EPIC003-F4-11 | Implement TaskCompleted/TaskFailed event handling | 📋 Planned |
+| EPIC003-F4-12 | Implement GrpcTransport | 📋 Planned |
+| EPIC003-F4-13 | Implement KafkaTransport (optional) | 📋 Planned |
 
 #### Worker Binary
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES006-14 | Add --mode worker CLI argument | High | 📋 Planning |
-| DES006-15 | Implement worker main loop | High | 📋 Planning |
-| DES006-16 | Implement worker dependency construction from env | High | 📋 Planning |
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC003-F4-14 | Add --mode worker CLI argument | 📋 Planned |
+| EPIC003-F4-15 | Implement worker main loop | 📋 Planned |
+| EPIC003-F4-16 | Implement worker dependency construction from env | 📋 Planned |
 
 #### Tests
 
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES006-17 | Unit tests for K8sExecutor | High | 📋 Planning |
-| DES006-18 | Unit tests for Job spec generation | High | 📋 Planning |
-| DES006-19 | Integration tests with kind cluster | Medium | 📋 Planning |
-| DES006-20 | Document worker image requirements | Medium | 📋 Planning |
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC003-F4-17 | Unit tests for K8sExecutor | 📋 Planned |
+| EPIC003-F4-18 | Unit tests for Job spec generation | 📋 Planned |
+| EPIC003-F4-19 | Integration tests with kind cluster | 📋 Planned |
+| EPIC003-F4-20 | Document worker image requirements | 📋 Planned |
 
 ---
 

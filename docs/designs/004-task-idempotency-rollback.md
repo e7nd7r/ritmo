@@ -1,18 +1,20 @@
 ---
-title: "DES003-16: Task-Level Idempotency and Rollback"
+title: "DES-004: Task-Level Idempotency and Rollback"
 date: 2025-12-09
 status: approved
-iteration: 1
+iteration: 2
 author: Pergamini Team
 tags: [design, pctl, orchestrator, idempotency, rollback, macros]
 priority: high
+epic: EPIC-002
 related_adrs: [ADR-003]
 related_designs: [DES-001]
 changelog:
+  - 2025-01-02 (v2): Added epic field, updated Implementation Checklist nomenclature
   - 2025-12-09 (v1): Initial design for task-level idempotency and rollback_task macro
 ---
 
-# DES003-16: Task-Level Idempotency and Rollback
+# DES-004: Task-Level Idempotency and Rollback
 
 ## Overview
 
@@ -433,18 +435,18 @@ pub async fn delete_s3_bucket(ctx: &ProvisionDag, events: EventSender) -> TaskRe
 
 ## Implementation Checklist
 
-| # | Task | Status |
-|---|------|--------|
-| 1 | Create `#[rollback_task]` macro | Pending |
-| 2 | Add `rollback` attribute to `#[task]` macro | Pending |
-| 3 | Add compile-time validation in `#[task]` | Pending |
-| 4 | Add `is_rollback_only` to TaskRegistration | Pending |
-| 5 | Add `is_rollback_only` to Task struct | Pending |
-| 6 | Update TaskState with new fields | Pending |
-| 7 | Update scheduler orchestration logic | Pending |
-| 8 | Update DAG validation | Pending |
-| 9 | Update integration tests | Pending |
-| 10 | Update DES-001 documentation | Pending |
+**Epic:** [EPIC-002] Scheduler
+**Feature:** [EPIC002-F2] Rollback Orchestration
+
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC002-F2-01 | Type & State Changes | ✅ Done |
+| EPIC002-F2-02 | Macro Compile-Time Validation | ✅ Done |
+| EPIC002-F2-03 | Phase 1 - Task-Level Rollback | ✅ Done |
+| EPIC002-F2-04 | Phase 2 - DAG-Level Rollback Status | ✅ Done |
+| EPIC002-F2-05 | Phase 3 - Inverse DAG Construction | ✅ Done |
+| EPIC002-F2-06 | Phase 4 - DAG-Level Rollback Execution | ✅ Done |
+| EPIC002-F2-07 | Phase 5 - Export Orchestration Functions | ✅ Done |
 
 ---
 

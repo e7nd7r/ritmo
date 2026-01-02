@@ -1,14 +1,17 @@
 ---
 title: "DES-011: Scheduler Cancellation"
 date: 2025-12-15
-status: in_progress
-iteration: 1
+status: completed
+iteration: 4
 author: Pergamini Team
 tags: [design, pctl, orchestrator, scheduler, cancellation]
 priority: high
+epic: EPIC-002
+feature: EPIC002-F3
 related_adrs: [ADR-003]
 related_designs: [DES-005, DES-010]
 changelog:
+  - 2025-01-02 (v4): Added epic/feature fields, updated Implementation Checklist nomenclature
   - 2025-12-16 (v3): Transport-based cancellation signaling - CancellationToken not serializable
   - 2025-12-15 (v2): Consolidated tasks into 3 Trello cards, resolved open questions
   - 2025-12-15 (v1): Initial design - extracted from DES-005 cancellation model
@@ -588,16 +591,19 @@ impl SchedulerConfig {
 
 ---
 
-## Implementation Tasks
+## Implementation Checklist
 
-| Task ID | Description | Trello | Status |
-|---------|-------------|--------|--------|
-| DES011-01 | Add cancellation types and config | [#120](https://trello.com/c/LFiYRYox) | Done |
-| DES011-02 | Implement transport-based cancellation signaling | [#121](https://trello.com/c/WYpyId9p) | In Progress |
-| DES011-03 | Implement Scheduler::cancel() and tick() handling | TBD | Planning |
-| DES011-04 | Add cancellation tests | [#122](https://trello.com/c/sfhJz87C) | Planning |
+**Epic:** [EPIC-002] Scheduler
+**Feature:** [EPIC002-F3] Cancellation
 
-### DES011-01: Add cancellation types and config ✅
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC002-F3-01 | Add cancellation types and config | ✅ Done |
+| EPIC002-F3-02 | Implement transport-based cancellation signaling | ✅ Done |
+| EPIC002-F3-03 | Implement Scheduler::cancel() and tick() handling | ✅ Done |
+| EPIC002-F3-04 | Add cancellation tests | ✅ Done |
+
+### EPIC002-F3-01: Add cancellation types and config ✅
 
 **Scope:**
 - Add `TaskStatus::Cancelled` variant
@@ -609,7 +615,7 @@ impl SchedulerConfig {
 
 **Files:** `state.rs`, `events.rs`, `scheduler/config.rs`, `scheduler/error.rs`
 
-### DES011-02: Implement transport-based cancellation signaling
+### EPIC002-F3-02: Implement transport-based cancellation signaling
 
 **Scope:**
 - Add `Event::TaskCancel` variant to events.rs
@@ -627,7 +633,7 @@ impl SchedulerConfig {
 - `executor/local.rs` - Update `RunningTask`, implement `signal_cancellation()`
 - `worker/execution.rs` - Update `handle_executing()` with select! and token
 
-### DES011-03: Implement Scheduler::cancel() and tick() handling
+### EPIC002-F3-03: Implement Scheduler::cancel() and tick() handling
 
 **Scope:**
 - Implement `Scheduler::cancel()` method with two-phase cancellation:
@@ -641,7 +647,7 @@ impl SchedulerConfig {
 
 **Files:** `scheduler/mod.rs` or new `scheduler/cancellation.rs`, `scheduler/execution.rs`
 
-### DES011-04: Add cancellation tests
+### EPIC002-F3-04: Add cancellation tests
 
 **Scope:**
 - Unit tests for `Event::TaskCancel` serialization
@@ -658,15 +664,15 @@ impl SchedulerConfig {
 
 | File | Changes | Task |
 |------|---------|------|
-| `libs/orchestrator/src/state.rs` | Add `TaskStatus::Cancelled`, `DagStatus::Cancelling` | DES011-01 ✅ |
-| `libs/orchestrator/src/events.rs` | Add `Event::DagCancelled`, `Event::TaskCancel`, update `EventSender` | DES011-01 ✅, DES011-02 |
-| `libs/orchestrator/src/scheduler/config.rs` | Add `cancellation_grace_period` | DES011-01 ✅ |
-| `libs/orchestrator/src/scheduler/error.rs` | Add `NotCancellable` error | DES011-01 ✅ |
-| `libs/orchestrator/src/executor/mod.rs` | Add `signal_cancellation()` to trait | DES011-02 |
-| `libs/orchestrator/src/executor/local.rs` | Update `RunningTask`, implement `signal_cancellation()` | DES011-02 |
-| `libs/orchestrator/src/worker/execution.rs` | Update `handle_executing()` with select! and cancellation handling | DES011-02 |
-| `libs/orchestrator/src/scheduler/mod.rs` | Add `cancel()` method | DES011-03 |
-| `libs/orchestrator/src/scheduler/execution.rs` | Handle `Cancelling` in `tick()` | DES011-03 |
+| `libs/orchestrator/src/state.rs` | Add `TaskStatus::Cancelled`, `DagStatus::Cancelling` | EPIC002-F3-01 ✅ |
+| `libs/orchestrator/src/events.rs` | Add `Event::DagCancelled`, `Event::TaskCancel`, update `EventSender` | EPIC002-F3-01 ✅, EPIC002-F3-02 ✅ |
+| `libs/orchestrator/src/scheduler/config.rs` | Add `cancellation_grace_period` | EPIC002-F3-01 ✅ |
+| `libs/orchestrator/src/scheduler/error.rs` | Add `NotCancellable` error | EPIC002-F3-01 ✅ |
+| `libs/orchestrator/src/executor/mod.rs` | Add `signal_cancellation()` to trait | EPIC002-F3-02 ✅ |
+| `libs/orchestrator/src/executor/local.rs` | Update `RunningTask`, implement `signal_cancellation()` | EPIC002-F3-02 ✅ |
+| `libs/orchestrator/src/worker/execution.rs` | Update `handle_executing()` with select! and cancellation handling | EPIC002-F3-02 ✅ |
+| `libs/orchestrator/src/scheduler/mod.rs` | Add `cancel()` method | EPIC002-F3-03 ✅ |
+| `libs/orchestrator/src/scheduler/execution.rs` | Handle `Cancelling` in `tick()` | EPIC002-F3-03 ✅ |
 
 ---
 

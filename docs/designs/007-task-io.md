@@ -2,13 +2,16 @@
 title: "DES-007: Task Input/Output Model"
 date: 2025-12-10
 status: complete
-iteration: 1
+iteration: 13
 author: Pergamini Team
 tags: [design, pctl, orchestrator, tasks, payload, input, output]
 priority: high
+epic: EPIC-004
+feature: EPIC004-F0
 related_adrs: [ADR-003]
 related_designs: [DES-005, DES-006]
 changelog:
+  - 2025-01-02 (v13): Added epic/feature fields, updated Implementation Checklist nomenclature
   - 2025-12-11 (v12): Marked all implementation tasks as complete; status changed to complete
   - 2025-12-10 (v11): Simplified dispatch API - dag_name via impl ToString (supports &str, String, enums)
   - 2025-12-10 (v10): Added TriggerReceiver trait for pluggable trigger receiving
@@ -1186,86 +1189,53 @@ pub struct TaskRegistration {
 
 ---
 
-## Implementation Tasks
+## Implementation Checklist
+
+**Epic:** [EPIC-004] Task Model
+**Feature:** [EPIC004-F0] Input/Output Model
 
 ### Design Decisions (Complete)
 
-| Task | Description | Status |
-|------|-------------|--------|
-| DES007-D01 | Decide merge strategy for dependency outputs | ✅ Namespaced by task name |
-| DES007-D02 | Decide initial input source for root tasks | ✅ Trigger abstraction |
-| DES007-D03 | Decide root task input structure | ✅ `_trigger_*`, `_dag`, `_ctx` |
-| DES007-D04 | Decide schema derivation approach | ✅ Derive from output type |
-| DES007-D05 | Decide input deserialization error handling | ✅ Adapt existing validation |
+| Decision | Description | Resolution |
+|----------|-------------|------------|
+| Q1 | Merge strategy for dependency outputs | Namespaced by task name |
+| Q2 | Initial input source for root tasks | Trigger abstraction |
+| Q3 | Root task input structure | `_trigger_*`, `_dag`, `_ctx` |
+| Q4 | Schema derivation approach | Derive from output type |
+| Q5 | Input deserialization error handling | Adapt existing validation |
 
 ### Implementation Tasks
 
-#### Core Types
-
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES007-01 | Define `Trigger` trait with Input/Output types | High | ✅ Done |
-| DES007-02 | Define `TriggerContext` and `TriggerError` | High | ✅ Done (in DES007-01) |
-| DES007-03 | Define `Dispatcher` struct with trigger channel | High | ✅ Done |
-| DES007-04 | Define `TaskContext<D>` struct (replaces `&D`) | High | ✅ Done |
-| DES007-05 | Define `Input<T>` extractor with `FromTaskContext` trait | High | ✅ Done |
-| DES007-06 | Define `TaskResult<T>` type alias | High | ✅ Done |
-
-#### Dispatch Transport
-
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES007-24 | Define `DispatchTransport` trait | High | ✅ Done |
-| DES007-25 | Implement `ChannelDispatch` transport | High | ✅ Done |
-| DES007-26 | Make `Dispatcher` generic over `DispatchTransport` | High | ✅ Done |
-| DES007-27 | Implement `GrpcDispatch` transport (future) | Low | 📋 Planning |
-
-#### Trigger Receiver
-
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES007-28 | Define `TriggerReceiver` trait | High | ✅ Done |
-| DES007-29 | Implement `NoTriggerReceiver` (default) | High | ✅ Done |
-| DES007-30 | Implement `ChannelTriggerReceiver` | High | ✅ Done |
-| DES007-31 | Make `Scheduler` generic over `TriggerReceiver` | High | ✅ Done |
-| DES007-32 | Implement `GrpcTriggerReceiver` (future) | Low | 📋 Planning |
-
-#### Dependency Injection
-
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES007-07 | Define `FromDeps<S>` trait (Axum-style) | High | ✅ Done |
-| DES007-08 | Define `Dep<T>` extractor | High | ✅ Done |
-| DES007-09 | Implement `FromDeps` for common types | Medium | ✅ Done |
-
-#### Proc Macros
-
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES007-10 | Create `#[derive(TaskOutput)]` macro for schema derivation | High | ✅ Done |
-| DES007-11 | Create `#[derive(TriggerOutput)]` macro | High | ✅ Done |
-| DES007-12 | Update `#[task]` macro for new signature | High | ✅ Done |
-| DES007-13 | Update `#[dag]` macro with `triggers = [...]` | High | ✅ Done |
-| DES007-14 | Remove `output_schema = {...}` DSL support | Medium | ✅ Done |
-
-#### Scheduler Integration
-
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES007-15 | Add trigger receiver to Scheduler | High | ✅ Done |
-| DES007-16 | Implement trigger → DAG matching | High | ✅ Done |
-| DES007-17 | Implement input assembly from dependency outputs | High | ✅ Done |
-| DES007-18 | Add `validate_input_schemas()` function | High | ✅ Done |
-
-#### Tests
-
-| Task | Description | Priority | Status |
-|------|-------------|----------|--------|
-| DES007-19 | Unit tests for `Input<T>` extractor | High | ✅ Done |
-| DES007-20 | Unit tests for `Dep<T>` extractor | High | ✅ Done |
-| DES007-21 | Unit tests for trigger dispatch | High | ✅ Done |
-| DES007-22 | Integration tests with full DAG flow | High | ✅ Done |
-| DES007-23 | Schema validation tests | Medium | ✅ Done |
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC004-F0-01 | Define Trigger trait with Input/Output types | ✅ Done |
+| EPIC004-F0-02 | Define TriggerContext and TriggerError | ✅ Done |
+| EPIC004-F0-03 | Define Dispatcher struct with trigger channel | ✅ Done |
+| EPIC004-F0-04 | Define TaskContext<D> struct | ✅ Done |
+| EPIC004-F0-05 | Define Input<T> extractor with FromTaskContext | ✅ Done |
+| EPIC004-F0-06 | Define TaskResult<T> type alias | ✅ Done |
+| EPIC004-F0-07 | Define FromDeps<S> trait (Axum-style) | ✅ Done |
+| EPIC004-F0-08 | Define Dep<T> extractor | ✅ Done |
+| EPIC004-F0-09 | Implement FromDeps for common types | ✅ Done |
+| EPIC004-F0-10 | Create #[derive(TaskOutput)] macro | ✅ Done |
+| EPIC004-F0-11 | Create #[derive(TriggerOutput)] macro | ✅ Done |
+| EPIC004-F0-12 | Update #[task] macro for new signature | ✅ Done |
+| EPIC004-F0-13 | Update #[dag] macro with triggers | ✅ Done |
+| EPIC004-F0-14 | Remove output_schema DSL support | ✅ Done |
+| EPIC004-F0-15 | Add trigger channel to Scheduler | ✅ Done |
+| EPIC004-F0-16 | Implement trigger → DAG matching | ✅ Done |
+| EPIC004-F0-17 | Implement input assembly from dependencies | ✅ Done |
+| EPIC004-F0-18 | Add validate_input_schemas() function | ✅ Done |
+| EPIC004-F0-19 | Unit tests for Input<T> extractor | ✅ Done |
+| EPIC004-F0-20 | Unit tests for Dep<T> extractor | ✅ Done |
+| EPIC004-F0-21 | Unit tests for trigger dispatch | ✅ Done |
+| EPIC004-F0-22 | Integration tests with full DAG flow | ✅ Done |
+| EPIC004-F0-23 | Schema validation tests | ✅ Done |
+| EPIC004-F0-24 | Define DispatchTransport trait | ✅ Done |
+| EPIC004-F0-25 | Implement ChannelDispatch transport | ✅ Done |
+| EPIC004-F0-26 | Make Dispatcher generic over DispatchTransport | ✅ Done |
+| EPIC004-F0-27 | Enforce non-empty triggers array in #[dag] macro | 📋 Planned |
+| EPIC004-F0-28 | Wire up Dep<T> extractors from DAG to Worker | ✅ Done |
 
 ---
 

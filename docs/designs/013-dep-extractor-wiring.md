@@ -1,16 +1,19 @@
 ---
 title: "DES-013: Wire Dep<T> Extractors from DAG to Worker"
 date: 2025-12-19
-status: implemented
-iteration: 1
+status: completed
+iteration: 2
 author: Pergamini Team
 tags: [design, orchestrator, extractors, dependency-injection, worker]
 priority: high
+epic: EPIC-004
+feature: EPIC004-F2
 related_adrs: [ADR-003]
 related_designs: [DES-007, DES-012]
 changelog:
-  - 2025-12-23 (v1): Implementation complete (PR #149, #156, #157)
-  - 2025-12-21 (v1): Design approved
+  - 2025-01-02 (v2): Added epic/feature fields, updated Implementation Checklist nomenclature
+  - 2025-12-23 (v1.2): Implementation complete (PR #149, #156, #157)
+  - 2025-12-21 (v1.1): Design approved
   - 2025-12-19 (v1): Initial design
 ---
 
@@ -737,20 +740,21 @@ async fn test_dep_extraction_full_flow() {
 
 ---
 
-## Implementation Tasks
+## Implementation Checklist
 
-| Task | Priority | Estimate |
-|------|----------|----------|
-| Add `state` attribute to `#[dag]` macro | High | Small |
-| Generate `HasWorkerState` impl in dag macro | High | Small |
-| Add `worker_state` to `ExecutionContext` | High | Small |
-| Add state to `Worker` struct | High | Small |
-| Pass state in `handle_executing` | High | Small |
-| Generate `Dep<T>` extraction in task macro | High | Medium |
-| Update rollback_task macro | Medium | Small |
-| Add compile-time error for missing state | Medium | Small |
-| Integration tests | High | Medium |
-| Documentation updates | Low | Small |
+**Epic:** [EPIC-004] Task Model
+**Feature:** [EPIC004-F2] Dep<T> Extractors
+
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC004-F2-01 | Add `state` attribute to `#[dag]` macro | ✅ Done |
+| EPIC004-F2-02 | Add `worker_state` to ExecutionContext | ✅ Done |
+| EPIC004-F2-03 | Add state to Worker struct | ✅ Done |
+| EPIC004-F2-04 | Generate Dep<T> extraction in task macro | ✅ Done |
+| EPIC004-F2-05 | Update rollback_task macro for Dep<T> | ✅ Done |
+| EPIC004-F2-06 | Add HasWorkerState trait | ✅ Done |
+| EPIC004-F2-07 | Add #[derive(FromDeps)] macro | ✅ Done |
+| EPIC004-F2-08 | Integration tests for Dep<T> extraction | ✅ Done |
 
 ---
 

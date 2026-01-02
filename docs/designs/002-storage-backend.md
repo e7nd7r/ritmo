@@ -2,14 +2,17 @@
 title: "DES-002: Storage Backend"
 date: 2025-12-08
 status: planning
-iteration: 1
+iteration: 2
 author: Pergamini Team
 tags: [design, pctl, orchestrator, storage, backend, trait, postgres, redis]
 priority: high
+epic: EPIC-001
+feature: EPIC001-F1
 related_adrs: [ADR-003]
 changelog:
-  - 2025-12-08 (v1): Initial design for abstract storage backend
+  - 2025-01-02 (v2): Added epic/feature fields, updated Implementation Checklist nomenclature
   - 2025-12-08 (v1.1): Added AsyncFnOnce investigation results and test references
+  - 2025-12-08 (v1): Initial design for abstract storage backend
 ---
 
 # DES-002: Storage Backend
@@ -1220,20 +1223,16 @@ async fn test_query_with_filter() {
 
 ---
 
-## Implementation Tasks
+## Implementation Checklist
 
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES002-01 | Core trait and error types | High |
-| DES002-02 | Transaction handle and scoped pattern | High |
-| DES002-03 | Lock guard implementation | High |
-| DES002-04 | Filter types and query builder | Medium |
-| DES002-05 | InMemoryBackend implementation | High |
-| DES002-06 | PostgresBackend implementation | High |
-| DES002-07 | Integration tests | High |
+**Feature:** [EPIC001-F1] Storage Backend
 
-### Future Tasks
-
-| Task | Description | Priority |
-|------|-------------|----------|
-| DES002-F1 | RedisBackend implementation | Low (implement when needed) |
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC001-F1-01 | Core trait and error types | ✅ Done |
+| EPIC001-F1-02 | Transaction handle and scoped pattern | ✅ Done |
+| EPIC001-F1-03 | Lock guard implementation | ✅ Done |
+| EPIC001-F1-04 | Filter types and query builder | ✅ Done |
+| EPIC001-F1-05 | InMemoryBackend implementation | ✅ Done |
+| EPIC001-F1-06 | PostgresBackend implementation | ✅ Done |
+| EPIC001-F1-07 | Integration tests | ✅ Done |

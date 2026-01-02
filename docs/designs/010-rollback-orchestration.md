@@ -2,18 +2,22 @@
 title: "DES-010: Rollback Orchestration"
 date: 2025-12-15
 status: completed
-iteration: 6
+iteration: 7
 author: Pergamini Team
 tags: [design, pctl, orchestrator, scheduler, rollback, failure-handling]
 priority: high
+epic: EPIC-002
+feature: EPIC002-F2
 related_adrs: [ADR-003]
 related_designs: [DES-003, DES-004, DES-009]
 changelog:
-  - 2025-12-15 (v1): Initial design - rollback orchestration analysis
-  - 2025-12-15 (v2): Resolved all open questions (Q5-Q8), added Cancelled status, updated state machine
-  - 2025-12-15 (v3): Added DAG retryability constraint - requires idempotent OR rolled back tasks
-  - 2025-12-15 (v4): Added rollback requirements by task type - non-idempotent MUST have rollback, idempotent rollback_on_retry is configurable
+  - 2025-01-02 (v7): Added epic/feature fields, updated Implementation Checklist nomenclature
+  - 2025-12-15 (v6): Iteration number update
   - 2025-12-15 (v5): Expanded Files to Modify with type definitions, macros, and cancellation sections
+  - 2025-12-15 (v4): Added rollback requirements by task type - non-idempotent MUST have rollback, idempotent rollback_on_retry is configurable
+  - 2025-12-15 (v3): Added DAG retryability constraint - requires idempotent OR rolled back tasks
+  - 2025-12-15 (v2): Resolved all open questions (Q5-Q8), added Cancelled status, updated state machine
+  - 2025-12-15 (v1): Initial design - rollback orchestration analysis
   - 2025-12-15 (v6): Marked complete - removed obsolete sequential rollback functions (replaced by parallel inverse DAG approach)
 ---
 
@@ -919,6 +923,23 @@ fn is_task_ready(task: &Task, state: &TaskState, all_states: &[TaskState]) -> bo
     }
 }
 ```
+
+---
+
+## Implementation Checklist
+
+**Epic:** [EPIC-002] Scheduler
+**Feature:** [EPIC002-F2] Rollback Orchestration
+
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC002-F2-01 | Type & State Changes | ✅ Done |
+| EPIC002-F2-02 | Macro Compile-Time Validation | ✅ Done |
+| EPIC002-F2-03 | Phase 1 - Task-Level Rollback | ✅ Done |
+| EPIC002-F2-04 | Phase 2 - DAG-Level Rollback Status | ✅ Done |
+| EPIC002-F2-05 | Phase 3 - Inverse DAG Construction | ✅ Done |
+| EPIC002-F2-06 | Phase 4 - DAG-Level Rollback Execution | ✅ Done |
+| EPIC002-F2-07 | Phase 5 - Export Orchestration Functions | ✅ Done |
 
 ---
 

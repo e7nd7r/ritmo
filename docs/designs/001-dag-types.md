@@ -2,12 +2,15 @@
 title: "DES-001: DAG Definition Types"
 date: 2025-12-07
 status: implemented
-iteration: 2
+iteration: 3
 author: Pergamini Team
 tags: [design, pctl, orchestrator, dag, types, macros]
 priority: high
+epic: EPIC-001
+feature: EPIC001-F0
 related_adrs: [ADR-003]
 changelog:
+  - 2025-01-02 (v3): Added epic/feature fields, updated Implementation Checklist nomenclature
   - 2025-12-08 (v2.1): Marked as IMPLEMENTED - all 8 tasks completed (PRs #38-#45)
   - 2025-12-08 (v2): Added comprehensive Test Cases section; updated implementation status
   - 2025-12-07 (v1): Initial design focusing on macro-based DAG definition
@@ -842,15 +845,18 @@ mod graph_reconstruction {
 
 ## Implementation Checklist
 
-| # | Task | Status | PR |
-|---|------|--------|-----|
-| 1 | Define core types (TaskResult, TaskError, EventSender) | Done | #38, #39 |
-| 2 | Define TaskRegistration and inventory collection | Done | #40 |
-| 3 | Implement `#[dag]` proc macro | Done | #41 |
-| 4 | Implement `#[task]` proc macro with auto-registration | Done | #42 |
-| 5 | Implement `#[payload]` attribute | Done | #43 |
-| 6 | Add compile-time validation | Done | #44 |
-| 7 | Integration tests (see Test Cases section) | In Progress | - |
+**Feature:** [EPIC001-F0] DAG Definition Types
+
+| Task | Description | Status |
+|------|-------------|--------|
+| EPIC001-F0-01 | Create pergamini-orchestrator crate with core types | ✅ Done |
+| EPIC001-F0-02 | Implement EventSender for mid-task messages | ✅ Done |
+| EPIC001-F0-03 | Implement TaskRegistration and inventory collection | ✅ Done |
+| EPIC001-F0-04 | Implement #[dag] proc macro | ✅ Done |
+| EPIC001-F0-05 | Implement #[task] proc macro | ✅ Done |
+| EPIC001-F0-06 | Implement #[payload] attribute | ✅ Done |
+| EPIC001-F0-07 | Add compile-time validation | ✅ Done |
+| EPIC001-F0-08 | Integration tests with example DAG | ✅ Done |
 
 ---
 
