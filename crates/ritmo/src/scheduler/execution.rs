@@ -10,12 +10,12 @@ use super::{DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError};
 use crate::dispatcher::TriggerReceiver;
 use crate::executor::{ExecutionContext, Executor};
 use crate::orchestration::{
-    build_rollback_dag, check_execution_status, find_ready_tasks, find_rollback_task_for,
-    handle_dag_failure, initialize_execution, initialize_execution_with_id,
+    assemble_task_input, build_rollback_dag, check_execution_status, find_ready_tasks,
+    find_rollback_task_for, handle_dag_failure, initialize_execution, initialize_execution_with_id,
     is_dag_safely_retryable, load_task_states, mark_task_failed, mark_task_scheduled,
     needs_rollback_before_retry, prepare_for_retry, reset_for_retry, update_execution_progress,
-    update_execution_status, update_task_state, FailureAction, DAG_EXECUTIONS_COLLECTION,
-    TASK_ATTEMPTS_COLLECTION,
+    update_execution_status, update_task_state, validate_input_schemas, FailureAction,
+    DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION,
 };
 use crate::registry::get_global_registry;
 use crate::state::{AttemptStatus, TaskAttempt, TaskStatus};
@@ -189,10 +189,15 @@ where
         // 2. Load task states
         let mut task_states = load_task_states(&self.backend, *execution_id, &dag).await?;
 
-        // 3. Find ready tasks
+        // 3. Validate input schemas for pending tasks (DES-007)
+        // This catches schema mismatches early before dispatching tasks.
+        // If rerun_on_schema_mismatch is enabled, this is a no-op (handled by reset logic).
+        validate_input_schemas(&task_states, &dag, &execution)?;
+
+        // 4. Find ready tasks
         let ready_task_ids = find_ready_tasks(&dag, &task_states);
 
-        // 4. If no ready tasks, check and update execution status
+        // 5. If no ready tasks, check and update execution status
         if ready_task_ids.is_empty() {
             if let Some(new_status) = check_execution_status(&dag, &task_states) {
                 update_execution_progress(&mut execution, &task_states);
@@ -201,7 +206,7 @@ where
             return Ok(false);
         }
 
-        // 5. Limit to executor capacity
+        // 6. Limit to executor capacity
         let available_capacity = self
             .executor
             .max_concurrency()
@@ -488,14 +493,20 @@ where
         task_states: &mut [crate::state::TaskState],
         task_id: crate::types::TaskId,
     ) -> DagResult<()> {
-        // Find task state
+        // Find task definition
+        let task = dag.tasks.get(&task_id).expect("task should exist in DAG");
+
+        // Assemble task input from dependencies BEFORE mutable borrow (DES-007 Task I/O Model)
+        // - Root tasks receive: _trigger_*, _dag, _ctx
+        // - Dependent tasks receive: dependency outputs keyed by task name + _ctx
+        let task_input = assemble_task_input(dag, task_id, task_states, execution)
+            .map_err(|e| SchedulerError::input_assembly_failed(&task.name, e.to_string()))?;
+
+        // Now get mutable task state for updates
         let task_state = task_states
             .iter_mut()
             .find(|t| t.task_id == task_id)
             .expect("task state should exist");
-
-        // Find task definition
-        let task = dag.tasks.get(&task_id).expect("task should exist in DAG");
 
         // Mark as scheduled (increments current_attempt)
         mark_task_scheduled(task_state);
@@ -523,7 +534,7 @@ where
             .await?;
         update_task_state(&self.backend, task_state).await?;
 
-        // Create execution context with attempt_id
+        // Create execution context with assembled input
         let ctx = ExecutionContext::new(
             execution.id,
             &execution.dag_name,
@@ -534,7 +545,7 @@ where
             task.retry_config.max_attempts,
             None, // Use executor default timeout
             CancellationToken::new(),
-            execution.payload.clone(),
+            task_input,
         );
 
         // Execute task via executor (non-blocking - just starts the task)

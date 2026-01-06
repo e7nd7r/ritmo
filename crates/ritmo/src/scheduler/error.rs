@@ -85,6 +85,18 @@ pub enum SchedulerError {
         error: String,
     },
 
+    /// Failed to assemble task input from dependencies.
+    ///
+    /// This occurs when building the input JSON for a task fails, typically
+    /// because a dependency hasn't completed or is missing its result.
+    #[error("failed to assemble input for task '{task}': {error}")]
+    InputAssemblyFailed {
+        /// Task whose input assembly failed.
+        task: String,
+        /// Error message describing the failure.
+        error: String,
+    },
+
     /// Event channel was closed unexpectedly.
     #[error("event channel closed")]
     EventChannelClosed,
@@ -158,6 +170,14 @@ impl SchedulerError {
     /// Create an input schema incompatibility error.
     pub fn incompatible_input_schema(task: impl Into<String>, error: impl Into<String>) -> Self {
         Self::IncompatibleInputSchema {
+            task: task.into(),
+            error: error.into(),
+        }
+    }
+
+    /// Create an input assembly failed error.
+    pub fn input_assembly_failed(task: impl Into<String>, error: impl Into<String>) -> Self {
+        Self::InputAssemblyFailed {
             task: task.into(),
             error: error.into(),
         }

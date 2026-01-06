@@ -13,8 +13,7 @@ mod resolution;
 mod state_updates;
 mod validation;
 
-// Modules ready for integration (see DES003-16 Trello card)
-#[allow(dead_code)]
+// Input assembly, retry, and rollback modules
 mod input;
 mod retry;
 mod rollback;
@@ -37,8 +36,8 @@ pub use state_updates::{
 // Re-export from validation
 pub use validation::{get_schema_mismatch_tasks, validate_compatibility};
 
-// Re-export from input (for integration tests)
-pub use input::get_input_schema_mismatch_tasks;
+// Re-export from input (task input assembly - DES-007)
+pub use input::{assemble_task_input, get_input_schema_mismatch_tasks, validate_input_schemas};
 
 // Re-export from rollback (task-level and DAG-level rollback)
 pub use rollback::{
