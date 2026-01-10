@@ -22,51 +22,48 @@
 use crate::render::symbols;
 use colored::Colorize;
 use indicatif::{ProgressBar, ProgressStyle};
+use pergamini_orchestrator::scheduler::DagStatus;
+use pergamini_orchestrator::state::TaskStatus;
 use serde::Serialize;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
-/// Task execution status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskStatus {
-    /// Task is pending execution.
-    Pending,
-    /// Task is currently running.
-    Running,
-    /// Task completed successfully.
-    Completed,
-    /// Task failed.
-    Failed,
-    /// Task was skipped.
-    Skipped,
-    /// Task was cancelled.
-    Cancelled,
+/// Get the symbol for a task status.
+fn task_status_symbol(status: &TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Pending | TaskStatus::RetryPending => symbols::PENDING,
+        TaskStatus::Scheduled | TaskStatus::Running => symbols::RUNNING,
+        TaskStatus::Completed => symbols::SUCCESS,
+        TaskStatus::Failed | TaskStatus::TimedOut => symbols::FAILED,
+        TaskStatus::Skipped => symbols::SKIPPED,
+        TaskStatus::Cancelled => symbols::CANCELLED,
+    }
 }
 
-impl TaskStatus {
-    /// Get the symbol for this status.
-    pub fn symbol(&self) -> &'static str {
-        match self {
-            TaskStatus::Pending => symbols::PENDING,
-            TaskStatus::Running => symbols::RUNNING,
-            TaskStatus::Completed => symbols::SUCCESS,
-            TaskStatus::Failed => symbols::FAILED,
-            TaskStatus::Skipped => symbols::SKIPPED,
-            TaskStatus::Cancelled => symbols::CANCELLED,
-        }
+/// Get the colored symbol for a task status.
+fn task_status_colored_symbol(status: &TaskStatus) -> String {
+    match status {
+        TaskStatus::Pending | TaskStatus::RetryPending => symbols::PENDING.dimmed().to_string(),
+        TaskStatus::Scheduled | TaskStatus::Running => symbols::RUNNING.cyan().to_string(),
+        TaskStatus::Completed => symbols::SUCCESS.green().to_string(),
+        TaskStatus::Failed | TaskStatus::TimedOut => symbols::FAILED.red().to_string(),
+        TaskStatus::Skipped => symbols::SKIPPED.yellow().to_string(),
+        TaskStatus::Cancelled => symbols::CANCELLED.magenta().to_string(),
     }
+}
 
-    /// Get the colored symbol for this status.
-    pub fn colored_symbol(&self) -> String {
-        match self {
-            TaskStatus::Pending => symbols::PENDING.dimmed().to_string(),
-            TaskStatus::Running => symbols::RUNNING.cyan().to_string(),
-            TaskStatus::Completed => symbols::SUCCESS.green().to_string(),
-            TaskStatus::Failed => symbols::FAILED.red().to_string(),
-            TaskStatus::Skipped => symbols::SKIPPED.yellow().to_string(),
-            TaskStatus::Cancelled => symbols::CANCELLED.magenta().to_string(),
-        }
+/// Get the default message for a task status.
+fn task_status_message(status: &TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Pending => "Pending",
+        TaskStatus::RetryPending => "Retry pending",
+        TaskStatus::Scheduled => "Scheduled",
+        TaskStatus::Running => "Running...",
+        TaskStatus::Completed => "Completed",
+        TaskStatus::Failed => "Failed",
+        TaskStatus::TimedOut => "Timed out",
+        TaskStatus::Skipped => "Skipped",
+        TaskStatus::Cancelled => "Cancelled",
     }
 }
 
@@ -105,18 +102,6 @@ pub struct DagSummary {
     pub tasks_skipped: usize,
     /// Total number of tasks.
     pub tasks_total: usize,
-}
-
-/// DAG execution status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DagStatus {
-    /// DAG completed successfully.
-    Completed,
-    /// DAG failed.
-    Failed,
-    /// DAG was cancelled.
-    Cancelled,
 }
 
 /// Output format for display.
@@ -236,9 +221,9 @@ impl ProgressDisplay {
                 };
 
                 let symbol = if self.config.colors {
-                    event.status.colored_symbol()
+                    task_status_colored_symbol(&event.status)
                 } else {
-                    event.status.symbol().to_string()
+                    task_status_symbol(&event.status).to_string()
                 };
 
                 let task_name = if self.config.colors {
@@ -247,14 +232,10 @@ impl ProgressDisplay {
                     event.task.clone()
                 };
 
-                let message = event.message.as_deref().unwrap_or(match event.status {
-                    TaskStatus::Pending => "Pending",
-                    TaskStatus::Running => "Running...",
-                    TaskStatus::Completed => "Completed",
-                    TaskStatus::Failed => "Failed",
-                    TaskStatus::Skipped => "Skipped",
-                    TaskStatus::Cancelled => "Cancelled",
-                });
+                let message = event
+                    .message
+                    .as_deref()
+                    .unwrap_or_else(|| task_status_message(&event.status));
 
                 let duration_str = event
                     .duration_secs
@@ -307,12 +288,14 @@ impl ProgressDisplay {
             OutputFormat::Text => {
                 println!();
 
+                let duration_str =
+                    Self::format_duration(Duration::from_secs_f64(summary.duration_secs));
+
                 let status_line = match summary.status {
                     DagStatus::Completed => {
                         let msg = format!(
                             "DAG '{}' completed successfully in {}",
-                            summary.dag,
-                            Self::format_duration(Duration::from_secs_f64(summary.duration_secs))
+                            summary.dag, duration_str
                         );
                         if self.config.colors {
                             msg.green().bold().to_string()
@@ -321,11 +304,15 @@ impl ProgressDisplay {
                         }
                     }
                     DagStatus::Failed => {
-                        let msg = format!(
-                            "DAG '{}' failed after {}",
-                            summary.dag,
-                            Self::format_duration(Duration::from_secs_f64(summary.duration_secs))
-                        );
+                        let msg = format!("DAG '{}' failed after {}", summary.dag, duration_str);
+                        if self.config.colors {
+                            msg.red().bold().to_string()
+                        } else {
+                            msg
+                        }
+                    }
+                    DagStatus::TimedOut => {
+                        let msg = format!("DAG '{}' timed out after {}", summary.dag, duration_str);
                         if self.config.colors {
                             msg.red().bold().to_string()
                         } else {
@@ -333,16 +320,38 @@ impl ProgressDisplay {
                         }
                     }
                     DagStatus::Cancelled => {
-                        let msg = format!(
-                            "DAG '{}' was cancelled after {}",
-                            summary.dag,
-                            Self::format_duration(Duration::from_secs_f64(summary.duration_secs))
-                        );
+                        let msg =
+                            format!("DAG '{}' was cancelled after {}", summary.dag, duration_str);
                         if self.config.colors {
                             msg.yellow().bold().to_string()
                         } else {
                             msg
                         }
+                    }
+                    DagStatus::RolledBack => {
+                        let msg =
+                            format!("DAG '{}' rolled back after {}", summary.dag, duration_str);
+                        if self.config.colors {
+                            msg.yellow().bold().to_string()
+                        } else {
+                            msg
+                        }
+                    }
+                    // Non-terminal states (shouldn't normally reach summary display)
+                    DagStatus::Pending => {
+                        format!("DAG '{}' is pending", summary.dag)
+                    }
+                    DagStatus::Running => {
+                        format!("DAG '{}' is running ({})", summary.dag, duration_str)
+                    }
+                    DagStatus::RollingBack => {
+                        format!("DAG '{}' is rolling back ({})", summary.dag, duration_str)
+                    }
+                    DagStatus::Cancelling => {
+                        format!(
+                            "DAG '{}' is being cancelled ({})",
+                            summary.dag, duration_str
+                        )
                     }
                 };
 
@@ -446,12 +455,15 @@ mod tests {
 
     #[test]
     fn test_task_status_symbols() {
-        assert_eq!(TaskStatus::Pending.symbol(), symbols::PENDING);
-        assert_eq!(TaskStatus::Running.symbol(), symbols::RUNNING);
-        assert_eq!(TaskStatus::Completed.symbol(), symbols::SUCCESS);
-        assert_eq!(TaskStatus::Failed.symbol(), symbols::FAILED);
-        assert_eq!(TaskStatus::Skipped.symbol(), symbols::SKIPPED);
-        assert_eq!(TaskStatus::Cancelled.symbol(), symbols::CANCELLED);
+        assert_eq!(task_status_symbol(&TaskStatus::Pending), symbols::PENDING);
+        assert_eq!(task_status_symbol(&TaskStatus::Running), symbols::RUNNING);
+        assert_eq!(task_status_symbol(&TaskStatus::Completed), symbols::SUCCESS);
+        assert_eq!(task_status_symbol(&TaskStatus::Failed), symbols::FAILED);
+        assert_eq!(task_status_symbol(&TaskStatus::Skipped), symbols::SKIPPED);
+        assert_eq!(
+            task_status_symbol(&TaskStatus::Cancelled),
+            symbols::CANCELLED
+        );
     }
 
     #[test]
@@ -504,6 +516,7 @@ mod tests {
 
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"task\":\"my_task\""));
+        // TaskStatus serializes as snake_case
         assert!(json.contains("\"status\":\"completed\""));
         assert!(json.contains("\"message\":\"Done!\""));
     }
@@ -522,6 +535,7 @@ mod tests {
 
         let json = serde_json::to_string(&summary).unwrap();
         assert!(json.contains("\"dag\":\"test_dag\""));
+        // DagStatus serializes as snake_case
         assert!(json.contains("\"status\":\"completed\""));
         assert!(json.contains("\"tasks_total\":4"));
     }

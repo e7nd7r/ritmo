@@ -53,10 +53,11 @@ mod local;
 
 pub use local::LocalExecutor;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -64,10 +65,10 @@ use crate::dag::TaskDefinition;
 use crate::events::{AckError, Event};
 
 // ============================================================================
-// EventReceiver - Wrapper for event channel
+// EventReceiver - Wrapper for event channel with notification
 // ============================================================================
 
-/// Wrapper for event receiver that allows interior mutability.
+/// Wrapper for event receiver that allows interior mutability and async waiting.
 ///
 /// This is needed because `mpsc::Receiver` requires `&mut self` for `try_recv()`,
 /// but we want `process_events()` to take `&self` for ergonomics.
@@ -75,17 +76,28 @@ use crate::events::{AckError, Event};
 /// The `EventReceiver` is created internally by the Executor and exposed via
 /// the `events()` method. The Scheduler uses this to receive task lifecycle
 /// events (TaskCompleted, TaskFailed, etc.) and update task states.
+///
+/// Includes a `Notify` for efficient async waiting without busy-polling.
 #[derive(Debug)]
 pub struct EventReceiver {
-    rx: std::sync::Mutex<mpsc::Receiver<Event>>,
+    rx: tokio::sync::Mutex<mpsc::Receiver<Event>>,
+    notify: Arc<Notify>,
 }
 
 impl EventReceiver {
     /// Create a new EventReceiver wrapping an mpsc receiver.
     pub fn new(rx: mpsc::Receiver<Event>) -> Self {
         Self {
-            rx: std::sync::Mutex::new(rx),
+            rx: tokio::sync::Mutex::new(rx),
+            notify: Arc::new(Notify::new()),
         }
+    }
+
+    /// Get a clone of the notify handle for signaling when events arrive.
+    ///
+    /// The sender side should call `notify.notify_one()` after sending events.
+    pub fn notifier(&self) -> Arc<Notify> {
+        self.notify.clone()
     }
 
     /// Try to receive an event without blocking.
@@ -93,8 +105,19 @@ impl EventReceiver {
     /// Returns `Some(event)` if an event is available, `None` otherwise.
     /// This is non-blocking and safe to call from `&self`.
     pub fn try_recv(&self) -> Option<Event> {
-        let mut guard = self.rx.lock().ok()?;
+        let mut guard = self.rx.try_lock().ok()?;
         guard.try_recv().ok()
+    }
+
+    /// Wait until an event might be available.
+    ///
+    /// This efficiently waits using tokio's notification system instead of
+    /// busy-polling. After this returns, call `try_recv()` to get events.
+    ///
+    /// Note: Due to race conditions, `try_recv()` might still return `None`
+    /// after `wait()` returns. Always use this in a loop.
+    pub async fn wait(&self) {
+        self.notify.notified().await;
     }
 }
 

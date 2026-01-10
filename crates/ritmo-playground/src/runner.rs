@@ -8,12 +8,11 @@
 //!
 //! Supports both in-memory and PostgreSQL backends via configuration.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use pergamini_orchestrator::events::Event;
 use pergamini_orchestrator::executor::{ExecutorConfig, LocalExecutor};
-use pergamini_orchestrator::registry::{get_global_registry, DagRegistry};
+use pergamini_orchestrator::registry::get_global_registry;
 use pergamini_orchestrator::scheduler::{DagExecution, Scheduler, SchedulerConfig};
 use pergamini_orchestrator::storage::{InMemoryBackend, PostgresBackend};
 use pergamini_orchestrator::transport::{ChannelClientFactory, ChannelServerTransport};
@@ -236,7 +235,8 @@ async fn create_executor(
     config: &RunnerConfig,
 ) -> Result<(LocalExec, mpsc::Receiver<Event>), RunnerError> {
     let (transport, connector) = ChannelServerTransport::new();
-    let registry = Arc::new(DagRegistry::new());
+    // Use the global registry so Workers can look up DAG definitions
+    let registry = get_global_registry();
 
     let executor_config = ExecutorConfig::default().with_max_concurrency(config.max_parallelism);
 

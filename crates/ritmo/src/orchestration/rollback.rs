@@ -143,9 +143,9 @@ pub fn is_dag_safely_retryable(dag: &Dag, task_states: &[TaskState]) -> bool {
             TaskStatus::Completed => {
                 task.is_idempotent || has_completed_rollback(dag, task_states, &task.name)
             }
-            // Failed tasks are safe if idempotent (no side effects to worry about)
+            // Failed/TimedOut tasks are safe if idempotent (no side effects to worry about)
             // Non-idempotent failed tasks may have partial state - check if rolled back
-            TaskStatus::Failed => {
+            TaskStatus::Failed | TaskStatus::TimedOut => {
                 task.is_idempotent || has_completed_rollback(dag, task_states, &task.name)
             }
             // Pending/Skipped tasks never ran, always safe

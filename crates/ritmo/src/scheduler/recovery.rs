@@ -349,14 +349,17 @@ where
                 .all(|t| t.status.is_terminal());
 
             if all_tasks_terminal && !execution.status.is_terminal() {
-                // Determine correct terminal status
-                let has_failed = task_states
-                    .iter()
-                    .filter(|t| !t.is_rollback)
-                    .any(|t| t.status == TaskStatus::Failed);
+                // Determine correct terminal status (priority: Failed > TimedOut > Completed)
+                let non_rollback = task_states.iter().filter(|t| !t.is_rollback);
+                let has_failed = non_rollback.clone().any(|t| t.status == TaskStatus::Failed);
+                let has_timed_out = non_rollback
+                    .clone()
+                    .any(|t| t.status == TaskStatus::TimedOut);
 
                 let new_status = if has_failed {
                     DagStatus::Failed
+                } else if has_timed_out {
+                    DagStatus::TimedOut
                 } else {
                     DagStatus::Completed
                 };

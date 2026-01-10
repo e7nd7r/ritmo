@@ -328,9 +328,10 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                 }
 
                 fn build_empty(&self) -> pergamini_orchestrator::Dag {
-                    // Build a minimal DAG for structure inspection (task graph hash computation).
-                    pergamini_orchestrator::Dag::new(#name_str)
-                        .with_version(#version_str)
+                    // Build DAG with default context for structure inspection.
+                    // Requires the DAG struct to implement Default.
+                    let ctx: #struct_name = Default::default();
+                    #struct_name::build_dag_from_context(ctx)
                 }
             }
 

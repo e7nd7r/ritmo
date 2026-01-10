@@ -96,7 +96,7 @@ impl Trigger for SharedTrigger {
 
 // DAG with a single trigger
 #[dag(name = "provision_single", version = "1.0", triggers = [CreateAccountTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SingleTriggerDag {
     pub account_name: String,
 }
@@ -108,7 +108,7 @@ async fn create_account(_ctx: TaskContext<SingleTriggerDag>) -> TaskResult<serde
 
 // DAG with multiple triggers
 #[dag(name = "provision_multi", version = "1.0", triggers = [CreateAccountTrigger, DeleteAccountTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct MultiTriggerDag {
     pub account_name: String,
 }
@@ -120,7 +120,7 @@ async fn process_account(_ctx: TaskContext<MultiTriggerDag>) -> TaskResult<serde
 
 // DAG with no triggers (default case)
 #[dag(name = "no_triggers", version = "1.0")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct NoTriggersDag {
     pub data: String,
 }
@@ -132,7 +132,7 @@ async fn no_trigger_task(_ctx: TaskContext<NoTriggersDag>) -> TaskResult<serde_j
 
 // DAG that shares a trigger with another DAG (for testing ambiguous resolution)
 #[dag(name = "shared_trigger_dag_a", version = "1.0", triggers = [SharedTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SharedTriggerDagA {
     pub data: String,
 }
@@ -143,7 +143,7 @@ async fn shared_dag_a_task(_ctx: TaskContext<SharedTriggerDagA>) -> TaskResult<s
 }
 
 #[dag(name = "shared_trigger_dag_b", version = "1.0", triggers = [SharedTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SharedTriggerDagB {
     pub data: String,
 }

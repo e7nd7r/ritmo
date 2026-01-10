@@ -465,22 +465,27 @@ pub fn find_trigger_registration_for_dag(
 ///
 /// The registry is lazily initialized on first access from all
 /// `DagRegistration` entries collected via inventory.
-pub fn get_global_registry() -> &'static DagRegistry {
+///
+/// Returns an `Arc<DagRegistry>` that can be shared with executors
+/// and workers that need to look up DAG definitions.
+pub fn get_global_registry() -> Arc<DagRegistry> {
     use std::sync::OnceLock;
 
-    static REGISTRY: OnceLock<DagRegistry> = OnceLock::new();
+    static REGISTRY: OnceLock<Arc<DagRegistry>> = OnceLock::new();
 
-    REGISTRY.get_or_init(|| {
-        let registry = DagRegistry::new();
+    REGISTRY
+        .get_or_init(|| {
+            let registry = DagRegistry::new();
 
-        // Register all DAGs from inventory
-        for registration in inventory::iter::<DagRegistration> {
-            let definition = (registration.definition_fn)();
-            registry.register(definition);
-        }
+            // Register all DAGs from inventory
+            for registration in inventory::iter::<DagRegistration> {
+                let definition = (registration.definition_fn)();
+                registry.register(definition);
+            }
 
-        registry
-    })
+            Arc::new(registry)
+        })
+        .clone()
 }
 
 #[cfg(test)]

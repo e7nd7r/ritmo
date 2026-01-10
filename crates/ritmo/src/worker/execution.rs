@@ -360,39 +360,21 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
     ///     json!({"tenant_id": "123"}),
     /// ).await?;
     /// ```
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_once(
         &self,
         dag_name: &str,
         task_name: &str,
         task_id: Uuid,
         execution_id: Uuid,
+        attempt_id: Uuid,
+        attempt: u32,
+        max_attempts: u32,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, WorkerError> {
-        // Look up DAG to get max_attempts from task config
-        let dag_def =
-            self.registry
-                .get_latest(dag_name)
-                .ok_or_else(|| WorkerError::DagNotFound {
-                    dag_name: dag_name.to_string(),
-                })?;
-
-        let dag = dag_def
-            .builder
-            .build(&payload)
-            .map_err(|e| WorkerError::DagBuildFailed(e.to_string()))?;
-
-        let task = dag
-            .task_by_name(task_name)
-            .ok_or_else(|| WorkerError::TaskNotFound {
-                dag_name: dag_name.to_string(),
-                task_name: task_name.to_string(),
-            })?;
-
-        let max_attempts = task.retry_config.max_attempts;
-        let attempt = 1; // run_once is always attempt 1
-        let attempt_id = Uuid::now_v7(); // Generate new attempt ID for run_once
-
         // Delegate to shared implementation
+        // The attempt_id, attempt, and max_attempts are passed from the Scheduler
+        // via the Executor to ensure consistency across the execution chain
         self.execute_assigned_task(
             dag_name,
             task_name,
@@ -1243,6 +1225,9 @@ mod tests {
                 "some_task",
                 Uuid::now_v7(),
                 Uuid::now_v7(),
+                Uuid::now_v7(),
+                1,
+                3,
                 json!({}),
             )
             .await;
@@ -1270,6 +1255,9 @@ mod tests {
                 "nonexistent_task",
                 Uuid::now_v7(),
                 Uuid::now_v7(),
+                Uuid::now_v7(),
+                1,
+                3,
                 json!({}),
             )
             .await;
@@ -1294,8 +1282,18 @@ mod tests {
         let task_id = Uuid::now_v7();
         let execution_id = Uuid::now_v7();
 
+        let attempt_id = Uuid::now_v7();
         let result = worker
-            .run_once("test_dag", "success_task", task_id, execution_id, json!({}))
+            .run_once(
+                "test_dag",
+                "success_task",
+                task_id,
+                execution_id,
+                attempt_id,
+                1,
+                3,
+                json!({}),
+            )
             .await;
 
         // Verify success
@@ -1330,8 +1328,18 @@ mod tests {
         let task_id = Uuid::now_v7();
         let execution_id = Uuid::now_v7();
 
+        let attempt_id = Uuid::now_v7();
         let result = worker
-            .run_once("test_dag", "fail_task", task_id, execution_id, json!({}))
+            .run_once(
+                "test_dag",
+                "fail_task",
+                task_id,
+                execution_id,
+                attempt_id,
+                1,
+                3,
+                json!({}),
+            )
             .await;
 
         // Verify failure
@@ -1363,6 +1371,7 @@ mod tests {
 
         let task_id = Uuid::now_v7();
         let execution_id = Uuid::now_v7();
+        let attempt_id = Uuid::now_v7();
         let payload = json!({"tenant_id": "test-123"});
 
         let _ = worker
@@ -1371,6 +1380,9 @@ mod tests {
                 "success_task",
                 task_id,
                 execution_id,
+                attempt_id,
+                1,
+                3,
                 payload.clone(),
             )
             .await;

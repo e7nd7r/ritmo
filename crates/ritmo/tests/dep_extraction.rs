@@ -156,7 +156,7 @@ pub struct FullWorkerState {
 
 // Note: auto_register = true (default) generates SingleDepDagBuilder for us
 #[dag(name = "single_dep_dag", version = "1.0", state = SingleDepWorkerState)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SingleDepDag {
     pub tenant_id: String,
 }
@@ -223,6 +223,7 @@ async fn test_single_dep_runtime_execution() {
     // Execute task
     let task_id = Uuid::now_v7();
     let execution_id = Uuid::now_v7();
+    let attempt_id = Uuid::now_v7();
     let payload = json!({"tenant_id": "test-tenant"});
 
     let result = worker
@@ -231,6 +232,9 @@ async fn test_single_dep_runtime_execution() {
             "task_with_single_dep",
             task_id,
             execution_id,
+            attempt_id,
+            1,
+            3,
             payload,
         )
         .await;
@@ -254,7 +258,7 @@ async fn test_single_dep_runtime_execution() {
 // ============================================================================
 
 #[dag(name = "multi_dep_dag", version = "1.0", state = MultiDepWorkerState)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MultiDepDag {
     pub resource_id: String,
 }
@@ -316,6 +320,7 @@ async fn test_multiple_deps_runtime_execution() {
     // Execute task
     let task_id = Uuid::now_v7();
     let execution_id = Uuid::now_v7();
+    let attempt_id = Uuid::now_v7();
     let payload = json!({"resource_id": "res-123"});
 
     let result = worker
@@ -324,6 +329,9 @@ async fn test_multiple_deps_runtime_execution() {
             "task_with_multiple_deps",
             task_id,
             execution_id,
+            attempt_id,
+            1,
+            3,
             payload,
         )
         .await;
@@ -363,7 +371,7 @@ pub struct MixedInput {
 }
 
 #[dag(name = "mixed_dag", version = "1.0", state = MultiDepWorkerState)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MixedDag {
     pub project_id: String,
 }
@@ -441,6 +449,7 @@ async fn test_mixed_extractors_runtime_execution() {
     // Execute dependent task with input from root task
     let task_id = Uuid::now_v7();
     let execution_id = Uuid::now_v7();
+    let attempt_id = Uuid::now_v7();
     // Payload includes DAG context and upstream task outputs
     let payload = json!({
         "project_id": "proj-789",
@@ -453,6 +462,9 @@ async fn test_mixed_extractors_runtime_execution() {
             "task_with_mixed_extractors",
             task_id,
             execution_id,
+            attempt_id,
+            1,
+            3,
             payload,
         )
         .await;
@@ -479,7 +491,7 @@ async fn test_mixed_extractors_runtime_execution() {
 // ============================================================================
 
 #[dag(name = "rollback_dep_dag", version = "1.0", state = SingleDepWorkerState)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RollbackDepDag {
     pub resource_id: String,
 }
@@ -547,6 +559,7 @@ async fn test_rollback_task_runtime_execution() {
     // Execute rollback task directly (simulating rollback phase)
     let task_id = Uuid::now_v7();
     let execution_id = Uuid::now_v7();
+    let attempt_id = Uuid::now_v7();
     let payload = json!({"resource_id": "res-rollback"});
 
     let result = worker
@@ -555,6 +568,9 @@ async fn test_rollback_task_runtime_execution() {
             "rollback_with_dep",
             task_id,
             execution_id,
+            attempt_id,
+            1,
+            3,
             payload,
         )
         .await;
@@ -653,7 +669,7 @@ fn test_dag_structure_with_deps() {
 // ============================================================================
 
 #[dag(name = "no_state_dag", version = "1.0")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NoStateDag {
     pub value: String,
 }
@@ -693,6 +709,7 @@ async fn test_dag_without_state_runtime_execution() {
     // Execute task
     let task_id = Uuid::now_v7();
     let execution_id = Uuid::now_v7();
+    let attempt_id = Uuid::now_v7();
     let payload = json!({"value": "no-state"});
 
     let result = worker
@@ -701,6 +718,9 @@ async fn test_dag_without_state_runtime_execution() {
             "task_without_deps",
             task_id,
             execution_id,
+            attempt_id,
+            1,
+            3,
             payload,
         )
         .await;
@@ -737,7 +757,7 @@ pub struct Step3Input {
 }
 
 #[dag(name = "chain_dag", version = "1.0", state = FullWorkerState)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChainDag {
     pub chain_id: String,
 }
@@ -836,10 +856,20 @@ async fn test_complex_chain_runtime_execution() {
     // Execute step1 (root task)
     let task_id = Uuid::now_v7();
     let execution_id = Uuid::now_v7();
+    let attempt_id = Uuid::now_v7();
     let payload = json!({"chain_id": "chain-test"});
 
     let step1_result = worker
-        .run_once("chain_dag", "step1", task_id, execution_id, payload.clone())
+        .run_once(
+            "chain_dag",
+            "step1",
+            task_id,
+            execution_id,
+            attempt_id,
+            1,
+            3,
+            payload.clone(),
+        )
         .await;
 
     assert!(
@@ -858,6 +888,7 @@ async fn test_complex_chain_runtime_execution() {
 
     // Execute step2 (depends on step1)
     let task_id = Uuid::now_v7();
+    let attempt_id = Uuid::now_v7();
     let payload_with_step1 = json!({
         "chain_id": "chain-test",
         "step1": step1_output
@@ -869,6 +900,9 @@ async fn test_complex_chain_runtime_execution() {
             "step2",
             task_id,
             execution_id,
+            attempt_id,
+            1,
+            3,
             payload_with_step1,
         )
         .await;
@@ -889,6 +923,7 @@ async fn test_complex_chain_runtime_execution() {
 
     // Execute step3 (depends on step1 and step2)
     let task_id = Uuid::now_v7();
+    let attempt_id = Uuid::now_v7();
     let payload_with_all = json!({
         "chain_id": "chain-test",
         "step1": step1_output,
@@ -901,6 +936,9 @@ async fn test_complex_chain_runtime_execution() {
             "step3",
             task_id,
             execution_id,
+            attempt_id,
+            1,
+            3,
             payload_with_all,
         )
         .await;

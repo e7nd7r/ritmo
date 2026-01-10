@@ -25,10 +25,10 @@ thiserror.workspace = true
 async-trait = "0.1"
 
 # Runtime plugin registration
-inventory = "0.3"
+inventory.workspace = true
 
 # Async futures
-futures = "0.3"
+futures.workspace = true
 
 # Async streams
 tokio-stream = "0.1"

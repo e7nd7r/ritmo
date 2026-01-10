@@ -57,7 +57,7 @@ impl Trigger for TickTestTrigger {
 
 /// Simple linear DAG: task_a → task_b → task_c
 #[dag(name = "tick_linear", version = "1.0", triggers = [TickTestTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct TickLinearDag {
     pub test_id: String,
     pub execution_id: uuid::Uuid,
@@ -80,7 +80,7 @@ async fn tick_task_c(_ctx: TaskContext<TickLinearDag>) -> TaskResult<serde_json:
 
 /// Diamond DAG: root → [left, right] → join
 #[dag(name = "tick_diamond", version = "1.0", triggers = [TickTestTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct TickDiamondDag {
     pub test_id: String,
     pub execution_id: uuid::Uuid,

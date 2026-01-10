@@ -109,7 +109,11 @@ impl DagExecution {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.status,
-            DagStatus::Completed | DagStatus::Failed | DagStatus::RolledBack | DagStatus::Cancelled
+            DagStatus::Completed
+                | DagStatus::Failed
+                | DagStatus::TimedOut
+                | DagStatus::RolledBack
+                | DagStatus::Cancelled
         )
     }
 
@@ -153,6 +157,13 @@ pub enum DagStatus {
     /// Execution failed after exhausting retries.
     Failed,
 
+    /// Execution timed out (at least one task timed out, but none failed).
+    ///
+    /// This status indicates that the DAG did not complete successfully because
+    /// one or more tasks exceeded their timeout. TimedOut is distinct from Failed
+    /// to allow for different handling (e.g., automatic retry with longer timeout).
+    TimedOut,
+
     /// Rollback tasks are being executed.
     RollingBack,
 
@@ -183,6 +194,7 @@ impl DagStatus {
             DagStatus::Running => "running",
             DagStatus::Completed => "completed",
             DagStatus::Failed => "failed",
+            DagStatus::TimedOut => "timed_out",
             DagStatus::RollingBack => "rolling_back",
             DagStatus::RolledBack => "rolled_back",
             DagStatus::Cancelling => "cancelling",
@@ -194,7 +206,11 @@ impl DagStatus {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            DagStatus::Completed | DagStatus::Failed | DagStatus::RolledBack | DagStatus::Cancelled
+            DagStatus::Completed
+                | DagStatus::Failed
+                | DagStatus::TimedOut
+                | DagStatus::RolledBack
+                | DagStatus::Cancelled
         )
     }
 
@@ -222,6 +238,7 @@ impl std::str::FromStr for DagStatus {
             "running" => Ok(DagStatus::Running),
             "completed" => Ok(DagStatus::Completed),
             "failed" => Ok(DagStatus::Failed),
+            "timed_out" => Ok(DagStatus::TimedOut),
             "rolling_back" => Ok(DagStatus::RollingBack),
             "rolled_back" => Ok(DagStatus::RolledBack),
             "cancelling" => Ok(DagStatus::Cancelling),
@@ -479,6 +496,7 @@ impl TaskState {
             self.status,
             TaskStatus::Completed
                 | TaskStatus::Failed
+                | TaskStatus::TimedOut
                 | TaskStatus::Skipped
                 | TaskStatus::Cancelled
         )
@@ -543,6 +561,12 @@ pub enum TaskStatus {
     /// Task failed after exhausting retries.
     Failed,
 
+    /// Task timed out before completion.
+    ///
+    /// The task exceeded its configured timeout duration. Timed out tasks
+    /// are not retried automatically - the timeout is considered a terminal failure.
+    TimedOut,
+
     /// Task skipped (dependency failed, not needed).
     Skipped,
 
@@ -563,6 +587,7 @@ impl TaskStatus {
             TaskStatus::Running => "running",
             TaskStatus::Completed => "completed",
             TaskStatus::Failed => "failed",
+            TaskStatus::TimedOut => "timed_out",
             TaskStatus::Skipped => "skipped",
             TaskStatus::Cancelled => "cancelled",
         }
@@ -574,6 +599,7 @@ impl TaskStatus {
             self,
             TaskStatus::Completed
                 | TaskStatus::Failed
+                | TaskStatus::TimedOut
                 | TaskStatus::Skipped
                 | TaskStatus::Cancelled
         )
@@ -602,6 +628,7 @@ impl std::str::FromStr for TaskStatus {
             "running" => Ok(TaskStatus::Running),
             "completed" => Ok(TaskStatus::Completed),
             "failed" => Ok(TaskStatus::Failed),
+            "timed_out" => Ok(TaskStatus::TimedOut),
             "skipped" => Ok(TaskStatus::Skipped),
             "cancelled" => Ok(TaskStatus::Cancelled),
             _ => Err(ParseStatusError(s.to_string())),
@@ -835,6 +862,7 @@ mod tests {
         assert_eq!(DagStatus::Running.as_str(), "running");
         assert_eq!(DagStatus::Completed.as_str(), "completed");
         assert_eq!(DagStatus::Failed.as_str(), "failed");
+        assert_eq!(DagStatus::TimedOut.as_str(), "timed_out");
         assert_eq!(DagStatus::RollingBack.as_str(), "rolling_back");
         assert_eq!(DagStatus::RolledBack.as_str(), "rolled_back");
         assert_eq!(DagStatus::Cancelling.as_str(), "cancelling");
@@ -855,6 +883,10 @@ mod tests {
             DagStatus::Completed
         );
         assert_eq!("failed".parse::<DagStatus>().unwrap(), DagStatus::Failed);
+        assert_eq!(
+            "timed_out".parse::<DagStatus>().unwrap(),
+            DagStatus::TimedOut
+        );
         assert_eq!(
             "rolling_back".parse::<DagStatus>().unwrap(),
             DagStatus::RollingBack
@@ -880,6 +912,7 @@ mod tests {
         assert!(!DagStatus::Running.is_terminal());
         assert!(DagStatus::Completed.is_terminal());
         assert!(DagStatus::Failed.is_terminal());
+        assert!(DagStatus::TimedOut.is_terminal());
         assert!(!DagStatus::RollingBack.is_terminal());
         assert!(DagStatus::RolledBack.is_terminal());
         assert!(!DagStatus::Cancelling.is_terminal());
@@ -892,6 +925,7 @@ mod tests {
         assert!(DagStatus::Running.is_active());
         assert!(!DagStatus::Completed.is_active());
         assert!(!DagStatus::Failed.is_active());
+        assert!(!DagStatus::TimedOut.is_active());
         assert!(DagStatus::RollingBack.is_active());
         assert!(!DagStatus::RolledBack.is_active());
         assert!(DagStatus::Cancelling.is_active());
@@ -925,6 +959,7 @@ mod tests {
         assert_eq!(TaskStatus::Running.as_str(), "running");
         assert_eq!(TaskStatus::Completed.as_str(), "completed");
         assert_eq!(TaskStatus::Failed.as_str(), "failed");
+        assert_eq!(TaskStatus::TimedOut.as_str(), "timed_out");
         assert_eq!(TaskStatus::Skipped.as_str(), "skipped");
         assert_eq!(TaskStatus::Cancelled.as_str(), "cancelled");
     }
@@ -958,6 +993,10 @@ mod tests {
         );
         assert_eq!("failed".parse::<TaskStatus>().unwrap(), TaskStatus::Failed);
         assert_eq!(
+            "timed_out".parse::<TaskStatus>().unwrap(),
+            TaskStatus::TimedOut
+        );
+        assert_eq!(
             "skipped".parse::<TaskStatus>().unwrap(),
             TaskStatus::Skipped
         );
@@ -976,6 +1015,7 @@ mod tests {
         assert!(!TaskStatus::Running.is_terminal());
         assert!(TaskStatus::Completed.is_terminal());
         assert!(TaskStatus::Failed.is_terminal());
+        assert!(TaskStatus::TimedOut.is_terminal());
         assert!(TaskStatus::Skipped.is_terminal());
         assert!(TaskStatus::Cancelled.is_terminal());
     }
@@ -988,6 +1028,7 @@ mod tests {
         assert!(!TaskStatus::Running.is_success());
         assert!(TaskStatus::Completed.is_success());
         assert!(!TaskStatus::Failed.is_success());
+        assert!(!TaskStatus::TimedOut.is_success());
         assert!(!TaskStatus::Skipped.is_success());
         assert!(!TaskStatus::Cancelled.is_success());
     }

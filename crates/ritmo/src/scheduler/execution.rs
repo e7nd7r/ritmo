@@ -197,8 +197,11 @@ where
         // 4. Find ready tasks
         let ready_task_ids = find_ready_tasks(&dag, &task_states);
 
-        // 5. If no ready tasks, check and update execution status
+        // 5. If no ready tasks, process events and check execution status
         if ready_task_ids.is_empty() {
+            // Still process events - tasks may have completed since last check
+            self.process_events().await?;
+
             if let Some(new_status) = check_execution_status(&dag, &task_states) {
                 update_execution_progress(&mut execution, &task_states);
                 update_execution_status(&self.backend, &mut execution, new_status).await?;
@@ -278,8 +281,8 @@ where
                             // Rollback is in progress, wait for it to complete
                             continue;
                         }
-                        Some(TaskStatus::Failed) => {
-                            // Rollback exhausted retries - original task cannot safely retry
+                        Some(TaskStatus::Failed) | Some(TaskStatus::TimedOut) => {
+                            // Rollback exhausted retries or timed out - original task cannot safely retry
                             let task_state = task_states
                                 .iter_mut()
                                 .find(|t| t.task_id == task_id)
@@ -590,27 +593,38 @@ where
     /// ```
     pub async fn run_to_completion(&self, execution_id: &ExecutionId) -> DagResult<DagExecution> {
         loop {
+            // Process any pending events first (task completions, failures, etc.)
+            self.process_events().await?;
+
             let work_done = self.tick(execution_id).await?;
 
             // Check execution status
-            if let Some(execution) = self.get_execution(execution_id).await? {
-                if execution.status.is_terminal() {
-                    return Ok(execution);
-                }
-            } else {
-                return Err(SchedulerError::ExecutionNotFound(*execution_id));
+            let execution = self
+                .get_execution(execution_id)
+                .await?
+                .ok_or_else(|| SchedulerError::ExecutionNotFound(*execution_id))?;
+
+            if execution.status.is_terminal() {
+                return Ok(execution);
             }
 
-            // If no work was done but not terminal, we're blocked
-            // This shouldn't happen with a valid DAG, but prevent infinite loop
+            // If no work was done, check if we're waiting for in-flight tasks
             if !work_done {
-                if let Some(execution) = self.get_execution(execution_id).await? {
-                    if !execution.status.is_terminal() {
-                        // DAG is stuck - this indicates a bug
-                        return Err(SchedulerError::ExecutionStuck(*execution_id));
-                    }
-                    return Ok(execution);
+                // Calculate if there are tasks still in-flight
+                // (not completed, not failed, but the DAG is still running)
+                let tasks_terminal = execution.tasks_completed + execution.tasks_failed;
+                let has_in_flight = tasks_terminal < execution.task_count;
+
+                if has_in_flight {
+                    // Tasks are running - wait for events instead of busy-polling
+                    // This properly yields to tokio until an event arrives
+                    self.executor.events().wait().await;
+                    continue;
                 }
+
+                // No in-flight tasks and no work done = truly stuck
+                // This indicates a bug (cycle, invalid deps, or scheduler error)
+                return Err(SchedulerError::ExecutionStuck(*execution_id));
             }
         }
     }

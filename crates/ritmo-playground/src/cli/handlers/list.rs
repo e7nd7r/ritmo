@@ -9,7 +9,7 @@ use pergamini_orchestrator::{get_global_registry, DagRegistry};
 /// Execute the list command.
 pub fn execute(format: OutputFormat, no_color: bool) {
     let registry = get_global_registry();
-    let output = get_dag_list(registry);
+    let output = get_dag_list(&registry);
     let ctx = RenderContext::new(format, no_color);
     ctx.print(&output);
 }

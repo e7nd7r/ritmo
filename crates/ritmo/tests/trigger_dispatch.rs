@@ -88,7 +88,7 @@ impl Trigger for FailingTrigger {
 
 /// DAG for testing successful trigger dispatch.
 #[dag(name = "trigger_dispatch_test", version = "1.0", triggers = [ProvisionTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct TriggerDispatchTestDag {
     pub tenant_id: String,
     pub plan: String,
@@ -109,7 +109,7 @@ async fn configure_resources(
 
 /// DAG for testing failing trigger.
 #[dag(name = "failing_trigger_dag", version = "1.0", triggers = [FailingTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FailingTriggerDag {
     pub data: String,
 }

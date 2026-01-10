@@ -101,7 +101,7 @@ impl Trigger for UpgradeTrigger {
 
 /// Simple linear DAG: root → leaf
 #[dag(name = "triggered_linear", version = "1.0", triggers = [ProvisionTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct TriggeredLinearDag {
     pub tenant_id: String,
     pub plan: String,
@@ -120,7 +120,7 @@ async fn leaf_task(_ctx: TaskContext<TriggeredLinearDag>) -> TaskResult<serde_js
 
 /// Multi-dependency DAG: C depends on A and B
 #[dag(name = "triggered_multi_dep", version = "1.0", triggers = [ProvisionTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct TriggeredMultiDepDag {
     pub tenant_id: String,
     pub plan: String,
@@ -144,7 +144,7 @@ async fn dep_task_c(_ctx: TaskContext<TriggeredMultiDepDag>) -> TaskResult<serde
 
 /// DAG with multiple triggers
 #[dag(name = "multi_trigger", version = "1.0", triggers = [ProvisionTrigger, UpgradeTrigger])]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct MultiTriggerDag {
     pub tenant_id: String,
     pub plan: String,
@@ -682,7 +682,7 @@ async fn test_resume_resets_schema_mismatches() {
 /// Simple DAG with 3 tasks: A → B, C (fan-out)
 /// Used by event loop tests that require tick() to resolve DAG from registry.
 #[dag(name = "simple", version = "1.0")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SimpleDag {}
 
 #[task(dag = SimpleDag, idempotent = true)]
@@ -703,7 +703,7 @@ async fn simple_task_c(_ctx: TaskContext<SimpleDag>) -> TaskResult<serde_json::V
 /// Diamond DAG: A → B, C → D
 /// Used by event loop tests that require tick() to resolve DAG from registry.
 #[dag(name = "diamond", version = "1.0")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DiamondDag {}
 
 #[task(dag = DiamondDag, idempotent = true)]

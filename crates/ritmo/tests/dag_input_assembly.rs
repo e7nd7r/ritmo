@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 // ============================================================================
 
 #[dag(name = "input_chain", version = "1.0")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct InputChainDag {}
 
 /// Root task - receives trigger output as _trigger_* fields
@@ -101,7 +101,7 @@ async fn chain_task_c(
 // ============================================================================
 
 #[dag(name = "input_diamond", version = "1.0")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct InputDiamondDag {}
 
 #[task(dag = InputDiamondDag, idempotent = true)]

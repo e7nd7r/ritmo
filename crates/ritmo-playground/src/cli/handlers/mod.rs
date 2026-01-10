@@ -4,3 +4,4 @@
 //! Handlers orchestrate data fetching and delegate rendering to views.
 
 pub mod list;
+pub mod run;

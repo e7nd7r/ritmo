@@ -81,46 +81,51 @@ pub fn find_ready_tasks(dag: &Dag, task_states: &[TaskState]) -> Vec<TaskId> {
 ///
 /// Returns:
 /// - `Some(DagStatus::Completed)` if all tasks completed
-/// - `Some(DagStatus::RollingBack)` if any task failed AND completed tasks have rollback
+/// - `Some(DagStatus::RollingBack)` if any task failed/timed out AND completed tasks have rollback
 /// - `Some(DagStatus::Failed)` if any task failed AND no rollback needed
+/// - `Some(DagStatus::TimedOut)` if any task timed out (none failed) AND no rollback needed
 /// - `None` if execution should continue
 ///
-/// Note: With the new retry model, `Failed` is always terminal (no retries left).
-/// Tasks with retries available are in `RetryPending` status.
+/// Priority: Failed > TimedOut > Completed
 pub fn check_execution_status(dag: &Dag, task_states: &[TaskState]) -> Option<DagStatus> {
+    let non_rollback_tasks: Vec<_> = task_states.iter().filter(|t| !t.is_rollback).collect();
     let non_rollback_count = dag.tasks.values().filter(|t| !t.is_rollback).count();
 
-    let completed_count = task_states
+    let completed = non_rollback_tasks
         .iter()
-        .filter(|t| !t.is_rollback && t.status == TaskStatus::Completed)
+        .filter(|t| t.status == TaskStatus::Completed)
         .count();
-
-    // Failed is now always terminal (no retries left)
-    let failed_count = task_states
+    let failed = non_rollback_tasks
         .iter()
-        .filter(|t| !t.is_rollback && t.status == TaskStatus::Failed)
-        .count();
+        .any(|t| t.status == TaskStatus::Failed);
+    let timed_out = non_rollback_tasks
+        .iter()
+        .any(|t| t.status == TaskStatus::TimedOut);
 
-    if completed_count == non_rollback_count {
-        Some(DagStatus::Completed)
-    } else if failed_count > 0 {
-        // Check if we need to rollback: are there completed forward tasks with rollback defined?
-        let needs_rollback = task_states.iter().any(|state| {
-            // Must be a completed forward task
-            !state.is_rollback
-                && state.status == TaskStatus::Completed
-                // Must have a rollback task defined
-                && state.rollback_task.is_some()
-        });
-
-        if needs_rollback {
-            Some(DagStatus::RollingBack)
-        } else {
-            Some(DagStatus::Failed)
-        }
-    } else {
-        None
+    // All completed successfully
+    if completed == non_rollback_count {
+        return Some(DagStatus::Completed);
     }
+
+    // Determine terminal status (Failed > TimedOut)
+    let terminal_status = if failed {
+        DagStatus::Failed
+    } else if timed_out {
+        DagStatus::TimedOut
+    } else {
+        return None; // Still running
+    };
+
+    // Check if rollback needed before transitioning to terminal
+    let needs_rollback = task_states
+        .iter()
+        .any(|s| !s.is_rollback && s.status == TaskStatus::Completed && s.rollback_task.is_some());
+
+    Some(if needs_rollback {
+        DagStatus::RollingBack
+    } else {
+        terminal_status
+    })
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 mod cli;
+mod dags;
 mod display;
 mod render;
 mod runner;
@@ -47,11 +48,7 @@ async fn main() -> Result<()> {
 
         Commands::Run { dag, payload, mode } => {
             print_mode(&mode);
-            println!("Running DAG: {}", dag);
-            if let Some(p) = &payload {
-                println!("Payload: {}", p);
-            }
-            todo!("Run command not yet implemented")
+            cli::handlers::run::execute(dag, payload, mode, cli.output, cli.no_color, cli.db).await;
         }
 
         Commands::Status { run_id, mode } => {

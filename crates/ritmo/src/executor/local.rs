@@ -147,6 +147,9 @@ where
         let (event_tx, event_rx) = mpsc::channel(EVENT_CHANNEL_BUFFER);
         let event_rx = Arc::new(EventReceiver::new(event_rx));
 
+        // Get the notifier to signal when events arrive
+        let event_notifier = event_rx.notifier();
+
         // Background task: forward events from transport to event_rx
         // Also track request_id → worker_id for ack routing
         let transport_clone = transport.clone();
@@ -163,6 +166,8 @@ where
                                 .insert(request_id, worker_event.worker_id);
                         }
                         let _ = event_tx_clone.send(worker_event.event).await;
+                        // Signal that an event is available
+                        event_notifier.notify_one();
                     }
                 }
             }
@@ -213,6 +218,9 @@ where
         let dag_name = ctx.dag_name.clone();
         let task_name = task.name.clone();
         let execution_id = ctx.execution_id;
+        let attempt_id = ctx.attempt_id;
+        let attempt = ctx.attempt;
+        let max_attempts = ctx.max_attempts;
         let execution_payload = ctx.execution_payload.clone();
         let running_tasks = self.running_tasks.clone();
 
@@ -230,6 +238,9 @@ where
                             &task_name,
                             task_id,
                             execution_id,
+                            attempt_id,
+                            attempt,
+                            max_attempts,
                             execution_payload,
                         )
                         .await;

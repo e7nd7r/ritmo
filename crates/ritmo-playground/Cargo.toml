@@ -16,6 +16,7 @@ clap = { version = "4", features = ["derive", "env"] }
 # Async runtime
 tokio.workspace = true
 tokio-util = "0.7"
+futures.workspace = true
 
 # Utilities
 uuid.workspace = true
@@ -23,6 +24,9 @@ uuid.workspace = true
 # Serialization
 serde.workspace = true
 serde_json.workspace = true
+
+# Runtime plugin registration (required for #[dag] and #[task] macros)
+inventory.workspace = true
 
 # Error handling
 color-eyre.workspace = true
