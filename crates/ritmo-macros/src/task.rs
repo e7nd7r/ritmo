@@ -35,6 +35,9 @@ pub struct TaskArgs {
     /// Whether to run rollback before retrying this task.
     /// Default is false. Only applies to idempotent tasks with rollback.
     pub rollback_on_retry: Option<LitBool>,
+    /// Task timeout in seconds.
+    /// If not specified, uses the DAG-level or system default timeout.
+    pub timeout: Option<LitInt>,
 }
 
 impl Parse for TaskArgs {
@@ -49,6 +52,7 @@ impl Parse for TaskArgs {
         let mut idempotent = None;
         let mut always_rerun = None;
         let mut rollback_on_retry = None;
+        let mut timeout = None;
 
         let args = Punctuated::<TaskArg, Token![,]>::parse_terminated(input)?;
 
@@ -141,6 +145,15 @@ impl Parse for TaskArgs {
                     }
                     rollback_on_retry = Some(arg.value_bool()?);
                 }
+                "timeout" => {
+                    if timeout.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            arg.key,
+                            "duplicate `timeout` argument",
+                        ));
+                    }
+                    timeout = Some(arg.value_int()?);
+                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         arg.key,
@@ -161,6 +174,7 @@ impl Parse for TaskArgs {
             idempotent,
             always_rerun,
             rollback_on_retry,
+            timeout,
         })
     }
 }
@@ -413,6 +427,15 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
         .map(|lit| lit.value())
         .unwrap_or(false);
 
+    // Build timeout_secs tokens (None means use DAG/system default)
+    let timeout_secs_tokens = match &args.timeout {
+        Some(timeout_lit) => {
+            let timeout_val: u64 = timeout_lit.base10_parse()?;
+            quote! { Some(#timeout_val) }
+        }
+        None => quote! { None },
+    };
+
     // Generate compile-time deprecation warning if deprecated_in is set
     let deprecation_warning = if let Some(version) = &args.deprecated_in {
         let version_str = version.value();
@@ -452,6 +475,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
                 is_rollback: false,
                 always_rerun: #always_rerun,
                 rollback_on_retry: #rollback_on_retry,
+                timeout_secs: #timeout_secs_tokens,
                 retry_config: #retry_config_tokens,
                 factory: #factory_tokens,
                 payload_factory: #payload_factory_tokens,
@@ -615,6 +639,7 @@ mod tests {
             idempotent: Some(syn::parse_quote!(true)),
             always_rerun: None,
             rollback_on_retry: None,
+            timeout: None,
         };
         assert!(validate_idempotent_or_rollback(&args, &input).is_ok());
 
@@ -630,6 +655,7 @@ mod tests {
             idempotent: None,
             always_rerun: None,
             rollback_on_retry: None,
+            timeout: None,
         };
         assert!(validate_idempotent_or_rollback(&args, &input).is_ok());
 
@@ -645,6 +671,7 @@ mod tests {
             idempotent: None,
             always_rerun: None,
             rollback_on_retry: None,
+            timeout: None,
         };
         let result = validate_idempotent_or_rollback(&args, &input);
         assert!(result.is_err());
@@ -665,6 +692,7 @@ mod tests {
             idempotent: Some(syn::parse_quote!(false)),
             always_rerun: None,
             rollback_on_retry: None,
+            timeout: None,
         };
         let result = validate_idempotent_or_rollback(&args, &input);
         assert!(result.is_err());

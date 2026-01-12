@@ -149,6 +149,27 @@ pub enum Event {
         timestamp: DateTime<Utc>,
     },
 
+    /// Task timed out during execution.
+    ///
+    /// Sent by the Worker when the task exceeds its configured timeout duration.
+    /// Timed out tasks are NOT retried - timeout is a terminal failure.
+    TaskTimedOut {
+        execution_id: Uuid,
+        dag_name: String,
+        task_id: Uuid,
+        task_name: String,
+        /// Unique identifier for this specific attempt.
+        attempt_id: Uuid,
+        /// Unique identifier for this request (for ack correlation).
+        request_id: Uuid,
+        /// The timeout duration in seconds.
+        timeout_secs: u64,
+        attempt: u32,
+        max_attempts: u32,
+        payload: serde_json::Value,
+        timestamp: DateTime<Utc>,
+    },
+
     /// Task retrying after failure.
     TaskRetrying {
         execution_id: Uuid,
@@ -190,6 +211,8 @@ pub enum Event {
         attempt_id: Uuid,
         attempt: u32,
         max_attempts: u32,
+        /// Task timeout in seconds.
+        timeout_secs: u64,
         payload: serde_json::Value,
         timestamp: DateTime<Utc>,
     },
@@ -274,6 +297,7 @@ impl Event {
             | Event::TaskStarted { execution_id, .. }
             | Event::TaskCompleted { execution_id, .. }
             | Event::TaskFailed { execution_id, .. }
+            | Event::TaskTimedOut { execution_id, .. }
             | Event::TaskRetrying { execution_id, .. }
             | Event::TaskMessage { execution_id, .. }
             | Event::TaskAssignment { execution_id, .. }
@@ -294,6 +318,7 @@ impl Event {
             | Event::TaskStarted { dag_name, .. }
             | Event::TaskCompleted { dag_name, .. }
             | Event::TaskFailed { dag_name, .. }
+            | Event::TaskTimedOut { dag_name, .. }
             | Event::TaskRetrying { dag_name, .. }
             | Event::TaskMessage { dag_name, .. }
             | Event::TaskAssignment { dag_name, .. }
@@ -312,6 +337,7 @@ impl Event {
             | Event::TaskStarted { timestamp, .. }
             | Event::TaskCompleted { timestamp, .. }
             | Event::TaskFailed { timestamp, .. }
+            | Event::TaskTimedOut { timestamp, .. }
             | Event::TaskRetrying { timestamp, .. }
             | Event::TaskMessage { timestamp, .. }
             | Event::TaskAssignment { timestamp, .. }
@@ -328,6 +354,7 @@ impl Event {
             Event::TaskStarted { request_id, .. }
             | Event::TaskCompleted { request_id, .. }
             | Event::TaskFailed { request_id, .. }
+            | Event::TaskTimedOut { request_id, .. }
             | Event::EventAck { request_id, .. } => Some(*request_id),
             _ => None,
         }

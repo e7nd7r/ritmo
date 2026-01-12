@@ -189,6 +189,13 @@ pub struct TaskDefinition {
     /// Whether to run rollback before retrying this task.
     pub rollback_on_retry: bool,
 
+    /// Task timeout in seconds.
+    ///
+    /// If `Some`, this is the task-specific timeout. If `None`, the system
+    /// default timeout (5 minutes) is used. The Scheduler reads this when
+    /// creating `TaskAssignment` events, and the Worker enforces it.
+    pub timeout_secs: Option<u64>,
+
     /// The factory function that creates the task's future.
     ///
     /// Takes [`ExecutionContext`] and the DAG context, returns a future
@@ -220,6 +227,7 @@ impl TaskDefinition {
             is_rollback: false,
             always_rerun: false,
             rollback_on_retry: false,
+            timeout_secs: None,
             factory,
         }
     }
@@ -257,6 +265,12 @@ impl TaskDefinition {
     /// Set whether to run rollback before retrying this task.
     pub fn with_rollback_on_retry(mut self, rollback_on_retry: bool) -> Self {
         self.rollback_on_retry = rollback_on_retry;
+        self
+    }
+
+    /// Set the task timeout in seconds.
+    pub fn with_timeout_secs(mut self, timeout_secs: Option<u64>) -> Self {
+        self.timeout_secs = timeout_secs;
         self
     }
 

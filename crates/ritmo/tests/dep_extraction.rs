@@ -235,6 +235,7 @@ async fn test_single_dep_runtime_execution() {
             attempt_id,
             1,
             3,
+            300, // timeout_secs
             payload,
         )
         .await;
@@ -332,6 +333,7 @@ async fn test_multiple_deps_runtime_execution() {
             attempt_id,
             1,
             3,
+            300, // timeout_secs
             payload,
         )
         .await;
@@ -465,6 +467,7 @@ async fn test_mixed_extractors_runtime_execution() {
             attempt_id,
             1,
             3,
+            300, // timeout_secs
             payload,
         )
         .await;
@@ -571,6 +574,7 @@ async fn test_rollback_task_runtime_execution() {
             attempt_id,
             1,
             3,
+            300, // timeout_secs
             payload,
         )
         .await;
@@ -721,6 +725,7 @@ async fn test_dag_without_state_runtime_execution() {
             attempt_id,
             1,
             3,
+            300, // timeout_secs
             payload,
         )
         .await;
@@ -868,6 +873,7 @@ async fn test_complex_chain_runtime_execution() {
             attempt_id,
             1,
             3,
+            300, // timeout_secs
             payload.clone(),
         )
         .await;
@@ -903,6 +909,7 @@ async fn test_complex_chain_runtime_execution() {
             attempt_id,
             1,
             3,
+            300, // timeout_secs
             payload_with_step1,
         )
         .await;
@@ -939,6 +946,7 @@ async fn test_complex_chain_runtime_execution() {
             attempt_id,
             1,
             3,
+            300, // timeout_secs
             payload_with_all,
         )
         .await;

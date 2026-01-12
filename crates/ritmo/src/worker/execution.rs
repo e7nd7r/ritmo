@@ -370,6 +370,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
         attempt_id: Uuid,
         attempt: u32,
         max_attempts: u32,
+        timeout_secs: u64,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, WorkerError> {
         // Delegate to shared implementation
@@ -383,6 +384,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
             attempt_id,
             attempt,
             max_attempts,
+            timeout_secs,
             payload,
         )
         .await
@@ -464,6 +466,15 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                         .await?
                 }
 
+                WorkerState::SendingTimedOut {
+                    context,
+                    timeout_secs,
+                    send_retry_count,
+                } => {
+                    self.handle_sending_timed_out(context, timeout_secs, send_retry_count)
+                        .await?
+                }
+
                 WorkerState::AwaitingResultAck {
                     context,
                     send_retry_count,
@@ -507,6 +518,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                     attempt_id,
                     attempt,
                     max_attempts,
+                    timeout_secs,
                     payload,
                     ..
                 }) => {
@@ -518,6 +530,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                         attempt_id,
                         attempt,
                         max_attempts,
+                        timeout_secs,
                         payload,
                         current_request_id: Uuid::now_v7(),
                     };
@@ -739,21 +752,34 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                 .map(|s| s as std::sync::Arc<dyn std::any::Any + Send + Sync>),
         };
 
-        // Execute the task, racing against cancellation events from transport
+        // Get timeout duration from context (already resolved by Scheduler)
+        let timeout_secs = context.timeout_secs;
+        let timeout_duration = std::time::Duration::from_secs(timeout_secs);
+
+        // Execute the task, racing against timeout and cancellation events from transport
         tokio::select! {
-            // Normal task execution via TaskDefinition
-            result = task_def.execute(execution_ctx) => {
+            // Task execution with timeout
+            result = tokio::time::timeout(timeout_duration, task_def.execute(execution_ctx)) => {
                 match result {
-                    Ok(output) => WorkerState::SendingCompleted {
+                    Ok(Ok(output)) => WorkerState::SendingCompleted {
                         context,
                         result: output,
                         send_retry_count: 0,
                     },
-                    Err(e) => WorkerState::SendingFailed {
+                    Ok(Err(e)) => WorkerState::SendingFailed {
                         context,
                         error: e.to_string(),
                         send_retry_count: 0,
                     },
+                    Err(_elapsed) => {
+                        // Task timed out - signal cooperative cancellation
+                        cancellation_token.cancel();
+                        WorkerState::SendingTimedOut {
+                            context,
+                            timeout_secs,
+                            send_retry_count: 0,
+                        }
+                    }
                 }
             }
 
@@ -883,7 +909,53 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
         }
     }
 
-    /// Handle AwaitingResultAck state: wait for ack of completed/failed event.
+    /// Handle SendingTimedOut state: send TaskTimedOut event.
+    async fn handle_sending_timed_out(
+        &self,
+        mut context: WorkerTaskContext,
+        timeout_secs: u64,
+        send_retry_count: u32,
+    ) -> Result<WorkerState, WorkerError> {
+        context.current_request_id = Uuid::now_v7();
+
+        let event = Event::TaskTimedOut {
+            execution_id: context.execution_id,
+            dag_name: context.dag_name.clone(),
+            task_id: context.task_id,
+            task_name: context.task_name.clone(),
+            attempt_id: context.attempt_id,
+            request_id: context.current_request_id,
+            timeout_secs,
+            attempt: context.attempt,
+            max_attempts: context.max_attempts,
+            payload: context.payload.clone(),
+            timestamp: Utc::now(),
+        };
+
+        match self.transport.send(event).await {
+            Ok(()) => Ok(WorkerState::AwaitingResultAck {
+                context,
+                send_retry_count,
+            }),
+            Err(e) => {
+                if send_retry_count < self.config.ack_max_retries {
+                    let backoff = self.config.calculate_backoff(send_retry_count);
+                    tokio::time::sleep(backoff).await;
+                    Ok(WorkerState::SendingTimedOut {
+                        context,
+                        timeout_secs,
+                        send_retry_count: send_retry_count + 1,
+                    })
+                } else {
+                    Ok(WorkerState::Error {
+                        error: WorkerStateError::TransportError(e.to_string()),
+                    })
+                }
+            }
+        }
+    }
+
+    /// Handle AwaitingResultAck state: wait for ack of completed/failed/timed out event.
     async fn handle_awaiting_result_ack(
         &self,
         stream: &mut EventStream,
@@ -951,6 +1023,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
         attempt_id: Uuid,
         attempt: u32,
         max_attempts: u32,
+        timeout_secs: u64,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, WorkerError> {
         // Look up DAG in registry
@@ -1022,17 +1095,60 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
             max_attempts,
             events: event_sender,
             input: payload.clone(),
-            cancellation_token,
+            cancellation_token: cancellation_token.clone(),
             worker_state: self
                 .state
                 .clone()
                 .map(|s| s as std::sync::Arc<dyn std::any::Any + Send + Sync>),
         };
 
-        // Execute the task via TaskDefinition
-        let result = task_def.execute(execution_ctx).await;
+        // Execute the task with timeout enforcement.
+        // Timeout is already resolved by the Scheduler from task/DAG definition.
+        let timeout_duration = std::time::Duration::from_secs(timeout_secs);
 
-        match result {
+        // task_def.execute() returns a Future<Output = Result<Value, TaskError>>
+        // timeout() wraps it, returning Result<Result<Value, TaskError>, Elapsed>
+        // We handle timeout first, then the task result separately.
+        let timeout_result =
+            tokio::time::timeout(timeout_duration, task_def.execute(execution_ctx)).await;
+
+        // Handle timeout - if Elapsed, send TaskTimedOut event and return error
+        let task_result = match timeout_result {
+            Ok(inner) => inner,
+            Err(_elapsed) => {
+                // Task exceeded timeout - signal cancellation for cleanup
+                cancellation_token.cancel();
+
+                // Emit TaskTimedOut event
+                let timed_out_request_id = Uuid::now_v7();
+                let timed_out_event = Event::TaskTimedOut {
+                    execution_id,
+                    dag_name: dag_name.to_string(),
+                    task_id,
+                    task_name: task_name.to_string(),
+                    attempt_id,
+                    request_id: timed_out_request_id,
+                    timeout_secs,
+                    attempt,
+                    max_attempts,
+                    payload,
+                    timestamp: Utc::now(),
+                };
+
+                self.transport
+                    .send(timed_out_event)
+                    .await
+                    .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+                return Err(WorkerError::TaskFailed(format!(
+                    "task timed out after {} seconds",
+                    timeout_secs
+                )));
+            }
+        };
+
+        // Handle task result (success or failure)
+        match task_result {
             Ok(output) => {
                 // Emit TaskCompleted event
                 let completed_request_id = Uuid::now_v7();
@@ -1170,6 +1286,19 @@ mod tests {
                 Box::pin(async { Err(crate::error::TaskError::fatal("task failed")) })
             }
 
+            // Factory for slow task (used for timeout testing)
+            fn slow_factory(
+                _ctx: crate::ExecutionContext,
+                _dag: Arc<dyn Any + Send + Sync>,
+            ) -> futures::future::BoxFuture<'static, crate::TaskResult<serde_json::Value>>
+            {
+                Box::pin(async {
+                    // Sleep for 2 seconds - this will exceed a 1 second timeout
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    Ok(json!({"result": "slow"}))
+                })
+            }
+
             // Add a simple task that returns success
             let success_task = TaskDefinition::new(
                 "success_task",
@@ -1184,7 +1313,7 @@ mod tests {
             // Add a task that fails
             let fail_task = TaskDefinition::new(
                 "fail_task",
-                dag_ctx,
+                dag_ctx.clone(),
                 json!({}),
                 RetryConfig::default(),
                 None,
@@ -1192,8 +1321,20 @@ mod tests {
             )
             .with_idempotent(true);
 
+            // Add a slow task for timeout testing
+            let slow_task = TaskDefinition::new(
+                "slow_task",
+                dag_ctx,
+                json!({}),
+                RetryConfig::default(),
+                None,
+                slow_factory,
+            )
+            .with_idempotent(true);
+
             dag.add_task(success_task);
             dag.add_task(fail_task);
+            dag.add_task(slow_task);
 
             dag
         }
@@ -1228,6 +1369,7 @@ mod tests {
                 Uuid::now_v7(),
                 1,
                 3,
+                300, // timeout_secs
                 json!({}),
             )
             .await;
@@ -1258,6 +1400,7 @@ mod tests {
                 Uuid::now_v7(),
                 1,
                 3,
+                300, // timeout_secs
                 json!({}),
             )
             .await;
@@ -1292,6 +1435,7 @@ mod tests {
                 attempt_id,
                 1,
                 3,
+                300, // timeout_secs
                 json!({}),
             )
             .await;
@@ -1338,6 +1482,7 @@ mod tests {
                 attempt_id,
                 1,
                 3,
+                300, // timeout_secs
                 json!({}),
             )
             .await;
@@ -1383,6 +1528,7 @@ mod tests {
                 attempt_id,
                 1,
                 3,
+                300, // timeout_secs
                 payload.clone(),
             )
             .await;
@@ -1578,6 +1724,7 @@ mod tests {
             attempt_id: Uuid::now_v7(),
             attempt: 1,
             max_attempts: 3,
+            timeout_secs: 300,
             payload: json!({}),
             timestamp: Utc::now(),
         };
@@ -1616,6 +1763,7 @@ mod tests {
             attempt_id: Uuid::now_v7(),
             attempt: 1,
             max_attempts: 3,
+            timeout_secs: 300,
             payload: json!({}),
             timestamp: Utc::now(),
         };
@@ -1653,6 +1801,7 @@ mod tests {
             attempt_id: Uuid::now_v7(),
             attempt: 1,
             max_attempts: 3,
+            timeout_secs: 300,
             payload: json!({}),
             timestamp: Utc::now(),
         };
@@ -1719,6 +1868,7 @@ mod tests {
             attempt_id: Uuid::now_v7(),
             attempt: 2,
             max_attempts: 3,
+            timeout_secs: 300,
             payload: json!({}),
             timestamp: Utc::now(),
         };
@@ -1751,6 +1901,65 @@ mod tests {
             // Note: will_retry removed - Scheduler owns retry decisions
         } else {
             panic!("Expected TaskFailed event");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_run_once_timeout() {
+        // Test that a task that exceeds its timeout sends TaskTimedOut event
+        let transport = MockTransport::new();
+        let registry = Arc::new(DagRegistry::new());
+
+        registry.register(DagDefinition::new(
+            "test_dag",
+            Version::new(1, 0),
+            Arc::new(TestDagBuilder),
+        ));
+
+        let worker = Worker::new(transport.clone(), registry);
+
+        let task_id = Uuid::now_v7();
+        let execution_id = Uuid::now_v7();
+        let attempt_id = Uuid::now_v7();
+
+        // Use 1 second timeout - the slow_task sleeps for 2 seconds
+        let result = worker
+            .run_once(
+                "test_dag",
+                "slow_task",
+                task_id,
+                execution_id,
+                attempt_id,
+                1,
+                3,
+                1, // 1 second timeout
+                json!({}),
+            )
+            .await;
+
+        // Verify the task timed out (returns TaskFailed error with timeout message)
+        assert!(matches!(result, Err(WorkerError::TaskFailed(msg)) if msg.contains("timed out")));
+
+        // Verify events were sent
+        let events = transport.events();
+        assert_eq!(events.len(), 2);
+
+        // First event should be TaskStarted
+        assert!(matches!(&events[0], Event::TaskStarted { .. }));
+
+        // Second event should be TaskTimedOut
+        if let Event::TaskTimedOut {
+            execution_id: eid,
+            task_id: tid,
+            timeout_secs,
+            ..
+        } = &events[1]
+        {
+            assert_eq!(*eid, execution_id);
+            assert_eq!(*tid, task_id);
+            assert_eq!(*timeout_secs, 1);
+        } else {
+            panic!("Expected TaskTimedOut event, got: {:?}", events[1]);
         }
     }
 }

@@ -221,6 +221,8 @@ where
         let attempt_id = ctx.attempt_id;
         let attempt = ctx.attempt;
         let max_attempts = ctx.max_attempts;
+        // Use task-specific timeout or default to 5 minutes (300 seconds)
+        let timeout_secs = task.timeout_secs.unwrap_or(300);
         let execution_payload = ctx.execution_payload.clone();
         let running_tasks = self.running_tasks.clone();
 
@@ -241,6 +243,7 @@ where
                             attempt_id,
                             attempt,
                             max_attempts,
+                            timeout_secs,
                             execution_payload,
                         )
                         .await;

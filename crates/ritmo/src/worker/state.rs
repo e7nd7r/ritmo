@@ -100,6 +100,8 @@ pub struct WorkerTaskContext {
     pub attempt: u32,
     /// Maximum attempts allowed.
     pub max_attempts: u32,
+    /// Task timeout in seconds.
+    pub timeout_secs: u64,
     /// Task payload.
     pub payload: Value,
     /// Current request ID (for ack correlation).
@@ -160,7 +162,17 @@ pub enum WorkerState {
         send_retry_count: u32,
     },
 
-    /// Waiting for ack of result event (TaskCompleted or TaskFailed).
+    /// Sending TaskTimedOut event.
+    SendingTimedOut {
+        /// The task context.
+        context: WorkerTaskContext,
+        /// The timeout duration in seconds.
+        timeout_secs: u64,
+        /// Number of times we've retried sending this event.
+        send_retry_count: u32,
+    },
+
+    /// Waiting for ack of result event (TaskCompleted, TaskFailed, or TaskTimedOut).
     AwaitingResultAck {
         /// The task context.
         context: WorkerTaskContext,

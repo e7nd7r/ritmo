@@ -193,6 +193,15 @@ pub struct TaskRegistration {
     /// Default is `false` - retries proceed without rollback.
     pub rollback_on_retry: bool,
 
+    /// Task timeout in seconds.
+    ///
+    /// If `Some`, this overrides any DAG-level or system default timeout.
+    /// If `None`, the task uses the DAG-level default or system default (5 minutes).
+    ///
+    /// When the timeout is reached, the Worker sends a `TaskTimedOut` event
+    /// which is treated as a terminal failure (no retries).
+    pub timeout_secs: Option<u64>,
+
     /// Factory function that creates the retry configuration for this task.
     ///
     /// This is a function pointer rather than a value because `RetryConfig`
@@ -278,6 +287,7 @@ pub struct TaskRegistrationBuilder {
     is_rollback: bool,
     always_rerun: bool,
     rollback_on_retry: bool,
+    timeout_secs: Option<u64>,
     retry_config: RetryConfigFactory,
     factory: Option<TaskFactoryFn>,
     payload_factory: Option<PayloadFactory>,
@@ -296,6 +306,7 @@ impl TaskRegistrationBuilder {
             is_rollback: false,
             always_rerun: false,
             rollback_on_retry: false,
+            timeout_secs: None,
             retry_config: RetryConfig::default,
             factory: None,
             payload_factory: None,
@@ -344,6 +355,12 @@ impl TaskRegistrationBuilder {
         self
     }
 
+    /// Set the task timeout in seconds.
+    pub fn timeout_secs(mut self, timeout: Option<u64>) -> Self {
+        self.timeout_secs = timeout;
+        self
+    }
+
     /// Set the retry configuration factory.
     pub fn retry_config(mut self, config: RetryConfigFactory) -> Self {
         self.retry_config = config;
@@ -378,6 +395,7 @@ impl TaskRegistrationBuilder {
             is_rollback: self.is_rollback,
             always_rerun: self.always_rerun,
             rollback_on_retry: self.rollback_on_retry,
+            timeout_secs: self.timeout_secs,
             retry_config: self.retry_config,
             factory: self.factory.expect("factory must be set"),
             payload_factory: self.payload_factory.expect("payload_factory must be set"),

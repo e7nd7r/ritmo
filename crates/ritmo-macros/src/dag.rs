@@ -460,7 +460,8 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                     .with_idempotent(reg.is_idempotent)
                     .with_rollback(reg.is_rollback)
                     .with_always_rerun(reg.always_rerun)
-                    .with_rollback_on_retry(reg.rollback_on_retry);
+                    .with_rollback_on_retry(reg.rollback_on_retry)
+                    .with_timeout_secs(reg.timeout_secs);
 
                     let id = dag.add_task(task_def);
                     task_ids.insert(reg.task_name, id);

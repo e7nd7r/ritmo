@@ -288,6 +288,7 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
                 is_rollback: true,
                 always_rerun: false,
                 rollback_on_retry: false,
+                timeout_secs: None,
                 retry_config: #retry_config_tokens,
                 factory: #factory_tokens,
                 payload_factory: #payload_factory_tokens,
