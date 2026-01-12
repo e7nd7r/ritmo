@@ -53,8 +53,7 @@ async fn main() -> Result<()> {
 
         Commands::Status { run_id, mode } => {
             print_mode(&mode);
-            println!("Checking status for: {}", run_id);
-            todo!("Status command not yet implemented")
+            cli::handlers::status::execute(run_id, mode, cli.output, cli.no_color, cli.db).await;
         }
 
         Commands::Resume { run_id, mode } => {

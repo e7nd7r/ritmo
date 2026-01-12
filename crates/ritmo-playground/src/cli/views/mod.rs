@@ -4,5 +4,6 @@
 //! for outputting data in different formats (human, table, json).
 
 pub mod list;
+pub mod status;
 
 pub use list::{DagInfo, ListOutput};

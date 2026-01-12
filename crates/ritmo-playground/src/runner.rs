@@ -173,6 +173,14 @@ where
         Ok(self.scheduler.get_execution(execution_id).await?)
     }
 
+    /// Get task states for a DAG execution.
+    pub async fn get_task_states(
+        &self,
+        execution_id: &Uuid,
+    ) -> Result<Vec<pergamini_orchestrator::scheduler::TaskState>, RunnerError> {
+        Ok(self.scheduler.get_task_states(execution_id).await?)
+    }
+
     /// Run a single tick of the scheduler for a specific execution.
     pub async fn tick(&self, execution_id: &Uuid) -> Result<bool, RunnerError> {
         Ok(self.scheduler.tick(execution_id).await?)
@@ -377,6 +385,17 @@ impl Runner {
         match self {
             Runner::InMemory(r) => r.get_status(execution_id).await,
             Runner::Postgres(r) => r.get_status(execution_id).await,
+        }
+    }
+
+    /// Get task states for a DAG execution.
+    pub async fn get_task_states(
+        &self,
+        execution_id: &Uuid,
+    ) -> Result<Vec<pergamini_orchestrator::scheduler::TaskState>, RunnerError> {
+        match self {
+            Runner::InMemory(r) => r.get_task_states(execution_id).await,
+            Runner::Postgres(r) => r.get_task_states(execution_id).await,
         }
     }
 
