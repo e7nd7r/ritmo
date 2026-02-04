@@ -1,0 +1,513 @@
+//! The Orchestrator - main entry point for DAG execution.
+//!
+//! The Orchestrator provides a clean, consumer-focused API that hides the
+//! internal complexity of the Scheduler, Executor, and StorageBackend.
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::executor::Executor;
+use crate::registry::get_global_registry;
+use crate::scheduler::{DagExecution, DagStatus, Scheduler, TaskState};
+use crate::storage::StorageBackend;
+use crate::Dag;
+
+use super::error::OrchestratorError;
+
+// ============================================================================
+// OrchestratorInner
+// ============================================================================
+
+/// Internal state shared across Orchestrator clones.
+struct OrchestratorInner<B, E>
+where
+    B: StorageBackend + Send + Sync,
+    E: Executor + Send + Sync,
+{
+    /// The scheduler that orchestrates DAG execution.
+    scheduler: Scheduler<B, E>,
+    /// Token for signaling graceful shutdown.
+    cancellation_token: CancellationToken,
+    /// Handle to the tick loop task (set after start()).
+    handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+// ============================================================================
+// Orchestrator
+// ============================================================================
+
+/// The main entry point for DAG execution.
+///
+/// The Orchestrator manages the lifecycle of DAG executions, providing a clean
+/// API for scheduling, monitoring, and controlling executions.
+///
+/// # Thread Safety
+///
+/// The Orchestrator is `Clone`, `Send`, and `Sync`. Cloning shares the same
+/// internal state, allowing multiple handles to the same orchestrator.
+///
+/// # Lifecycle
+///
+/// 1. Build with [`OrchestratorBuilder`](super::OrchestratorBuilder)
+/// 2. Call [`start()`](Self::start) to begin the tick loop
+/// 3. Schedule DAGs with [`schedule()`](Self::schedule)
+/// 4. Monitor with [`status()`](Self::status) and [`task_states()`](Self::task_states)
+/// 5. Call [`shutdown()`](Self::shutdown) for graceful termination
+///
+/// # Example
+///
+/// ```ignore
+/// let orchestrator = OrchestratorBuilder::new()
+///     .with_memory()
+///     .with_local_executor(LocalExecutorConfig::default()).await?
+///     .build();
+///
+/// orchestrator.start();
+///
+/// let execution_id = orchestrator.schedule("my_dag", json!({})).await?;
+///
+/// // ... wait for completion or signals ...
+///
+/// orchestrator.shutdown().await;
+/// ```
+pub struct Orchestrator<B, E>
+where
+    B: StorageBackend + Send + Sync,
+    E: Executor + Send + Sync,
+{
+    inner: Arc<OrchestratorInner<B, E>>,
+}
+
+impl<B, E> Clone for Orchestrator<B, E>
+where
+    B: StorageBackend + Send + Sync,
+    E: Executor + Send + Sync,
+{
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<B, E> Orchestrator<B, E>
+where
+    B: StorageBackend + Send + Sync,
+    E: Executor + Send + Sync,
+{
+    /// Create a new Orchestrator with the given scheduler.
+    ///
+    /// This is called by [`OrchestratorBuilder::build()`](super::OrchestratorBuilder::build).
+    pub(super) fn new(scheduler: Scheduler<B, E>) -> Self {
+        Self {
+            inner: Arc::new(OrchestratorInner {
+                scheduler,
+                cancellation_token: CancellationToken::new(),
+                handle: Mutex::new(None),
+            }),
+        }
+    }
+
+    // ========================================================================
+    // Lifecycle
+    // ========================================================================
+
+    /// Start the orchestrator tick loop.
+    ///
+    /// Spawns a background task that continuously processes DAG executions.
+    /// The task runs until [`shutdown()`](Self::shutdown) is called.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called when the orchestrator is already running.
+    pub fn start(&self)
+    where
+        B: 'static,
+        E: 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        let token = inner.cancellation_token.clone();
+
+        let handle = tokio::spawn(async move {
+            loop {
+                if token.is_cancelled() {
+                    break;
+                }
+
+                // Drain executor events (task completions, failures, etc.)
+                if let Err(e) = inner.scheduler.process_events().await {
+                    eprintln!("[orchestrator] error processing events: {e}");
+                }
+
+                // Discover all non-terminal executions
+                let executions = match inner.scheduler.list_non_terminal().await {
+                    Ok(execs) => execs,
+                    Err(e) => {
+                        eprintln!("[orchestrator] error listing executions: {e}");
+                        Vec::new()
+                    }
+                };
+
+                // Tick each execution (dispatch ready tasks, update state)
+                let mut work_done = false;
+                for execution in &executions {
+                    match inner.scheduler.tick(&execution.id).await {
+                        Ok(did_work) => work_done |= did_work,
+                        Err(e) => {
+                            eprintln!(
+                                "[orchestrator] error ticking execution {}: {e}",
+                                execution.id
+                            );
+                        }
+                    }
+                }
+
+                // If work was done, loop immediately — more may be available
+                if work_done {
+                    continue;
+                }
+
+                // Wait for executor events (task completions) or shutdown.
+                // schedule()/resume() also wake this via the executor's notifier.
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = inner.scheduler.executor().events().wait() => {},
+                }
+            }
+        });
+
+        let mut guard = self.inner.handle.lock().expect("handle mutex poisoned");
+        if guard.is_some() {
+            panic!("Orchestrator is already running");
+        }
+        *guard = Some(handle);
+    }
+
+    /// Shutdown the orchestrator gracefully.
+    ///
+    /// Signals the tick loop to stop and waits for it to complete.
+    /// After this returns, no more tasks will be started.
+    ///
+    /// This method is idempotent - calling it multiple times is safe.
+    pub async fn shutdown(&self) {
+        // Signal cancellation
+        self.inner.cancellation_token.cancel();
+
+        // Take and await the handle
+        let handle = {
+            let mut guard = self.inner.handle.lock().expect("handle mutex poisoned");
+            guard.take()
+        };
+
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+    }
+
+    /// Check if the orchestrator is currently running.
+    pub fn is_running(&self) -> bool {
+        let guard = self.inner.handle.lock().expect("handle mutex poisoned");
+        guard.is_some()
+    }
+
+    // ========================================================================
+    // DAG Operations
+    // ========================================================================
+
+    /// Schedule a DAG for execution.
+    ///
+    /// # Arguments
+    ///
+    /// * `dag_name` - Name of the DAG to execute (must be registered)
+    /// * `payload` - JSON payload passed to the DAG
+    ///
+    /// # Returns
+    ///
+    /// The execution ID that can be used to track progress.
+    ///
+    /// # Errors
+    ///
+    /// * [`OrchestratorError::DagNotFound`] - DAG is not registered
+    /// * [`OrchestratorError::DagBuildError`] - Failed to build DAG from payload
+    pub async fn schedule(
+        &self,
+        dag_name: &str,
+        payload: Value,
+    ) -> Result<Uuid, OrchestratorError> {
+        // Look up DAG definition from global registry
+        let registry = get_global_registry();
+        let dag_def = registry
+            .get_latest(dag_name)
+            .ok_or_else(|| OrchestratorError::DagNotFound(dag_name.to_string()))?;
+
+        // Build the DAG from the payload
+        let dag = dag_def
+            .builder
+            .build(&payload)
+            .map_err(|e| OrchestratorError::DagBuildError(e.to_string()))?;
+
+        // Schedule with the scheduler
+        let execution_id = self.inner.scheduler.schedule(&dag).await?;
+
+        // Wake the tick loop so it picks up the new execution immediately
+        self.inner
+            .scheduler
+            .executor()
+            .events()
+            .notifier()
+            .notify_one();
+
+        Ok(execution_id)
+    }
+
+    /// Resume a failed or timed-out execution.
+    ///
+    /// # Arguments
+    ///
+    /// * `execution_id` - ID of the execution to resume
+    ///
+    /// # Returns
+    ///
+    /// The same execution ID (for consistency).
+    ///
+    /// # Errors
+    ///
+    /// * [`OrchestratorError::ExecutionNotFound`] - Execution doesn't exist
+    /// * [`OrchestratorError::NotResumable`] - Execution is not in a resumable state
+    pub async fn resume(&self, execution_id: Uuid) -> Result<Uuid, OrchestratorError> {
+        // Get execution to validate state
+        let execution = self
+            .inner
+            .scheduler
+            .get_execution(&execution_id)
+            .await?
+            .ok_or(OrchestratorError::ExecutionNotFound(execution_id))?;
+
+        // Validate resumable state
+        match execution.status {
+            DagStatus::Failed | DagStatus::TimedOut => {
+                // Resumable - continue
+            }
+            DagStatus::Completed => {
+                return Err(OrchestratorError::NotResumable {
+                    execution_id,
+                    reason: "Execution already completed successfully".to_string(),
+                });
+            }
+            DagStatus::Running | DagStatus::RollingBack | DagStatus::Cancelling => {
+                return Err(OrchestratorError::NotResumable {
+                    execution_id,
+                    reason: "Cannot resume a running execution".to_string(),
+                });
+            }
+            DagStatus::Cancelled => {
+                return Err(OrchestratorError::NotResumable {
+                    execution_id,
+                    reason: "Cannot resume a cancelled execution".to_string(),
+                });
+            }
+            DagStatus::RolledBack => {
+                return Err(OrchestratorError::NotResumable {
+                    execution_id,
+                    reason: "Cannot resume a rolled-back execution".to_string(),
+                });
+            }
+            DagStatus::Pending => {
+                return Err(OrchestratorError::NotResumable {
+                    execution_id,
+                    reason: "Execution has not started yet".to_string(),
+                });
+            }
+        }
+
+        // Resume the execution
+        self.inner.scheduler.resume(&execution_id).await?;
+
+        // Wake the tick loop so it picks up the resumed execution immediately
+        self.inner
+            .scheduler
+            .executor()
+            .events()
+            .notifier()
+            .notify_one();
+
+        Ok(execution_id)
+    }
+
+    /// Cancel a running execution.
+    ///
+    /// # Arguments
+    ///
+    /// * `execution_id` - ID of the execution to cancel
+    ///
+    /// # Errors
+    ///
+    /// * [`OrchestratorError::ExecutionNotFound`] - Execution doesn't exist
+    pub async fn cancel(&self, execution_id: Uuid) -> Result<(), OrchestratorError> {
+        self.inner
+            .scheduler
+            .cancel(&execution_id)
+            .await
+            .map_err(OrchestratorError::Scheduler)?;
+        Ok(())
+    }
+
+    // ========================================================================
+    // Query Operations
+    // ========================================================================
+
+    /// Get the status of an execution.
+    ///
+    /// # Arguments
+    ///
+    /// * `execution_id` - ID of the execution to query
+    ///
+    /// # Returns
+    ///
+    /// The execution details, or `None` if not found.
+    pub async fn status(
+        &self,
+        execution_id: Uuid,
+    ) -> Result<Option<DagExecution>, OrchestratorError> {
+        Ok(self.inner.scheduler.get_execution(&execution_id).await?)
+    }
+
+    /// Get the task states for an execution.
+    ///
+    /// # Arguments
+    ///
+    /// * `execution_id` - ID of the execution to query
+    ///
+    /// # Returns
+    ///
+    /// Vector of task states for all tasks in the execution.
+    pub async fn task_states(
+        &self,
+        execution_id: Uuid,
+    ) -> Result<Vec<TaskState>, OrchestratorError> {
+        Ok(self.inner.scheduler.get_task_states(&execution_id).await?)
+    }
+
+    /// List all registered DAGs.
+    ///
+    /// Builds empty DAGs (no payload) for each registered DAG.
+    ///
+    /// # Returns
+    ///
+    /// Vector of DAGs for all registered DAGs.
+    pub fn list_dags(&self) -> Vec<Dag> {
+        let registry = get_global_registry();
+        registry
+            .list_dags()
+            .into_iter()
+            .filter_map(|name| {
+                let definition = registry.get_latest(&name)?;
+                Some(definition.builder.build_empty())
+            })
+            .collect()
+    }
+
+    /// Get a DAG by name.
+    ///
+    /// Builds an empty DAG (no payload) for analysis purposes.
+    ///
+    /// # Returns
+    ///
+    /// The built DAG, or `None` if not found.
+    pub fn get_dag(&self, name: &str) -> Option<Dag> {
+        let registry = get_global_registry();
+        let definition = registry.get_latest(name)?;
+        Some(definition.builder.build_empty())
+    }
+
+    /// Check if a trigger is registered for a DAG.
+    ///
+    /// # Arguments
+    ///
+    /// * `dag_name` - Name of the DAG
+    /// * `trigger_name` - Name of the trigger
+    ///
+    /// # Returns
+    ///
+    /// `true` if the trigger is registered for the DAG.
+    pub fn has_trigger(&self, dag_name: &str, trigger_name: &str) -> bool {
+        crate::registry::find_trigger_registration_for_dag(dag_name, trigger_name).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{LocalExecutorConfig, OrchestratorBuilder};
+
+    #[tokio::test]
+    async fn test_orchestrator_lifecycle() {
+        let orchestrator = OrchestratorBuilder::new()
+            .with_memory()
+            .with_local_executor(LocalExecutorConfig::default())
+            .await
+            .unwrap()
+            .build();
+
+        assert!(!orchestrator.is_running());
+
+        orchestrator.start();
+        assert!(orchestrator.is_running());
+
+        orchestrator.shutdown().await;
+        assert!(!orchestrator.is_running());
+    }
+
+    #[tokio::test]
+    async fn test_orchestrator_clone_shares_state() {
+        let orchestrator = OrchestratorBuilder::new()
+            .with_memory()
+            .with_local_executor(LocalExecutorConfig::default())
+            .await
+            .unwrap()
+            .build();
+
+        let clone = orchestrator.clone();
+
+        orchestrator.start();
+
+        // Clone should see running state
+        assert!(clone.is_running());
+
+        // Shutdown via clone should work
+        clone.shutdown().await;
+        assert!(!orchestrator.is_running());
+    }
+
+    #[tokio::test]
+    async fn test_list_dags_empty() {
+        let orchestrator = OrchestratorBuilder::new()
+            .with_memory()
+            .with_local_executor(LocalExecutorConfig::default())
+            .await
+            .unwrap()
+            .build();
+
+        let dags = orchestrator.list_dags();
+        assert!(dags.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_schedule_unknown_dag() {
+        let orchestrator = OrchestratorBuilder::new()
+            .with_memory()
+            .with_local_executor(LocalExecutorConfig::default())
+            .await
+            .unwrap()
+            .build();
+
+        let result = orchestrator
+            .schedule("unknown_dag", serde_json::json!({}))
+            .await;
+        assert!(matches!(result, Err(OrchestratorError::DagNotFound(_))));
+    }
+}

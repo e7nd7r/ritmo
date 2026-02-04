@@ -1,12 +1,15 @@
 mod cli;
+mod config;
+mod context;
 mod dags;
 mod display;
 mod render;
-mod runner;
 
 use clap::Parser;
 use cli::{Cli, Commands, ExecutionMode};
 use color_eyre::Result;
+use config::PlaygroundConfig;
+use context::AppContext;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -19,7 +22,7 @@ async fn main() -> Result<()> {
     }
 
     match cli.command {
-        // Daemon commands
+        // Daemon commands (don't need AppContext)
         Commands::Server {
             port,
             http_port,
@@ -42,73 +45,120 @@ async fn main() -> Result<()> {
         }
 
         // Client commands
-        Commands::List => {
-            cli::handlers::list::execute(cli.output, cli.no_color);
+        Commands::List { ref mode } => {
+            print_mode(mode);
+            let ctx = build_context(mode, cli.db.clone()).await;
+            cli::handlers::list::execute(&ctx, &cli);
         }
 
-        Commands::Run { dag, payload, mode } => {
-            print_mode(&mode);
-            cli::handlers::run::execute(dag, payload, mode, cli.output, cli.no_color, cli.db).await;
+        Commands::Run {
+            ref dag,
+            ref payload,
+            ref mode,
+        } => {
+            print_mode(mode);
+            let ctx = build_context(mode, cli.db.clone()).await;
+            cli::handlers::run::execute(&ctx, &cli, dag, payload.as_deref()).await;
         }
 
-        Commands::Status { run_id, mode } => {
-            print_mode(&mode);
-            cli::handlers::status::execute(run_id, mode, cli.output, cli.no_color, cli.db).await;
+        Commands::Status {
+            ref run_id,
+            ref mode,
+        } => {
+            print_mode(mode);
+            let ctx = build_context(mode, cli.db.clone()).await;
+            cli::handlers::status::execute(&ctx, &cli, run_id).await;
         }
 
-        Commands::Resume { run_id, mode } => {
-            print_mode(&mode);
+        Commands::Resume {
+            ref run_id,
+            ref mode,
+        } => {
+            print_mode(mode);
+            let _ctx = build_context(mode, cli.db.clone()).await;
             println!("Resuming execution: {}", run_id);
             todo!("Resume command not yet implemented")
         }
 
-        Commands::Cancel { run_id, mode } => {
-            print_mode(&mode);
+        Commands::Cancel {
+            ref run_id,
+            ref mode,
+        } => {
+            print_mode(mode);
+            let _ctx = build_context(mode, cli.db.clone()).await;
             println!("Cancelling execution: {}", run_id);
             todo!("Cancel command not yet implemented")
         }
 
-        Commands::History { limit, mode } => {
-            print_mode(&mode);
+        Commands::History { limit, ref mode } => {
+            print_mode(mode);
+            let _ctx = build_context(mode, cli.db.clone()).await;
             println!("Showing last {} executions", limit);
             todo!("History command not yet implemented")
         }
 
         Commands::Trigger {
-            name,
-            payload,
-            mode,
+            ref name,
+            ref payload,
+            ref mode,
         } => {
-            print_mode(&mode);
+            print_mode(mode);
+            let _ctx = build_context(mode, cli.db.clone()).await;
             println!("Firing trigger: {}", name);
-            if let Some(p) = &payload {
+            if let Some(p) = payload {
                 println!("Payload: {}", p);
             }
             todo!("Trigger command not yet implemented")
         }
 
         // Test suite commands
-        Commands::Test { suite, mode } => {
-            print_mode(&mode);
+        Commands::Test { suite, ref mode } => {
+            print_mode(mode);
+            let _ctx = build_context(mode, cli.db.clone()).await;
             println!("Running test suite: {}", suite);
             todo!("Test command not yet implemented")
         }
 
         // Stress/Chaos commands
-        Commands::Stress { scenario, mode } => {
-            print_mode(&mode);
+        Commands::Stress {
+            ref scenario,
+            ref mode,
+        } => {
+            print_mode(mode);
+            let _ctx = build_context(mode, cli.db.clone()).await;
             println!("Running stress test: {}", scenario);
             todo!("Stress command not yet implemented")
         }
 
-        Commands::Chaos { scenario, mode } => {
-            print_mode(&mode);
+        Commands::Chaos {
+            ref scenario,
+            ref mode,
+        } => {
+            print_mode(mode);
+            let _ctx = build_context(mode, cli.db.clone()).await;
             println!("Running chaos test: {}", scenario);
             todo!("Chaos command not yet implemented")
         }
     }
 
     Ok(())
+}
+
+/// Build AppContext from execution mode and database URL.
+async fn build_context(mode: &cli::ExecutionModeArgs, db: Option<String>) -> AppContext {
+    if mode.mode == ExecutionMode::Server {
+        eprintln!("Error: Server mode not yet implemented. Use --mode local");
+        std::process::exit(1);
+    }
+
+    let config = PlaygroundConfig::from_db(db);
+    match AppContext::from(config).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            eprintln!("Error: Failed to create context: {}", e);
+            std::process::exit(1);
+        }
+    }
 }
 
 fn print_mode(mode: &cli::ExecutionModeArgs) {

@@ -49,10 +49,8 @@
 mod channel;
 mod websocket;
 
-pub use channel::{ChannelClientFactory, ChannelClientTransport, ChannelServerTransport};
-pub use websocket::{
-    WebSocketClientTransport, WebSocketServerTransport, WorkerConnection, WorkerId,
-};
+pub use channel::{ChannelClientFactory, ChannelServerTransport};
+pub use websocket::{WebSocketClientTransport, WorkerId};
 
 use std::fmt;
 use std::pin::Pin;

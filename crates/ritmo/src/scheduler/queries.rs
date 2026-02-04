@@ -3,12 +3,11 @@
 //! This module contains methods for querying DAG executions and task states,
 //! as well as active execution protection methods.
 
-use super::{
-    ActiveExecution, DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError, TaskState,
-};
+use super::{DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError, TaskState};
 use crate::dispatcher::TriggerReceiver;
 use crate::executor::Executor;
 use crate::orchestration::{DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION};
+use crate::state::ActiveExecution;
 use crate::storage::{Filter, StorageBackend};
 
 use super::Scheduler;
@@ -103,6 +102,30 @@ where
             .map_err(SchedulerError::Storage)?;
 
         Ok(executions.into_iter().map(ActiveExecution::from).collect())
+    }
+
+    /// List all non-terminal DAG executions.
+    ///
+    /// Returns executions with status `Pending`, `Running`, `RollingBack`, or
+    /// `Cancelling` — any execution that has not reached a final state.
+    ///
+    /// This is used by the Orchestrator tick loop to discover all executions
+    /// that need processing.
+    pub async fn list_non_terminal(&self) -> DagResult<Vec<DagExecution>> {
+        let filter = Filter::or(vec![
+            Filter::eq("status", "pending"),
+            Filter::eq("status", "running"),
+            Filter::eq("status", "rolling_back"),
+            Filter::eq("status", "cancelling"),
+        ]);
+
+        let executions: Vec<DagExecution> = self
+            .backend
+            .query(DAG_EXECUTIONS_COLLECTION, &filter)
+            .await
+            .map_err(SchedulerError::Storage)?;
+
+        Ok(executions)
     }
 
     /// Check if a major version of a DAG can be safely removed.

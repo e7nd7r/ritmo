@@ -4,8 +4,7 @@
 
 use crate::render::{symbols, Render};
 use chrono::{DateTime, Utc};
-use pergamini_orchestrator::scheduler::DagStatus;
-use pergamini_orchestrator::state::TaskStatus;
+use pergamini_orchestrator::{DagExecution, DagStatus, TaskState, TaskStatus};
 use serde::Serialize;
 use tabled::{settings::Style, Table, Tabled};
 
@@ -43,7 +42,7 @@ pub struct TaskDetail {
 
 impl TaskDetail {
     /// Create TaskDetail from a TaskState.
-    pub fn from_task_state(state: &pergamini_orchestrator::state::TaskState) -> Self {
+    pub fn from_task_state(state: &TaskState) -> Self {
         let status_str = match state.status {
             TaskStatus::Pending => "Pending",
             TaskStatus::Scheduled => "Scheduled",
@@ -123,10 +122,7 @@ fn dag_status_icon(status: &DagStatus) -> &'static str {
 
 impl StatusOutput {
     /// Create StatusOutput from execution and task states.
-    pub fn new(
-        execution: &pergamini_orchestrator::scheduler::DagExecution,
-        task_states: &[pergamini_orchestrator::state::TaskState],
-    ) -> Self {
+    pub fn new(execution: &DagExecution, task_states: &[TaskState]) -> Self {
         let duration_secs = match (execution.started_at, execution.completed_at) {
             (Some(start), Some(end)) => Some((end - start).num_milliseconds() as f64 / 1000.0),
             (Some(start), None) => Some((Utc::now() - start).num_milliseconds() as f64 / 1000.0),

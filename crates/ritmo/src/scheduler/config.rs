@@ -12,7 +12,7 @@ use std::time::Duration;
 ///
 /// # Example
 ///
-/// ```
+/// ```ignore
 /// use pergamini_orchestrator::scheduler::SchedulerConfig;
 /// use std::time::Duration;
 ///
@@ -102,7 +102,7 @@ impl SchedulerConfig {
 ///
 /// # Example
 ///
-/// ```
+/// ```ignore
 /// use std::time::Duration;
 /// use pergamini_orchestrator::scheduler::DagRetryConfig;
 ///

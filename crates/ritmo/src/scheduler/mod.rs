@@ -74,14 +74,11 @@ mod queries;
 mod recovery;
 mod triggers;
 
-pub use config::{DagRetryConfig, SchedulerConfig};
-pub use error::{DagOutcome, DagResult, SchedulerError};
+pub use config::SchedulerConfig;
+pub use error::{DagResult, SchedulerError};
 
-// Re-export state types for backwards compatibility
-pub use crate::state::{
-    ActiveExecution, AttemptStatus, DagExecution, DagStatus, ParseStatusError, TaskAttempt,
-    TaskState, TaskStatus,
-};
+// Re-export state types used by the public API
+pub use crate::state::{DagExecution, DagStatus, TaskState, TaskStatus};
 
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -352,6 +349,11 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
         &self.backend
     }
 
+    /// Get a reference to the executor.
+    pub fn executor(&self) -> &E {
+        &self.executor
+    }
+
     /// Get a reference to the configuration.
     pub fn config(&self) -> &SchedulerConfig {
         &self.config
@@ -379,6 +381,7 @@ impl<B: StorageBackend, E: Executor, R: TriggerReceiver> Scheduler<B, E, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduler::config::DagRetryConfig;
     use crate::storage::InMemoryBackend;
     use crate::test_utils::create_test_executor;
 

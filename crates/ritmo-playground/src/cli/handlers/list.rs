@@ -3,26 +3,26 @@
 //! Contains business logic for listing registered DAGs.
 
 use crate::cli::views::{DagInfo, ListOutput};
-use crate::render::{OutputFormat, RenderContext};
-use pergamini_orchestrator::{get_global_registry, DagRegistry};
+use crate::cli::Cli;
+use crate::context::AppContext;
+use crate::render::RenderContext;
+use pergamini_orchestrator::Dag;
 
 /// Execute the list command.
-pub fn execute(format: OutputFormat, no_color: bool) {
-    let registry = get_global_registry();
-    let output = get_dag_list(&registry);
-    let ctx = RenderContext::new(format, no_color);
-    ctx.print(&output);
+///
+/// Lists all registered DAGs with their summary information.
+pub fn execute(ctx: &AppContext, cli: &Cli) {
+    let dags = ctx.orchestrator.list_dags();
+    let output = build_list_output(dags);
+    let render_ctx = RenderContext::new(cli.output, cli.no_color);
+    render_ctx.print(&output);
 }
 
-/// Get information about all registered DAGs.
-pub fn get_dag_list(registry: &DagRegistry) -> ListOutput {
-    let dag_names = registry.list_dags();
-    let mut dags: Vec<DagInfo> = dag_names
+/// Build list output from DAGs.
+fn build_list_output(dags: Vec<Dag>) -> ListOutput {
+    let mut dag_infos: Vec<DagInfo> = dags
         .into_iter()
-        .filter_map(|name| {
-            let definition = registry.get_latest(&name)?;
-            let dag = definition.builder.build_empty();
-
+        .map(|dag| {
             // Count only non-rollback tasks for display
             let task_count = dag
                 .tasks
@@ -32,24 +32,27 @@ pub fn get_dag_list(registry: &DagRegistry) -> ListOutput {
 
             let topology = analyze_topology(&dag);
 
-            Some(DagInfo {
-                name,
-                version: definition.version.to_string(),
+            DagInfo {
+                name: dag.name.clone(),
+                version: dag.version.clone(),
                 task_count,
                 topology,
-            })
+            }
         })
         .collect();
 
     // Sort by name for consistent output
-    dags.sort_by(|a, b| a.name.cmp(&b.name));
+    dag_infos.sort_by(|a, b| a.name.cmp(&b.name));
 
-    let total = dags.len();
-    ListOutput { dags, total }
+    let total = dag_infos.len();
+    ListOutput {
+        dags: dag_infos,
+        total,
+    }
 }
 
 /// Analyze the DAG topology and return a description.
-fn analyze_topology(dag: &pergamini_orchestrator::Dag) -> String {
+fn analyze_topology(dag: &Dag) -> String {
     let task_count = dag.tasks.len();
 
     if task_count == 0 {
@@ -114,7 +117,7 @@ fn analyze_topology(dag: &pergamini_orchestrator::Dag) -> String {
 }
 
 /// Build a linear chain of task names for display.
-fn build_task_chain(dag: &pergamini_orchestrator::Dag) -> Vec<String> {
+fn build_task_chain(dag: &Dag) -> Vec<String> {
     // Find the root task (no dependencies)
     let root = dag
         .tasks
@@ -151,7 +154,7 @@ fn build_task_chain(dag: &pergamini_orchestrator::Dag) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pergamini_orchestrator::{Dag, RetryConfig, TaskDefinition};
+    use pergamini_orchestrator::{RetryConfig, TaskDefinition};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -274,13 +277,5 @@ mod tests {
         let dag = Dag::new("test");
         let chain = build_task_chain(&dag);
         assert!(chain.is_empty());
-    }
-
-    #[test]
-    fn test_get_dag_list_empty_registry() {
-        let registry = DagRegistry::new();
-        let output = get_dag_list(&registry);
-        assert_eq!(output.total, 0);
-        assert!(output.dags.is_empty());
     }
 }

@@ -22,8 +22,7 @@
 use crate::render::symbols;
 use colored::Colorize;
 use indicatif::{ProgressBar, ProgressStyle};
-use pergamini_orchestrator::scheduler::DagStatus;
-use pergamini_orchestrator::state::TaskStatus;
+use pergamini_orchestrator::{DagStatus, TaskStatus};
 use serde::Serialize;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};

@@ -23,8 +23,9 @@ pub struct SimplePipelineDag {}
 /// First task in the pipeline - initializes the process.
 #[task(dag = SimplePipelineDag, idempotent = true)]
 async fn task_a(_ctx: TaskContext<SimplePipelineDag>) -> TaskResult<Value> {
-    // Simulate some work
+    eprintln!("[task_a] Starting — initializing pipeline");
     sleep(Duration::from_millis(500)).await;
+    eprintln!("[task_a] Done — value=1");
 
     Ok(json!({
         "step": "a",
@@ -52,10 +53,14 @@ async fn task_b(
     _ctx: TaskContext<SimplePipelineDag>,
     pergamini_orchestrator::Input(input): pergamini_orchestrator::Input<TaskBInput>,
 ) -> TaskResult<Value> {
-    // Simulate some work
+    eprintln!(
+        "[task_b] Starting — received from task_a: step={}, value={}",
+        input.task_a.step, input.task_a.value
+    );
     sleep(Duration::from_millis(300)).await;
 
     let new_value = input.task_a.value * 2;
+    eprintln!("[task_b] Done — value={new_value}");
 
     Ok(json!({
         "step": "b",
@@ -84,10 +89,14 @@ async fn task_c(
     _ctx: TaskContext<SimplePipelineDag>,
     pergamini_orchestrator::Input(input): pergamini_orchestrator::Input<TaskCInput>,
 ) -> TaskResult<Value> {
-    // Simulate some work
+    eprintln!(
+        "[task_c] Starting — received from task_b: step={}, value={}",
+        input.task_b.step, input.task_b.value
+    );
     sleep(Duration::from_millis(200)).await;
 
     let final_value = input.task_b.value + 10;
+    eprintln!("[task_c] Done — final_value={final_value}");
 
     Ok(json!({
         "step": "c",

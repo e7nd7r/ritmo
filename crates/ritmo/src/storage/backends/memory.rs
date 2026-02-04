@@ -39,7 +39,7 @@ type DataStore = HashMap<String, HashMap<String, Vec<u8>>>;
 ///
 /// # Example
 ///
-/// ```
+/// ```ignore
 /// use pergamini_orchestrator::storage::{InMemoryBackend, StorageBackend};
 /// use serde_json::json;
 ///

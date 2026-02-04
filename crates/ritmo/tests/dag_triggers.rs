@@ -5,8 +5,8 @@
 //! trigger → DAG mappings at link time via inventory.
 
 use pergamini_orchestrator::{
-    dag, find_trigger_registration_for_dag, task, TaskContext, TaskResult, Trigger, TriggerContext,
-    TriggerError,
+    dag, task, LocalExecutorConfig, OrchestratorBuilder, TaskContext, TaskResult, Trigger,
+    TriggerContext, TriggerError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -154,101 +154,108 @@ async fn shared_dag_b_task(_ctx: TaskContext<SharedTriggerDagB>) -> TaskResult<s
 }
 
 // ============================================================================
-// Tests for find_trigger_registration_for_dag
+// Tests using Orchestrator public API
 // ============================================================================
 
-#[test]
-fn test_find_trigger_registration_for_dag_found() {
-    // DeleteAccountTrigger is registered for provision_multi
-    let registration = find_trigger_registration_for_dag("provision_multi", "DeleteAccountTrigger");
-    assert!(
-        registration.is_some(),
-        "Should find DeleteAccountTrigger for provision_multi"
-    );
-
-    let reg = registration.unwrap();
-    assert_eq!(reg.trigger_name, "DeleteAccountTrigger");
-    assert_eq!(reg.dag_name, "provision_multi");
+/// Helper to create an orchestrator for testing.
+async fn create_test_orchestrator() -> pergamini_orchestrator::Orchestrator<
+    pergamini_orchestrator::InMemoryBackend,
+    pergamini_orchestrator::LocalExecutor<
+        pergamini_orchestrator::ChannelServerTransport,
+        pergamini_orchestrator::ChannelClientFactory,
+    >,
+> {
+    OrchestratorBuilder::new()
+        .with_memory()
+        .with_local_executor(LocalExecutorConfig::default())
+        .await
+        .unwrap()
+        .build()
 }
 
-#[test]
-fn test_find_trigger_registration_for_dag_wrong_dag() {
-    // DeleteAccountTrigger is NOT registered for provision_single
-    let registration =
-        find_trigger_registration_for_dag("provision_single", "DeleteAccountTrigger");
+#[tokio::test]
+async fn test_has_trigger_found() {
+    let orchestrator = create_test_orchestrator().await;
+
+    // DeleteAccountTrigger is registered for provision_multi
     assert!(
-        registration.is_none(),
+        orchestrator.has_trigger("provision_multi", "DeleteAccountTrigger"),
+        "Should find DeleteAccountTrigger for provision_multi"
+    );
+}
+
+#[tokio::test]
+async fn test_has_trigger_wrong_dag() {
+    let orchestrator = create_test_orchestrator().await;
+
+    // DeleteAccountTrigger is NOT registered for provision_single
+    assert!(
+        !orchestrator.has_trigger("provision_single", "DeleteAccountTrigger"),
         "DeleteAccountTrigger should not be found for provision_single"
     );
 }
 
-#[test]
-fn test_find_trigger_registration_for_dag_unknown_trigger() {
-    let registration = find_trigger_registration_for_dag("provision_multi", "NonExistentTrigger");
-    assert!(registration.is_none(), "Unknown trigger should return None");
-}
-
-#[test]
-fn test_find_trigger_registration_for_dag_unknown_dag() {
-    let registration = find_trigger_registration_for_dag("nonexistent_dag", "DeleteAccountTrigger");
-    assert!(registration.is_none(), "Unknown DAG should return None");
-}
-
-#[test]
-fn test_find_trigger_registration_for_dag_shared_trigger() {
-    // SharedTrigger is registered for both shared_trigger_dag_a and shared_trigger_dag_b
-    let reg_a = find_trigger_registration_for_dag("shared_trigger_dag_a", "SharedTrigger");
-    let reg_b = find_trigger_registration_for_dag("shared_trigger_dag_b", "SharedTrigger");
+#[tokio::test]
+async fn test_has_trigger_unknown_trigger() {
+    let orchestrator = create_test_orchestrator().await;
 
     assert!(
-        reg_a.is_some(),
+        !orchestrator.has_trigger("provision_multi", "NonExistentTrigger"),
+        "Unknown trigger should return false"
+    );
+}
+
+#[tokio::test]
+async fn test_has_trigger_unknown_dag() {
+    let orchestrator = create_test_orchestrator().await;
+
+    assert!(
+        !orchestrator.has_trigger("nonexistent_dag", "DeleteAccountTrigger"),
+        "Unknown DAG should return false"
+    );
+}
+
+#[tokio::test]
+async fn test_has_trigger_shared_trigger() {
+    let orchestrator = create_test_orchestrator().await;
+
+    // SharedTrigger is registered for both shared_trigger_dag_a and shared_trigger_dag_b
+    assert!(
+        orchestrator.has_trigger("shared_trigger_dag_a", "SharedTrigger"),
         "SharedTrigger should be found for shared_trigger_dag_a"
     );
     assert!(
-        reg_b.is_some(),
+        orchestrator.has_trigger("shared_trigger_dag_b", "SharedTrigger"),
         "SharedTrigger should be found for shared_trigger_dag_b"
     );
-
-    // They should be different registrations (different dag_name)
-    assert_eq!(reg_a.unwrap().dag_name, "shared_trigger_dag_a");
-    assert_eq!(reg_b.unwrap().dag_name, "shared_trigger_dag_b");
 }
 
-#[test]
-fn test_find_trigger_registration_for_dag_multiple_triggers() {
-    // provision_multi has both CreateAccountTrigger and DeleteAccountTrigger
-    let create_reg = find_trigger_registration_for_dag("provision_multi", "CreateAccountTrigger");
-    let delete_reg = find_trigger_registration_for_dag("provision_multi", "DeleteAccountTrigger");
+#[tokio::test]
+async fn test_has_trigger_multiple_triggers() {
+    let orchestrator = create_test_orchestrator().await;
 
+    // provision_multi has both CreateAccountTrigger and DeleteAccountTrigger
     assert!(
-        create_reg.is_some(),
+        orchestrator.has_trigger("provision_multi", "CreateAccountTrigger"),
         "CreateAccountTrigger should be found for provision_multi"
     );
     assert!(
-        delete_reg.is_some(),
+        orchestrator.has_trigger("provision_multi", "DeleteAccountTrigger"),
         "DeleteAccountTrigger should be found for provision_multi"
     );
 }
 
 #[tokio::test]
-async fn test_trigger_registration_execute() {
-    // Test that the execute function works correctly
-    let registration = find_trigger_registration_for_dag("provision_multi", "DeleteAccountTrigger")
-        .expect("Should find DeleteAccountTrigger for provision_multi");
+async fn test_dag_without_triggers() {
+    let orchestrator = create_test_orchestrator().await;
 
-    let input = serde_json::json!({
-        "account_id": "test-account-123"
-    });
-
-    let ctx = TriggerContext::new(uuid::Uuid::nil(), "provision_multi", "1.0");
-
-    // Execute the trigger via the registration
-    let result = (registration.execute)(input, ctx).await;
-    assert!(result.is_ok(), "Trigger execution should succeed");
-
-    let output = result.unwrap();
-    assert_eq!(
-        output["account_id"], "test-account-123",
-        "Output should contain account_id"
+    // no_triggers DAG should not have any triggers
+    assert!(
+        !orchestrator.has_trigger("no_triggers", "CreateAccountTrigger"),
+        "no_triggers should not have CreateAccountTrigger"
+    );
+    assert!(
+        !orchestrator.has_trigger("no_triggers", "DeleteAccountTrigger"),
+        "no_triggers should not have DeleteAccountTrigger"
     );
 }

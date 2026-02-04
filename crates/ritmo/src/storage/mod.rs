@@ -66,6 +66,4 @@ pub use backends::InMemoryBackend;
 #[cfg(feature = "postgres-backend")]
 pub use backends::PostgresBackend;
 pub use error::StorageError;
-pub use filter::{Filter, FilterBuilder};
-pub use lock::LockGuard;
-pub use transaction::{Transaction, TransactionOps};
+pub use filter::Filter;

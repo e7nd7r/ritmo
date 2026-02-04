@@ -34,10 +34,10 @@ pub use state_updates::{
 };
 
 // Re-export from validation
-pub use validation::{get_schema_mismatch_tasks, validate_compatibility};
+pub use validation::get_schema_mismatch_tasks;
 
 // Re-export from input (task input assembly - DES-007)
-pub use input::{assemble_task_input, get_input_schema_mismatch_tasks, validate_input_schemas};
+pub use input::{assemble_task_input, validate_input_schemas};
 
 // Re-export from rollback (task-level and DAG-level rollback)
 pub use rollback::{

@@ -42,7 +42,7 @@ pub enum VersionParseError {
 /// # Examples
 ///
 /// ```
-/// use pergamini_orchestrator::registry::Version;
+/// use pergamini_orchestrator::Version;
 ///
 /// let v1 = Version::new(1, 0);
 /// let v1_5 = Version::new(1, 5);
@@ -70,7 +70,7 @@ impl Version {
     /// # Examples
     ///
     /// ```
-    /// use pergamini_orchestrator::registry::Version;
+    /// use pergamini_orchestrator::Version;
     ///
     /// let v = Version::parse("1.5").unwrap();
     /// assert_eq!(v.major, 1);

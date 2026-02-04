@@ -7,7 +7,7 @@
 //!
 //! For complex queries, use the `FilterBuilder` for ergonomic construction:
 //!
-//! ```
+//! ```ignore
 //! use pergamini_orchestrator::storage::FilterBuilder;
 //!
 //! let filter = FilterBuilder::new()
@@ -20,7 +20,7 @@
 //!
 //! Filters can be combined using `and_with` and `or_with` methods:
 //!
-//! ```
+//! ```ignore
 //! use pergamini_orchestrator::storage::Filter;
 //!
 //! let filter = Filter::eq("status", "pending")
@@ -37,7 +37,7 @@ use serde_json::Value;
 ///
 /// # Example
 ///
-/// ```
+/// ```ignore
 /// use pergamini_orchestrator::storage::Filter;
 ///
 /// // Find all tasks with status "pending"
@@ -105,7 +105,7 @@ impl Filter {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```ignore
     /// use pergamini_orchestrator::storage::Filter;
     ///
     /// let filter = Filter::eq("status", "pending");
@@ -123,7 +123,7 @@ impl Filter {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```ignore
     /// use pergamini_orchestrator::storage::Filter;
     /// use serde_json::json;
     ///
@@ -162,7 +162,7 @@ impl Filter {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```ignore
     /// use pergamini_orchestrator::storage::Filter;
     ///
     /// let filter = Filter::and(vec![
@@ -198,7 +198,7 @@ impl Filter {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```ignore
     /// use pergamini_orchestrator::storage::Filter;
     ///
     /// let filter = Filter::eq("status", "pending")
@@ -218,7 +218,7 @@ impl Filter {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```ignore
     /// use pergamini_orchestrator::storage::Filter;
     ///
     /// let filter = Filter::eq("status", "pending")
@@ -238,7 +238,7 @@ impl Filter {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```ignore
     /// use pergamini_orchestrator::storage::Filter;
     ///
     /// let filter = Filter::between("priority", 1, 10);
@@ -268,7 +268,7 @@ impl Filter {
 ///
 /// # Example
 ///
-/// ```
+/// ```ignore
 /// use pergamini_orchestrator::storage::FilterBuilder;
 ///
 /// let filter = FilterBuilder::new()
@@ -348,7 +348,7 @@ impl FilterBuilder {
     }
 
     /// Add a null check condition.
-    pub fn is_null(mut self, field: impl Into<String>) -> Self {
+    pub fn null(mut self, field: impl Into<String>) -> Self {
         self.filters.push(Filter::is_null(field));
         self
     }
@@ -561,7 +561,7 @@ mod tests {
             .in_values("g", vec![json!(7), json!(8)])
             .not_in("h", vec![json!(9)])
             .between("i", 10, 20)
-            .is_null("j")
+            .null("j")
             .exists("k")
             .build();
 

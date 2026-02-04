@@ -2,49 +2,36 @@
 //!
 //! Executes a DAG and displays real-time progress.
 
-use crate::cli::ExecutionModeArgs;
+use crate::cli::Cli;
+use crate::context::AppContext;
 use crate::display::{DagSummary, DisplayConfig, ProgressDisplay};
 use crate::render::OutputFormat as RenderFormat;
-use crate::runner::{Runner, RunnerConfig, RunnerError};
-use pergamini_orchestrator::scheduler::DagStatus;
+use pergamini_orchestrator::{DagExecution, DagStatus, OrchestratorError};
 use serde_json::Value;
 use std::process;
+use std::time::Duration;
+use tokio::time::sleep;
 
 /// Execute the run command.
 ///
 /// # Arguments
+/// * `ctx` - Application context with orchestrator
+/// * `cli` - CLI arguments
 /// * `dag_name` - Name of the DAG to execute
 /// * `payload` - Optional JSON payload string
-/// * `mode` - Execution mode (local or server)
-/// * `format` - Output format (human, table, json)
-/// * `no_color` - Whether to disable colored output
-/// * `db` - Optional database URL (uses in-memory if not provided)
-pub async fn execute(
-    dag_name: String,
-    payload: Option<String>,
-    mode: ExecutionModeArgs,
-    format: RenderFormat,
-    no_color: bool,
-    db: Option<String>,
-) {
+pub async fn execute(ctx: &AppContext, cli: &Cli, dag_name: &str, payload: Option<&str>) {
     // Configure display based on output format
-    let display_config = match format {
+    let display_config = match cli.output {
         RenderFormat::Json => DisplayConfig::json(),
-        _ if no_color => DisplayConfig::no_color(),
+        _ if cli.no_color => DisplayConfig::no_color(),
         _ => DisplayConfig::default(),
     };
 
     let mut display = ProgressDisplay::new(display_config);
 
-    // Only local mode is supported for now
-    if mode.mode != crate::cli::ExecutionMode::Local {
-        display.error("Server mode not yet implemented. Use --mode local");
-        process::exit(1);
-    }
-
     // Parse payload
     let payload_value: Value = match payload {
-        Some(ref p) => match serde_json::from_str(p) {
+        Some(p) => match serde_json::from_str(p) {
             Ok(v) => v,
             Err(e) => {
                 display.error(&format!("Invalid JSON payload: {}", e));
@@ -54,82 +41,95 @@ pub async fn execute(
         None => Value::Object(serde_json::Map::new()),
     };
 
-    // Configure runner
-    let config = match db {
-        Some(url) => RunnerConfig::default().with_postgres(url),
-        None => RunnerConfig::default().with_memory(),
-    };
-
-    // Create runner
-    let runner = match Runner::from(config).await {
-        Ok(r) => r,
-        Err(e) => {
-            display.error(&format!("Failed to create runner: {}", e));
-            process::exit(1);
-        }
-    };
-
     // Show startup info
     display.info(&format!("Starting DAG: {}", dag_name));
 
-    // Run the DAG
-    let result = runner.run_dag(&dag_name, payload_value).await;
+    let orchestrator = &ctx.orchestrator;
+    orchestrator.start();
 
-    match result {
-        Ok(execution) => {
-            // Calculate duration
-            let duration_secs = execution.completed_at.map_or(0.0, |end| {
-                execution.started_at.map_or(0.0, |start| {
-                    (end - start).num_milliseconds() as f64 / 1000.0
-                })
-            });
+    let execution_id = match orchestrator.schedule(dag_name, payload_value).await {
+        Ok(id) => id,
+        Err(e) => {
+            handle_error(&display, e);
+            orchestrator.shutdown().await;
+            process::exit(1);
+        }
+    };
 
-            // Calculate skipped tasks (task_count - completed - failed)
-            let tasks_skipped = execution
-                .task_count
-                .saturating_sub(execution.tasks_completed)
-                .saturating_sub(execution.tasks_failed);
+    // Poll for completion
+    let poll_interval = Duration::from_millis(100);
+    let execution = loop {
+        sleep(poll_interval).await;
 
-            display.dag_summary(&DagSummary {
-                dag: dag_name,
-                status: execution.status,
-                duration_secs,
-                tasks_completed: execution.tasks_completed,
-                tasks_failed: execution.tasks_failed,
-                tasks_skipped,
-                tasks_total: execution.task_count,
-            });
-
-            // Exit with error code if DAG failed
-            if execution.status == DagStatus::Failed {
+        match orchestrator.status(execution_id).await {
+            Ok(Some(exec)) if exec.status.is_terminal() => break exec,
+            Ok(Some(_)) => continue,
+            Ok(None) => {
+                display.error(&format!("Execution {} not found", execution_id));
+                orchestrator.shutdown().await;
+                process::exit(1);
+            }
+            Err(e) => {
+                handle_error(&display, e);
+                orchestrator.shutdown().await;
                 process::exit(1);
             }
         }
-        Err(e) => {
-            handle_error(&display, e);
-            process::exit(1);
-        }
+    };
+
+    orchestrator.shutdown().await;
+    show_summary(&mut display, dag_name, &execution);
+
+    if execution.status == DagStatus::Failed {
+        process::exit(1);
     }
 }
 
-/// Handle runner errors with appropriate display.
-fn handle_error(display: &ProgressDisplay, error: RunnerError) {
+/// Show execution summary.
+fn show_summary(display: &mut ProgressDisplay, dag_name: &str, execution: &DagExecution) {
+    let duration_secs = execution.completed_at.map_or(0.0, |end| {
+        execution.started_at.map_or(0.0, |start| {
+            (end - start).num_milliseconds() as f64 / 1000.0
+        })
+    });
+
+    let tasks_skipped = execution
+        .task_count
+        .saturating_sub(execution.tasks_completed)
+        .saturating_sub(execution.tasks_failed);
+
+    display.dag_summary(&DagSummary {
+        dag: dag_name.to_string(),
+        status: execution.status,
+        duration_secs,
+        tasks_completed: execution.tasks_completed,
+        tasks_failed: execution.tasks_failed,
+        tasks_skipped,
+        tasks_total: execution.task_count,
+    });
+}
+
+/// Handle orchestrator errors with appropriate display.
+fn handle_error(display: &ProgressDisplay, error: OrchestratorError) {
     match error {
-        RunnerError::DagNotFound(name) => {
+        OrchestratorError::DagNotFound(name) => {
             display.error(&format!("DAG '{}' not found in registry", name));
             display.info("Run 'playground list' to see available DAGs");
         }
-        RunnerError::DagBuildError(msg) => {
+        OrchestratorError::DagBuildError(msg) => {
             display.error(&format!("Failed to build DAG: {}", msg));
         }
-        RunnerError::SchedulerError(e) => {
+        OrchestratorError::Scheduler(e) => {
             display.error(&format!("Scheduler error: {}", e));
         }
-        RunnerError::ExecutorError(msg) => {
-            display.error(&format!("Executor error: {}", msg));
+        OrchestratorError::StorageConnection(msg) => {
+            display.error(&format!("Storage connection error: {}", msg));
         }
-        RunnerError::StorageError(msg) => {
-            display.error(&format!("Storage error: {}", msg));
+        OrchestratorError::ExecutorCreation(msg) => {
+            display.error(&format!("Executor creation error: {}", msg));
+        }
+        _ => {
+            display.error(&format!("Error: {}", error));
         }
     }
 }

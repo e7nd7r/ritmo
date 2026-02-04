@@ -28,26 +28,34 @@
 //! }
 //! ```
 
-pub mod dag;
-pub mod dispatcher;
-pub mod error;
-pub mod events;
-pub mod executor;
-pub mod extractors;
+mod dag;
+mod dispatcher;
+mod error;
+mod events;
+#[allow(dead_code)]
+mod executor;
+mod extractors;
+#[allow(dead_code)]
 mod orchestration;
-pub mod registry;
-pub mod scheduler;
-pub mod schema;
-pub mod state;
-pub mod storage;
-pub mod task_context;
-pub mod task_registry;
+mod registry;
+mod runtime;
+#[allow(dead_code)]
+mod scheduler;
+mod schema;
+#[allow(dead_code)]
+mod state;
+#[allow(dead_code)]
+mod storage;
+mod task_context;
+mod task_registry;
 #[cfg(any(test, feature = "integration"))]
 pub mod test_utils;
-pub mod transport;
-pub mod trigger;
-pub mod types;
-pub mod worker;
+#[allow(dead_code)]
+mod transport;
+mod trigger;
+mod types;
+#[allow(dead_code)]
+mod worker;
 
 pub use dag::*;
 pub use dispatcher::{
@@ -63,17 +71,29 @@ pub use task_registry::*;
 pub use trigger::{Trigger, TriggerContext, TriggerError};
 pub use types::*;
 
-// Re-export orchestration items for integration tests
-pub use orchestration::{
-    get_input_schema_mismatch_tasks, get_schema_mismatch_tasks, validate_compatibility,
-    DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
+// Re-export registry types needed by proc macros and external consumers
+pub use registry::{
+    DagBuildError, DagBuilder, DagDefinition, DagRegistration, TriggerRegistration, Version,
+    VersionParseError,
 };
 
-// Re-export registry types at crate root for convenience
-pub use registry::{
-    find_trigger_registration_for_dag, get_global_registry, DagBuildError, DagBuilder,
-    DagDefinition, DagRegistration, DagRegistry, TriggerRegistration, Version, VersionParseError,
+// Re-export runtime types at crate root for convenience
+#[cfg(feature = "postgres-backend")]
+pub use runtime::PostgresConfig;
+pub use runtime::{
+    InMemoryConfig, LocalExecutorConfig, Orchestrator, OrchestratorBuilder, OrchestratorError,
 };
+
+// Re-export backend, executor, and transport types needed to parameterize Orchestrator<B, E>
+pub use executor::LocalExecutor;
+pub use storage::InMemoryBackend;
+#[cfg(feature = "postgres-backend")]
+pub use storage::PostgresBackend;
+pub use transport::{ChannelClientFactory, ChannelServerTransport};
+
+// Re-export types that are part of the public API (returned by Orchestrator methods)
+pub use scheduler::{DagExecution, DagStatus};
+pub use state::{TaskState, TaskStatus};
 
 // Re-export inventory for use by proc macros
 pub use inventory;

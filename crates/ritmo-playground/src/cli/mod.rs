@@ -73,7 +73,10 @@ pub enum Commands {
     // CLIENT COMMANDS
     // ─────────────────────────────────────────────────────────────────────────────
     /// List available test DAGs
-    List,
+    List {
+        #[command(flatten)]
+        mode: ExecutionModeArgs,
+    },
 
     /// Run a DAG and watch progress
     Run {
