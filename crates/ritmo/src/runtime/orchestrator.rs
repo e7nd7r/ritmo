@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use serde_json::Value;
+use serde::Serialize;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -223,7 +223,7 @@ where
     /// # Arguments
     ///
     /// * `dag_name` - Name of the DAG to execute (must be registered)
-    /// * `payload` - JSON payload passed to the DAG
+    /// * `payload` - Typed payload passed to the DAG (must implement `Serialize`)
     ///
     /// # Returns
     ///
@@ -232,12 +232,16 @@ where
     /// # Errors
     ///
     /// * [`OrchestratorError::DagNotFound`] - DAG is not registered
+    /// * [`OrchestratorError::PayloadSerializationError`] - Failed to serialize payload
     /// * [`OrchestratorError::DagBuildError`] - Failed to build DAG from payload
     pub async fn schedule(
         &self,
         dag_name: &str,
-        payload: Value,
+        payload: impl Serialize,
     ) -> Result<Uuid, OrchestratorError> {
+        let payload_value = serde_json::to_value(payload)
+            .map_err(|e| OrchestratorError::PayloadSerializationError(e.to_string()))?;
+
         // Look up DAG definition from global registry
         let registry = get_global_registry();
         let dag_def = registry
@@ -247,7 +251,7 @@ where
         // Build the DAG from the payload
         let dag = dag_def
             .builder
-            .build(&payload)
+            .build(&payload_value)
             .map_err(|e| OrchestratorError::DagBuildError(e.to_string()))?;
 
         // Schedule with the scheduler

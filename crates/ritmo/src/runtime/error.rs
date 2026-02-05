@@ -21,6 +21,10 @@ pub enum OrchestratorError {
     #[error("DAG not found: {0}")]
     DagNotFound(String),
 
+    /// Failed to serialize the payload to JSON.
+    #[error("failed to serialize payload: {0}")]
+    PayloadSerializationError(String),
+
     /// Failed to build the DAG from registry.
     #[error("failed to build DAG: {0}")]
     DagBuildError(String),
