@@ -7,7 +7,7 @@ use pergamini_orchestrator::{
     LocalExecutorConfig, Orchestrator, OrchestratorBuilder, OrchestratorError, PostgresBackend,
     PostgresConfig,
 };
-use pergamini_orchestrator::{Dag, DagExecution, TaskState};
+use pergamini_orchestrator::{Dag, DagExecution, DagStatus, TaskState};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -86,6 +86,16 @@ impl OrchestratorHandle {
     /// Resume a failed or timed-out execution.
     pub async fn resume(&self, execution_id: Uuid) -> Result<Uuid, OrchestratorError> {
         dispatch_async!(self, resume(execution_id))
+    }
+
+    /// List DAG executions, sorted by creation time (newest first).
+    pub async fn list_executions(
+        &self,
+        dag_name: Option<&str>,
+        status: Option<DagStatus>,
+        limit: usize,
+    ) -> Result<Vec<DagExecution>, OrchestratorError> {
+        dispatch_async!(self, list_executions(dag_name, status, limit))
     }
 
     /// List all registered DAGs.

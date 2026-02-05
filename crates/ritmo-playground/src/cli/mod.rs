@@ -124,6 +124,14 @@ pub enum Commands {
         #[arg(long, default_value = "10")]
         limit: usize,
 
+        /// Filter by DAG name
+        #[arg(long)]
+        dag: Option<String>,
+
+        /// Filter by status (pending, running, completed, failed, timed_out, cancelled)
+        #[arg(long)]
+        status: Option<String>,
+
         #[command(flatten)]
         mode: ExecutionModeArgs,
     },

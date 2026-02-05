@@ -89,11 +89,16 @@ async fn main() -> Result<()> {
             todo!("Cancel command not yet implemented")
         }
 
-        Commands::History { limit, ref mode } => {
+        Commands::History {
+            limit,
+            ref dag,
+            ref status,
+            ref mode,
+        } => {
             print_mode(mode);
-            let _ctx = build_context(mode, cli.db.clone()).await;
-            println!("Showing last {} executions", limit);
-            todo!("History command not yet implemented")
+            let ctx = build_context(mode, cli.db.clone()).await;
+            cli::handlers::history::execute(&ctx, &cli, limit, dag.as_deref(), status.as_deref())
+                .await;
         }
 
         Commands::Trigger {

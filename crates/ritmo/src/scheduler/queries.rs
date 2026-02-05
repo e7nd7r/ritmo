@@ -71,6 +71,59 @@ where
     }
 
     // ========================================================================
+    // History / Listing
+    // ========================================================================
+
+    /// List all DAG executions, sorted by creation time (newest first).
+    ///
+    /// Optionally filter by DAG name and/or status. Results are limited
+    /// to `limit` entries.
+    ///
+    /// # Arguments
+    ///
+    /// * `dag_name` - Optional filter by DAG name
+    /// * `status` - Optional filter by execution status
+    /// * `limit` - Maximum number of results to return
+    pub async fn list_executions(
+        &self,
+        dag_name: Option<&str>,
+        status: Option<DagStatus>,
+        limit: usize,
+    ) -> DagResult<Vec<DagExecution>> {
+        let mut filters = Vec::new();
+
+        if let Some(name) = dag_name {
+            filters.push(Filter::eq("dag_name", name));
+        }
+
+        if let Some(status) = status {
+            filters.push(Filter::eq("status", status.as_str()));
+        }
+
+        let filter = if filters.is_empty() {
+            Filter::all()
+        } else if filters.len() == 1 {
+            filters.remove(0)
+        } else {
+            Filter::and(filters)
+        };
+
+        let mut executions: Vec<DagExecution> = self
+            .backend
+            .query(DAG_EXECUTIONS_COLLECTION, &filter)
+            .await
+            .map_err(SchedulerError::Storage)?;
+
+        // Sort by created_at descending (newest first)
+        executions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+
+        // Apply limit
+        executions.truncate(limit);
+
+        Ok(executions)
+    }
+
+    // ========================================================================
     // Active Execution Protection
     // ========================================================================
 

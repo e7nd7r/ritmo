@@ -394,6 +394,26 @@ where
         Ok(self.inner.scheduler.get_task_states(&execution_id).await?)
     }
 
+    /// List DAG executions, sorted by creation time (newest first).
+    ///
+    /// # Arguments
+    ///
+    /// * `dag_name` - Optional filter by DAG name
+    /// * `status` - Optional filter by execution status
+    /// * `limit` - Maximum number of results to return
+    pub async fn list_executions(
+        &self,
+        dag_name: Option<&str>,
+        status: Option<DagStatus>,
+        limit: usize,
+    ) -> Result<Vec<DagExecution>, OrchestratorError> {
+        Ok(self
+            .inner
+            .scheduler
+            .list_executions(dag_name, status, limit)
+            .await?)
+    }
+
     /// List all registered DAGs.
     ///
     /// Builds empty DAGs (no payload) for each registered DAG.
