@@ -10,7 +10,6 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::{DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError};
-use crate::dispatcher::TriggerReceiver;
 use crate::events::Event;
 use crate::executor::Executor;
 use crate::orchestration::{update_execution_status, update_task_state};
@@ -19,11 +18,10 @@ use crate::storage::StorageBackend;
 
 use super::Scheduler;
 
-impl<B, E, R> Scheduler<B, E, R>
+impl<B, E> Scheduler<B, E>
 where
     B: StorageBackend,
     E: Executor,
-    R: TriggerReceiver,
 {
     /// Cancel a running DAG execution.
     ///

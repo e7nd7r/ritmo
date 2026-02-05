@@ -18,8 +18,6 @@ pub struct DagArgs {
     /// If true, automatically re-run tasks whose output schema has changed on resume.
     /// Default is false.
     pub rerun_on_schema_mismatch: Option<LitBool>,
-    /// List of trigger types that can initiate this DAG.
-    pub triggers: Vec<Path>,
     /// Worker state type for Dep<T> extraction.
     /// If specified, tasks can use Dep<T> parameters to extract dependencies
     /// from the worker state via AsRef<T>.
@@ -33,7 +31,6 @@ impl Parse for DagArgs {
         let mut retry = None;
         let mut auto_register = None;
         let mut rerun_on_schema_mismatch = None;
-        let mut triggers = None;
         let mut state = None;
 
         let args = Punctuated::<DagArg, Token![,]>::parse_terminated(input)?;
@@ -85,15 +82,6 @@ impl Parse for DagArgs {
                     }
                     rerun_on_schema_mismatch = Some(arg.value_bool()?);
                 }
-                "triggers" => {
-                    if triggers.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            arg.key,
-                            "duplicate `triggers` argument",
-                        ));
-                    }
-                    triggers = Some(arg.value_path_list()?);
-                }
                 "state" => {
                     if state.is_some() {
                         return Err(syn::Error::new_spanned(
@@ -118,7 +106,6 @@ impl Parse for DagArgs {
             retry,
             auto_register,
             rerun_on_schema_mismatch,
-            triggers: triggers.unwrap_or_default(),
             state,
         })
     }
@@ -175,32 +162,6 @@ impl DagArg {
             _ => Err(syn::Error::new_spanned(
                 &self.value,
                 "expected boolean literal",
-            )),
-        }
-    }
-
-    fn value_path_list(&self) -> syn::Result<Vec<Path>> {
-        match &self.value {
-            syn::Expr::Array(array) => {
-                let mut paths = Vec::new();
-                for elem in &array.elems {
-                    match elem {
-                        syn::Expr::Path(expr_path) => {
-                            paths.push(expr_path.path.clone());
-                        }
-                        _ => {
-                            return Err(syn::Error::new_spanned(
-                                elem,
-                                "expected type path (e.g., MyTrigger or crate::triggers::MyTrigger)",
-                            ));
-                        }
-                    }
-                }
-                Ok(paths)
-            }
-            _ => Err(syn::Error::new_spanned(
-                &self.value,
-                "expected array of types (e.g., [Trigger1, Trigger2])",
             )),
         }
     }
@@ -352,46 +313,6 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
         quote! {}
     };
 
-    // Generate trigger registration code for each trigger type
-    let trigger_registrations: Vec<TokenStream> = args
-        .triggers
-        .iter()
-        .map(|trigger_path| {
-            // Get the trigger name from the path (last segment)
-            let trigger_name = trigger_path
-                .segments
-                .last()
-                .map(|seg| seg.ident.to_string())
-                .unwrap_or_else(|| "UnknownTrigger".to_string());
-
-            quote! {
-                // Compile-time assertion that trigger type implements Trigger trait
-                const _: () = {
-                    fn __assert_trigger_impl<T: pergamini_orchestrator::Trigger>() {}
-                    fn __check() { __assert_trigger_impl::<#trigger_path>(); }
-                };
-
-                pergamini_orchestrator::inventory::submit! {
-                    pergamini_orchestrator::TriggerRegistration {
-                        trigger_name: #trigger_name,
-                        dag_name: #name_str,
-                        execute: |input, ctx| {
-                            Box::pin(async move {
-                                // Deserialize input to the trigger's Input type
-                                let typed_input: <#trigger_path as pergamini_orchestrator::Trigger>::Input =
-                                    serde_json::from_value(input)?;
-                                // Execute the trigger
-                                let output = <#trigger_path as pergamini_orchestrator::Trigger>::execute(typed_input, ctx).await?;
-                                // Serialize output back to JSON
-                                Ok(serde_json::to_value(output)?)
-                            })
-                        },
-                    }
-                }
-            }
-        })
-        .collect();
-
     let expanded = quote! {
         #input
 
@@ -486,8 +407,6 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
         }
 
         #auto_register_code
-
-        #(#trigger_registrations)*
     };
 
     // Generate HasWorkerState impl if state attribute is provided
@@ -652,89 +571,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_dag_args_triggers_single() {
-        let tokens: TokenStream = quote! {
-            name = "test", version = "1.0", triggers = [MyTrigger]
-        };
-
-        let args: DagArgs = syn::parse2(tokens).unwrap();
-        assert_eq!(args.triggers.len(), 1);
-        assert_eq!(
-            args.triggers[0].segments.last().unwrap().ident.to_string(),
-            "MyTrigger"
-        );
-    }
-
-    #[test]
-    fn test_parse_dag_args_triggers_multiple() {
-        let tokens: TokenStream = quote! {
-            name = "test", version = "1.0", triggers = [TriggerA, TriggerB, TriggerC]
-        };
-
-        let args: DagArgs = syn::parse2(tokens).unwrap();
-        assert_eq!(args.triggers.len(), 3);
-        assert_eq!(
-            args.triggers[0].segments.last().unwrap().ident.to_string(),
-            "TriggerA"
-        );
-        assert_eq!(
-            args.triggers[1].segments.last().unwrap().ident.to_string(),
-            "TriggerB"
-        );
-        assert_eq!(
-            args.triggers[2].segments.last().unwrap().ident.to_string(),
-            "TriggerC"
-        );
-    }
-
-    #[test]
-    fn test_parse_dag_args_triggers_with_path() {
-        let tokens: TokenStream = quote! {
-            name = "test", version = "1.0", triggers = [crate::triggers::MyTrigger]
-        };
-
-        let args: DagArgs = syn::parse2(tokens).unwrap();
-        assert_eq!(args.triggers.len(), 1);
-        // Full path should have 3 segments: crate, triggers, MyTrigger
-        assert_eq!(args.triggers[0].segments.len(), 3);
-        assert_eq!(
-            args.triggers[0].segments.last().unwrap().ident.to_string(),
-            "MyTrigger"
-        );
-    }
-
-    #[test]
-    fn test_parse_dag_args_triggers_empty() {
-        let tokens: TokenStream = quote! {
-            name = "test", version = "1.0", triggers = []
-        };
-
-        let args: DagArgs = syn::parse2(tokens).unwrap();
-        assert!(args.triggers.is_empty());
-    }
-
-    #[test]
-    fn test_parse_dag_args_triggers_duplicate() {
-        let tokens: TokenStream = quote! {
-            name = "test", version = "1.0", triggers = [A], triggers = [B]
-        };
-
-        let result: syn::Result<DagArgs> = syn::parse2(tokens);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("duplicate"));
-    }
-
-    #[test]
-    fn test_parse_dag_args_no_triggers() {
-        let tokens: TokenStream = quote! {
-            name = "test", version = "1.0"
-        };
-
-        let args: DagArgs = syn::parse2(tokens).unwrap();
-        assert!(args.triggers.is_empty());
-    }
-
-    #[test]
     fn test_parse_dag_args_state_simple() {
         let tokens: TokenStream = quote! {
             name = "test", version = "1.0", state = MyWorkerState
@@ -794,8 +630,7 @@ mod tests {
             name = "provision",
             version = "2.0",
             retry = 3,
-            state = MyState,
-            triggers = [MyTrigger]
+            state = MyState
         };
 
         let args: DagArgs = syn::parse2(tokens).unwrap();
@@ -813,6 +648,5 @@ mod tests {
                 .to_string(),
             "MyState"
         );
-        assert_eq!(args.triggers.len(), 1);
     }
 }

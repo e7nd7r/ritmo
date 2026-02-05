@@ -293,37 +293,6 @@ pub fn derive_task_output(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derive macro for generating `TriggerOutput` implementation from a struct.
-///
-/// This macro is identical to [`TaskOutput`](macro@TaskOutput) but implements
-/// the `TriggerOutput` trait instead. Use it for trigger output types that are
-/// fed to root tasks.
-///
-/// # Example
-///
-/// ```ignore
-/// use serde::Serialize;
-/// use pergamini_orchestrator::TriggerOutput;
-///
-/// #[derive(Serialize, TriggerOutput)]
-/// struct CreateAccountOutput {
-///     account_id: Uuid,
-///     name: String,
-///     region: String,
-/// }
-/// ```
-///
-/// See [`TaskOutput`](macro@TaskOutput) for details on type mappings and nested structs.
-#[proc_macro_derive(TriggerOutput, attributes(trigger_output))]
-#[proc_macro_error]
-pub fn derive_trigger_output(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-
-    task_output::expand_trigger_output(input)
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
-}
-
 /// Derive macro for generating `AsRef<T>` implementations for worker state structs.
 ///
 /// This macro generates an `AsRef<FieldType>` implementation for each named field

@@ -4,7 +4,6 @@
 //! as well as active execution protection methods.
 
 use super::{DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError, TaskState};
-use crate::dispatcher::TriggerReceiver;
 use crate::executor::Executor;
 use crate::orchestration::{DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION};
 use crate::state::ActiveExecution;
@@ -12,11 +11,10 @@ use crate::storage::{Filter, StorageBackend};
 
 use super::Scheduler;
 
-impl<B, E, R> Scheduler<B, E, R>
+impl<B, E> Scheduler<B, E>
 where
     B: StorageBackend,
     E: Executor,
-    R: TriggerReceiver,
 {
     // ========================================================================
     // Query Methods

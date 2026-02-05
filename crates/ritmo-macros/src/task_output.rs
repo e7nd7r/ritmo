@@ -1,4 +1,4 @@
-//! Derive macros for TaskOutput and TriggerOutput traits.
+//! Derive macro for the TaskOutput trait.
 //!
 //! Generates OutputSchema from struct fields with automatic type mapping.
 
@@ -11,26 +11,23 @@ use syn::{Data, DeriveInput, Fields, GenericArgument, LitStr, PathArguments, Res
 #[derive(Clone, Copy)]
 pub enum OutputTraitKind {
     TaskOutput,
-    TriggerOutput,
 }
 
 impl OutputTraitKind {
     fn trait_name(&self) -> &'static str {
         match self {
             OutputTraitKind::TaskOutput => "TaskOutput",
-            OutputTraitKind::TriggerOutput => "TriggerOutput",
         }
     }
 
     fn attr_name(&self) -> &'static str {
         match self {
             OutputTraitKind::TaskOutput => "task_output",
-            OutputTraitKind::TriggerOutput => "trigger_output",
         }
     }
 }
 
-/// Container attributes parsed from `#[task_output(...)]` or `#[trigger_output(...)]`.
+/// Container attributes parsed from `#[task_output(...)]`.
 struct ContainerAttrs {
     /// The crate path to use (defaults to `pergamini_orchestrator`).
     crate_path: syn::Path,
@@ -44,7 +41,7 @@ impl Default for ContainerAttrs {
     }
 }
 
-/// Parser for the contents of `#[task_output(crate = "...")]` or `#[trigger_output(crate = "...")]`
+/// Parser for the contents of `#[task_output(crate = "...")]`
 struct OutputAttrArgs {
     crate_path: syn::Path,
 }
@@ -97,12 +94,7 @@ pub fn expand_task_output(input: DeriveInput) -> Result<TokenStream> {
     expand_output_derive(input, OutputTraitKind::TaskOutput)
 }
 
-/// Expand the TriggerOutput derive macro.
-pub fn expand_trigger_output(input: DeriveInput) -> Result<TokenStream> {
-    expand_output_derive(input, OutputTraitKind::TriggerOutput)
-}
-
-/// Shared implementation for TaskOutput and TriggerOutput derive macros.
+/// Shared implementation for output derive macros.
 fn expand_output_derive(input: DeriveInput, kind: OutputTraitKind) -> Result<TokenStream> {
     let attrs = ContainerAttrs::from_derive_input(&input, kind)?;
     let crate_path = &attrs.crate_path;
@@ -166,7 +158,6 @@ fn expand_output_derive(input: DeriveInput, kind: OutputTraitKind) -> Result<Tok
     // Generate the trait path based on kind
     let trait_path = match kind {
         OutputTraitKind::TaskOutput => quote! { #crate_path::TaskOutput },
-        OutputTraitKind::TriggerOutput => quote! { #crate_path::TriggerOutput },
     };
 
     Ok(quote! {
@@ -244,9 +235,6 @@ fn type_to_schema(ty: &Type, crate_path: &syn::Path, kind: OutputTraitKind) -> (
                         let trait_path = match kind {
                             OutputTraitKind::TaskOutput => {
                                 quote! { #crate_path::TaskOutput }
-                            }
-                            OutputTraitKind::TriggerOutput => {
-                                quote! { #crate_path::TriggerOutput }
                             }
                         };
                         return (

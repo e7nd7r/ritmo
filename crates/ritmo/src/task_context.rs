@@ -79,7 +79,7 @@ pub struct TaskContext<D> {
 
     /// Raw input JSON from dependency outputs.
     ///
-    /// For root tasks, this contains trigger output, DAG context, and execution metadata.
+    /// For root tasks, this contains the DAG payload, context fields, and execution metadata.
     /// For non-root tasks, this contains outputs from completed dependencies.
     input: serde_json::Value,
 

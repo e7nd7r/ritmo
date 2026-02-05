@@ -4,17 +4,15 @@
 //! (CLI, gRPC stream, message broker, etc.).
 
 use super::{ExecutionId, Scheduler};
-use crate::dispatcher::TriggerReceiver;
 use crate::events::Event;
 use crate::executor::Executor;
 use crate::storage::StorageBackend;
 use tokio::sync::mpsc;
 
-impl<B, E, R> Scheduler<B, E, R>
+impl<B, E> Scheduler<B, E>
 where
     B: StorageBackend,
     E: Executor,
-    R: TriggerReceiver,
 {
     // ========================================================================
     // Message Emission Methods

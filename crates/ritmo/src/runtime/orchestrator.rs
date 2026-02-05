@@ -445,20 +445,6 @@ where
         let definition = registry.get_latest(name)?;
         Some(definition.builder.build_empty())
     }
-
-    /// Check if a trigger is registered for a DAG.
-    ///
-    /// # Arguments
-    ///
-    /// * `dag_name` - Name of the DAG
-    /// * `trigger_name` - Name of the trigger
-    ///
-    /// # Returns
-    ///
-    /// `true` if the trigger is registered for the DAG.
-    pub fn has_trigger(&self, dag_name: &str, trigger_name: &str) -> bool {
-        crate::registry::find_trigger_registration_for_dag(dag_name, trigger_name).is_some()
-    }
 }
 
 #[cfg(test)]

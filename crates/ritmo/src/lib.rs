@@ -29,7 +29,6 @@
 //! ```
 
 mod dag;
-mod dispatcher;
 mod error;
 mod events;
 #[allow(dead_code)]
@@ -52,29 +51,22 @@ mod task_registry;
 pub mod test_utils;
 #[allow(dead_code)]
 mod transport;
-mod trigger;
 mod types;
 #[allow(dead_code)]
 mod worker;
 
 pub use dag::*;
-pub use dispatcher::{
-    ChannelDispatch, ChannelTriggerReceiver, DispatchError, DispatchTransport, Dispatcher,
-    ExecutionId, NoTriggerReceiver, TriggerEvent, TriggerReceiver,
-};
 pub use error::*;
 pub use events::*;
 pub use extractors::{Dep, FromDeps, FromTaskContext, Input, InputError};
-pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType, TaskOutput, TriggerOutput};
+pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType, TaskOutput};
 pub use task_context::TaskContext;
 pub use task_registry::*;
-pub use trigger::{Trigger, TriggerContext, TriggerError};
 pub use types::*;
 
 // Re-export registry types needed by proc macros and external consumers
 pub use registry::{
-    DagBuildError, DagBuilder, DagDefinition, DagRegistration, TriggerRegistration, Version,
-    VersionParseError,
+    DagBuildError, DagBuilder, DagDefinition, DagRegistration, Version, VersionParseError,
 };
 
 // Re-export runtime types at crate root for convenience
@@ -104,7 +96,6 @@ pub use pergamini_orchestrator_macros::rollback_task;
 pub use pergamini_orchestrator_macros::task;
 pub use pergamini_orchestrator_macros::FromDeps;
 pub use pergamini_orchestrator_macros::TaskOutput;
-pub use pergamini_orchestrator_macros::TriggerOutput;
 
 /// Marker trait for rollback tasks.
 ///

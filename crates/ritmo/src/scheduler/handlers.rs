@@ -10,7 +10,6 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::{DagExecution, DagResult, ExecutionId, SchedulerError, TaskState, TaskStatus};
-use crate::dispatcher::TriggerReceiver;
 use crate::events::Event;
 use crate::executor::Executor;
 use crate::orchestration::{
@@ -21,11 +20,10 @@ use crate::storage::StorageBackend;
 
 use super::Scheduler;
 
-impl<B, E, R> Scheduler<B, E, R>
+impl<B, E> Scheduler<B, E>
 where
     B: StorageBackend,
     E: Executor,
-    R: TriggerReceiver,
 {
     // ========================================================================
     // Event Processing Methods

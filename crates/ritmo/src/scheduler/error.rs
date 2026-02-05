@@ -75,7 +75,7 @@ pub enum SchedulerError {
 
     /// Input schema validation failed.
     ///
-    /// This occurs when the assembled input for a task (from trigger output
+    /// This occurs when the assembled input for a task (from the DAG payload
     /// or dependency results) doesn't match the task's expected input schema.
     #[error("input schema validation failed for task '{task}': {error}")]
     IncompatibleInputSchema {

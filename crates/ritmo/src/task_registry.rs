@@ -28,7 +28,7 @@ use crate::{EventSender, RetryConfig, TaskResult};
 /// - `attempt`: Current attempt number (1-indexed)
 /// - `max_attempts`: Maximum number of attempts allowed for this task
 /// - `events`: The event sender for emitting messages during execution
-/// - `input`: JSON data from dependency outputs (or trigger output for root tasks)
+/// - `input`: JSON data from dependency outputs (or DAG payload for root tasks)
 /// - `cancellation_token`: Token for cooperative cancellation
 /// - `worker_state`: Optional type-erased worker state for `Dep<T>` extraction
 #[derive(Debug)]
@@ -56,7 +56,7 @@ pub struct ExecutionContext {
 
     /// Input JSON from dependency outputs.
     ///
-    /// For root tasks, this contains trigger output and DAG context.
+    /// For root tasks, this contains the DAG payload and execution context.
     /// For non-root tasks, this contains merged outputs from dependencies.
     pub input: serde_json::Value,
 

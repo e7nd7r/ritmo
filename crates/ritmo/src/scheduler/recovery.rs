@@ -6,7 +6,6 @@
 use super::{
     DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError, TaskState, TaskStatus,
 };
-use crate::dispatcher::TriggerReceiver;
 use crate::executor::Executor;
 use crate::orchestration::{DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION};
 use crate::state::{InterruptedTask, ProgressMismatch, StatusCorrection, VerificationReport};
@@ -14,11 +13,10 @@ use crate::storage::{Filter, StorageBackend};
 
 use super::Scheduler;
 
-impl<B, E, R> Scheduler<B, E, R>
+impl<B, E> Scheduler<B, E>
 where
     B: StorageBackend,
     E: Executor,
-    R: TriggerReceiver,
 {
     // ========================================================================
     // Recovery Methods
