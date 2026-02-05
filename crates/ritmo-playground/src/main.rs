@@ -84,9 +84,8 @@ async fn main() -> Result<()> {
             ref mode,
         } => {
             print_mode(mode);
-            let _ctx = build_context(mode, cli.db.clone()).await;
-            println!("Cancelling execution: {}", run_id);
-            todo!("Cancel command not yet implemented")
+            let ctx = build_context(mode, cli.db.clone()).await;
+            cli::handlers::cancel::execute(&ctx, &cli, run_id).await;
         }
 
         Commands::History {

@@ -98,6 +98,11 @@ impl OrchestratorHandle {
         dispatch_async!(self, list_executions(dag_name, status, limit))
     }
 
+    /// Cancel a running execution.
+    pub async fn cancel(&self, execution_id: Uuid) -> Result<(), OrchestratorError> {
+        dispatch_async!(self, cancel(execution_id))
+    }
+
     /// List all registered DAGs.
     pub fn list_dags(&self) -> Vec<Dag> {
         dispatch!(self, list_dags())
