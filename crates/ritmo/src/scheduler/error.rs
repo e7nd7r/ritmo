@@ -113,12 +113,6 @@ pub enum SchedulerError {
     #[error("execution not found: {0}")]
     ExecutionNotFound(Uuid),
 
-    /// Execution is stuck - no progress possible but not terminal.
-    ///
-    /// This indicates a bug in the scheduler or a malformed DAG.
-    #[error("execution stuck: {0}")]
-    ExecutionStuck(Uuid),
-
     /// Execution cannot be cancelled.
     ///
     /// This occurs when attempting to cancel an execution that is already

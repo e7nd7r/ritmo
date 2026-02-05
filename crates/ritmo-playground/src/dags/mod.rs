@@ -4,4 +4,5 @@
 //! Available via `playground list` and `playground run`.
 
 mod data_processing;
+mod failing_pipeline;
 mod simple_pipeline;

@@ -1,16 +1,14 @@
-//! Recovery methods for the Scheduler.
+//! Recovery and resume methods for the Scheduler.
 //!
-//! This module contains methods for crash recovery, including finding
-//! incomplete executions, resuming them, and verifying state consistency.
+//! This module contains methods for crash recovery, user-initiated resume,
+//! and verifying state consistency.
 
 use super::{
     DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError, TaskState, TaskStatus,
 };
 use crate::dispatcher::TriggerReceiver;
 use crate::executor::Executor;
-use crate::orchestration::{
-    get_schema_mismatch_tasks, DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION,
-};
+use crate::orchestration::{DAG_EXECUTIONS_COLLECTION, TASK_STATES_COLLECTION};
 use crate::state::{InterruptedTask, ProgressMismatch, StatusCorrection, VerificationReport};
 use crate::storage::{Filter, StorageBackend};
 
@@ -52,147 +50,49 @@ where
         Ok(executions)
     }
 
-    /// Resume an incomplete DAG execution.
+    /// Resume a DAG execution by preparing its state for the tick loop.
     ///
-    /// This method is used for crash recovery. It:
-    /// 1. Loads the execution state from storage
-    /// 2. Resets any tasks that were `Running` back to `Pending`
-    ///    (they may have been interrupted mid-execution)
-    /// 3. Continues execution from where it left off
+    /// This method prepares a failed or interrupted execution for resumption:
+    /// 1. Resets interrupted tasks (`Running`/`Scheduled` → `Pending`)
+    /// 2. Resets failed tasks (`Failed`/`TimedOut` → `RetryPending`) so they can be retried
+    /// 3. Sets execution status to `Running` so the tick loop picks it up
     ///
-    /// Completed tasks are preserved - only interrupted tasks are re-run.
+    /// Completed tasks are preserved — only failed/interrupted tasks are re-run.
+    /// The caller is responsible for driving execution via the tick loop.
     ///
     /// # Arguments
     ///
     /// * `execution_id` - The ID of the execution to resume
-    ///
-    /// # Returns
-    ///
-    /// The final `DagExecution` state after completion.
     ///
     /// # Errors
     ///
     /// * `ExecutionNotFound` - If the execution ID doesn't exist
     /// * `Storage` - If there's a storage backend error
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// // Resume a specific execution
-    /// let result = scheduler.resume(&execution_id).await?;
-    /// match result.status {
-    ///     DagStatus::Completed => println!("Resumed and completed!"),
-    ///     DagStatus::Failed => println!("Resumed but failed"),
-    ///     _ => {}
-    /// }
-    /// ```
-    pub async fn resume(&self, execution_id: &ExecutionId) -> DagResult<DagExecution> {
-        // 1. Verify execution exists
-        let _ = self
+    pub async fn resume(&self, execution_id: &ExecutionId) -> DagResult<()> {
+        // 1. Load execution
+        let mut execution = self
             .get_execution(execution_id)
             .await?
             .ok_or(SchedulerError::ExecutionNotFound(*execution_id))?;
 
-        // 2. Reset interrupted tasks (Running -> Pending) and always_rerun tasks
+        // 2. Reset interrupted tasks (Running/Scheduled -> Pending) and always_rerun tasks
         self.reset_interrupted_tasks(execution_id).await?;
 
-        // 3. Continue execution
-        self.run_to_completion(execution_id).await
-    }
+        // 3. Reset failed tasks (Failed/TimedOut -> Pending) so they can be retried
+        self.reset_failed_tasks(execution_id).await?;
 
-    /// Resume an execution with access to the current DAG definition.
-    ///
-    /// This method is similar to `resume()` but additionally:
-    /// - If `dag.rerun_on_schema_mismatch = true`, tasks with schema mismatches
-    ///   are reset to Pending and re-run instead of failing validation.
-    ///
-    /// Use this method when you have the updated DAG definition and want to
-    /// leverage `rerun_on_schema_mismatch` behavior.
-    ///
-    /// # Arguments
-    ///
-    /// * `execution_id` - The ID of the execution to resume
-    /// * `dag` - The current DAG definition (used for schema validation)
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let dag = MyDag { ... }.into_dag();
-    /// let result = scheduler.resume_with_dag(&execution_id, &dag).await?;
-    /// ```
-    pub async fn resume_with_dag(
-        &self,
-        execution_id: &ExecutionId,
-        dag: &crate::dag::Dag,
-    ) -> DagResult<DagExecution> {
-        // 1. Verify execution exists
-        let _ = self
-            .get_execution(execution_id)
-            .await?
-            .ok_or(SchedulerError::ExecutionNotFound(*execution_id))?;
-
-        // 2. Reset interrupted tasks (Running -> Pending) and always_rerun tasks
-        self.reset_interrupted_tasks(execution_id).await?;
-
-        // 3. If rerun_on_schema_mismatch is enabled, reset tasks with mismatched schemas
-        if dag.rerun_on_schema_mismatch {
-            let task_states = self.get_task_states(execution_id).await?;
-            let mismatched = get_schema_mismatch_tasks(&task_states, dag);
-            self.reset_tasks_by_name(execution_id, &mismatched).await?;
-
-            // TODO(DES007-18): Also check input schema mismatches
-            // let execution = self.get_execution(execution_id).await?.unwrap();
-            // let input_mismatched = get_input_schema_mismatch_tasks(&task_states, dag, &execution);
-            // self.reset_upstream_tasks(execution_id, &input_mismatched).await?;
-        }
-
-        // TODO(DES007-18): If rerun_on_schema_mismatch is false, validate input schemas
-        // let task_states = self.get_task_states(execution_id).await?;
-        // let execution = self.get_execution(execution_id).await?.unwrap();
-        // validate_input_schemas(&task_states, dag, &execution)?;
-
-        // 4. Continue execution
-        self.run_to_completion(execution_id).await
-    }
-
-    /// Reset specific tasks by name back to Pending.
-    ///
-    /// This is used to reset tasks with schema mismatches when
-    /// `rerun_on_schema_mismatch = true`.
-    pub(crate) async fn reset_tasks_by_name(
-        &self,
-        execution_id: &ExecutionId,
-        task_names: &[String],
-    ) -> DagResult<()> {
-        if task_names.is_empty() {
-            return Ok(());
-        }
-
-        // Find all task states for this execution
-        let filter = Filter::eq("dag_execution_id", execution_id.to_string());
-        let task_states: Vec<TaskState> = self
-            .backend
-            .query(TASK_STATES_COLLECTION, &filter)
-            .await
-            .map_err(SchedulerError::Storage)?;
-
-        // Reset tasks that match the given names
-        for task_state in task_states {
-            if task_names.contains(&task_state.task_name) {
-                let mut updated = task_state;
-                updated.status = TaskStatus::Pending;
-                updated.started_at = None;
-                updated.completed_at = None;
-                updated.result = None;
-                updated.error = None;
-                updated.current_attempt = 0;
-                updated.current_attempt_id = None;
-
-                self.backend
-                    .set(TASK_STATES_COLLECTION, &updated.storage_key(), &updated)
-                    .await
-                    .map_err(SchedulerError::Storage)?;
-            }
+        // 4. Transition execution to Running so the tick loop picks it up
+        if execution.status.is_terminal() {
+            execution.status = DagStatus::Running;
+            execution.completed_at = None;
+            self.backend
+                .set(
+                    DAG_EXECUTIONS_COLLECTION,
+                    &execution.id.to_string(),
+                    &execution,
+                )
+                .await
+                .map_err(SchedulerError::Storage)?;
         }
 
         Ok(())
@@ -231,6 +131,48 @@ where
             if should_reset {
                 let mut updated = task_state;
                 updated.status = TaskStatus::Pending;
+                updated.started_at = None;
+                updated.completed_at = None;
+                updated.result = None;
+                updated.error = None;
+                updated.current_attempt = 0;
+                updated.current_attempt_id = None;
+
+                self.backend
+                    .set(TASK_STATES_COLLECTION, &updated.storage_key(), &updated)
+                    .await
+                    .map_err(SchedulerError::Storage)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Reset failed tasks to RetryPending so they can be retried.
+    ///
+    /// This is called during user-initiated resume to allow failed tasks
+    /// to be picked up by the scheduler again. Uses `RetryPending` (not `Pending`)
+    /// because these tasks have been attempted before — this preserves the semantic
+    /// distinction and ensures `mark_task_scheduled()` creates a new `TaskAttempt`
+    /// with the correct attempt number.
+    ///
+    /// The `current_attempt` counter is reset to 0 to give the task fresh retries
+    /// on resume (the next dispatch will increment it to 1).
+    pub(crate) async fn reset_failed_tasks(&self, execution_id: &ExecutionId) -> DagResult<()> {
+        let filter = Filter::eq("dag_execution_id", execution_id.to_string());
+        let task_states: Vec<TaskState> = self
+            .backend
+            .query(TASK_STATES_COLLECTION, &filter)
+            .await
+            .map_err(SchedulerError::Storage)?;
+
+        for task_state in task_states {
+            let should_reset =
+                matches!(task_state.status, TaskStatus::Failed | TaskStatus::TimedOut);
+
+            if should_reset {
+                let mut updated = task_state;
+                updated.status = TaskStatus::RetryPending;
                 updated.started_at = None;
                 updated.completed_at = None;
                 updated.result = None;

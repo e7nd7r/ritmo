@@ -59,9 +59,10 @@
 //!     }
 //! });
 //!
-//! // Run a DAG
+//! // Schedule and tick a DAG
 //! let dag = MyDag::new().into_dag();
-//! let result = scheduler.run(&dag).await?;
+//! let execution_id = scheduler.schedule(&dag).await?;
+//! while scheduler.tick(&execution_id).await? {}
 //! ```
 
 mod cancellation;

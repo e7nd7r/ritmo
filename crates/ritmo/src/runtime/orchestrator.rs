@@ -289,19 +289,21 @@ where
 
         // Validate resumable state
         match execution.status {
-            DagStatus::Failed | DagStatus::TimedOut => {
-                // Resumable - continue
-            }
+            // Failed/TimedOut: user-initiated resume of a terminal execution
+            DagStatus::Failed | DagStatus::TimedOut => {}
+            // Running: crash recovery — process died while execution was in progress.
+            // reset_interrupted_tasks() will handle Running/Scheduled tasks.
+            DagStatus::Running => {}
             DagStatus::Completed => {
                 return Err(OrchestratorError::NotResumable {
                     execution_id,
                     reason: "Execution already completed successfully".to_string(),
                 });
             }
-            DagStatus::Running | DagStatus::RollingBack | DagStatus::Cancelling => {
+            DagStatus::RollingBack | DagStatus::Cancelling => {
                 return Err(OrchestratorError::NotResumable {
                     execution_id,
-                    reason: "Cannot resume a running execution".to_string(),
+                    reason: format!("Cannot resume execution in {:?} state", execution.status),
                 });
             }
             DagStatus::Cancelled => {
@@ -324,7 +326,7 @@ where
             }
         }
 
-        // Resume the execution
+        // Prepare execution state for resume (reset failed tasks, set status to Running)
         self.inner.scheduler.resume(&execution_id).await?;
 
         // Wake the tick loop so it picks up the resumed execution immediately

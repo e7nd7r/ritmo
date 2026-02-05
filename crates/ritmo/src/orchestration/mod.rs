@@ -33,9 +33,6 @@ pub use state_updates::{
     update_task_state,
 };
 
-// Re-export from validation
-pub use validation::get_schema_mismatch_tasks;
-
 // Re-export from input (task input assembly - DES-007)
 pub use input::{assemble_task_input, validate_input_schemas};
 

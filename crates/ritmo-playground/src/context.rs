@@ -83,6 +83,11 @@ impl OrchestratorHandle {
         dispatch_async!(self, task_states(execution_id))
     }
 
+    /// Resume a failed or timed-out execution.
+    pub async fn resume(&self, execution_id: Uuid) -> Result<Uuid, OrchestratorError> {
+        dispatch_async!(self, resume(execution_id))
+    }
+
     /// List all registered DAGs.
     pub fn list_dags(&self) -> Vec<Dag> {
         dispatch!(self, list_dags())

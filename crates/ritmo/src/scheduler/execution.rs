@@ -39,7 +39,7 @@ where
     /// Creates `DagExecution` and `TaskState` records in storage.
     /// Returns the execution ID for tracking.
     ///
-    /// This does NOT start execution - call `tick()` or `run_to_completion()`
+    /// This does NOT start execution - call `tick()` in a loop
     /// to actually run the DAG.
     ///
     /// # Arguments
@@ -569,80 +569,6 @@ where
         }
 
         Ok(())
-    }
-
-    /// Run execution to completion.
-    ///
-    /// Calls `tick()` in a loop until the DAG completes or fails.
-    /// Handles DAG-level retries and rollback coordination.
-    ///
-    /// # Returns
-    ///
-    /// The final `DagExecution` state (Completed, Failed, or RolledBack).
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let execution_id = scheduler.schedule(&dag).await?;
-    /// let result = scheduler.run_to_completion(&execution_id).await?;
-    /// match result.status {
-    ///     DagStatus::Completed => println!("Success!"),
-    ///     DagStatus::Failed => println!("Failed after {} attempts", result.attempt),
-    ///     _ => {}
-    /// }
-    /// ```
-    pub async fn run_to_completion(&self, execution_id: &ExecutionId) -> DagResult<DagExecution> {
-        loop {
-            // Process any pending events first (task completions, failures, etc.)
-            self.process_events().await?;
-
-            let work_done = self.tick(execution_id).await?;
-
-            // Check execution status
-            let execution = self
-                .get_execution(execution_id)
-                .await?
-                .ok_or_else(|| SchedulerError::ExecutionNotFound(*execution_id))?;
-
-            if execution.status.is_terminal() {
-                return Ok(execution);
-            }
-
-            // If no work was done, check if we're waiting for in-flight tasks
-            if !work_done {
-                // Calculate if there are tasks still in-flight
-                // (not completed, not failed, but the DAG is still running)
-                let tasks_terminal = execution.tasks_completed + execution.tasks_failed;
-                let has_in_flight = tasks_terminal < execution.task_count;
-
-                if has_in_flight {
-                    // Tasks are running - wait for events instead of busy-polling
-                    // This properly yields to tokio until an event arrives
-                    self.executor.events().wait().await;
-                    continue;
-                }
-
-                // No in-flight tasks and no work done = truly stuck
-                // This indicates a bug (cycle, invalid deps, or scheduler error)
-                return Err(SchedulerError::ExecutionStuck(*execution_id));
-            }
-        }
-    }
-
-    /// Run a DAG to completion (convenience method).
-    ///
-    /// Equivalent to `schedule()` followed by `run_to_completion()`.
-    /// Use this for simple one-shot DAG execution.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let result = scheduler.run(&dag).await?;
-    /// println!("DAG {} completed with status: {}", result.dag_name, result.status);
-    /// ```
-    pub async fn run(&self, dag: &crate::dag::Dag) -> DagResult<DagExecution> {
-        let execution_id = self.schedule(dag).await?;
-        self.run_to_completion(&execution_id).await
     }
 }
 

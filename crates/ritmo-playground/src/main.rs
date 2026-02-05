@@ -75,9 +75,8 @@ async fn main() -> Result<()> {
             ref mode,
         } => {
             print_mode(mode);
-            let _ctx = build_context(mode, cli.db.clone()).await;
-            println!("Resuming execution: {}", run_id);
-            todo!("Resume command not yet implemented")
+            let ctx = build_context(mode, cli.db.clone()).await;
+            cli::handlers::resume::execute(&ctx, &cli, run_id).await;
         }
 
         Commands::Cancel {
