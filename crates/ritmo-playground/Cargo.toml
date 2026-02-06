@@ -18,6 +18,9 @@ tokio.workspace = true
 tokio-util = "0.7"
 futures.workspace = true
 
+# Messaging
+async-nats = "0.38"
+
 # Utilities
 uuid.workspace = true
 chrono.workspace = true

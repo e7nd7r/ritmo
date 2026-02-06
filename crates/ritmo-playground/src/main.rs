@@ -3,6 +3,7 @@ mod config;
 mod context;
 mod dags;
 mod display;
+mod pubsub;
 mod render;
 
 use clap::Parser;
@@ -38,10 +39,13 @@ async fn main() -> Result<()> {
             trigger_subject,
             event_subject,
         } => {
-            println!("Connecting to NATS broker: {}", broker);
-            println!("Subscribing to triggers: {}", trigger_subject);
-            println!("Publishing events to: {}", event_subject);
-            todo!("Pub/Sub mode not yet implemented")
+            let config = pubsub::PubsubConfig {
+                broker_url: broker,
+                trigger_subject,
+                event_prefix: event_subject,
+                playground: PlaygroundConfig::from_db(cli.db.clone()),
+            };
+            pubsub::run(config).await?;
         }
 
         // Client commands

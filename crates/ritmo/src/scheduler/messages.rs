@@ -49,9 +49,13 @@ where
     ///     payload: json!({"percent": 50}),
     ///     timestamp: Utc::now(),
     /// };
-    /// scheduler.send_task_message(event);
+    /// scheduler.send_event(event);
     /// ```
-    pub fn send_task_message(&self, event: Event) -> bool {
+    /// Send an event to the message channel.
+    ///
+    /// Forwards any event to external consumers (CLI, gRPC stream, NATS, etc.).
+    /// If no message sender is configured, this is a no-op.
+    pub fn send_event(&self, event: Event) -> bool {
         let Some(tx) = &self.message_tx else {
             return false;
         };
@@ -92,7 +96,7 @@ where
     ///     "progress",
     ///     json!({"percent": 50}),
     /// );
-    /// scheduler.send_task_message(event);
+    /// scheduler.send_event(event);
     /// ```
     #[allow(clippy::too_many_arguments)]
     pub fn create_task_message(
@@ -119,7 +123,7 @@ where
 
     /// Send a task message with the given parameters.
     ///
-    /// Convenience method that combines `create_task_message` and `send_task_message`.
+    /// Convenience method that combines `create_task_message` and `send_event`.
     ///
     /// # Returns
     ///
@@ -145,7 +149,7 @@ where
             message_type,
             payload,
         );
-        self.send_task_message(event)
+        self.send_event(event)
     }
 }
 
@@ -158,7 +162,7 @@ mod tests {
     use uuid::Uuid;
 
     #[tokio::test]
-    async fn test_send_task_message_no_sender() {
+    async fn test_send_event_no_sender() {
         let backend = InMemoryBackend::new();
         let executor = create_test_executor().await;
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
@@ -175,11 +179,11 @@ mod tests {
         };
 
         // Without a message sender, should return false (no-op)
-        assert!(!scheduler.send_task_message(event));
+        assert!(!scheduler.send_event(event));
     }
 
     #[tokio::test]
-    async fn test_send_task_message_success() {
+    async fn test_send_event_success() {
         let backend = InMemoryBackend::new();
         let executor = create_test_executor().await;
         let (tx, mut rx) = mpsc::channel(10);
@@ -197,7 +201,7 @@ mod tests {
             timestamp: chrono::Utc::now(),
         };
 
-        assert!(scheduler.send_task_message(event));
+        assert!(scheduler.send_event(event));
 
         // Verify message was received
         let received = rx.try_recv().unwrap();
@@ -210,7 +214,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_send_task_message_channel_closed() {
+    async fn test_send_event_channel_closed() {
         let backend = InMemoryBackend::new();
         let executor = create_test_executor().await;
         let (tx, rx) = mpsc::channel(10);
@@ -232,11 +236,11 @@ mod tests {
         };
 
         // Should return false (channel closed)
-        assert!(!scheduler.send_task_message(event));
+        assert!(!scheduler.send_event(event));
     }
 
     #[tokio::test]
-    async fn test_send_task_message_channel_full() {
+    async fn test_send_event_channel_full() {
         let backend = InMemoryBackend::new();
         let executor = create_test_executor().await;
         // Create a channel with capacity 1
@@ -256,10 +260,10 @@ mod tests {
         };
 
         // First message should succeed
-        assert!(scheduler.send_task_message(create_event()));
+        assert!(scheduler.send_event(create_event()));
 
         // Second message should fail (channel full)
-        assert!(!scheduler.send_task_message(create_event()));
+        assert!(!scheduler.send_event(create_event()));
     }
 
     #[tokio::test]

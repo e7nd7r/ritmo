@@ -110,12 +110,11 @@ where
                 self.handle_task_failed(*execution_id, *attempt_id, error.clone())
                     .await
             }
-            _ => {
-                // Forward other events to message channel
-                self.send_task_message(event.clone());
-                Ok(())
-            }
+            _ => Ok(()),
         };
+
+        // Forward all events to message channel (for external consumers like NATS pub/sub)
+        self.send_event(event.clone());
 
         // Send ack for events that have request_ids
         if let Some(req_id) = request_id {

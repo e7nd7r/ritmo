@@ -7,6 +7,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::{DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError};
+use crate::events::Event;
 use crate::executor::{ExecutionContext, Executor};
 use crate::orchestration::{
     assemble_task_input, build_rollback_dag, check_execution_status, find_ready_tasks,
@@ -112,7 +113,8 @@ where
 
         // 3. Transition from Pending to Running on first tick
         if execution.status == DagStatus::Pending {
-            update_execution_status(&self.backend, &mut execution, DagStatus::Running).await?;
+            self.update_status_and_emit(&mut execution, DagStatus::Running)
+                .await?;
         }
 
         // 4. Dispatch based on execution status
@@ -167,7 +169,8 @@ where
 
             if let Some(new_status) = check_execution_status(&dag, &task_states) {
                 update_execution_progress(&mut execution, &task_states);
-                update_execution_status(&self.backend, &mut execution, new_status).await?;
+                self.update_status_and_emit(&mut execution, new_status)
+                    .await?;
             }
             return Ok(false);
         }
@@ -281,7 +284,8 @@ where
 
         // Check if execution is complete
         if let Some(new_status) = check_execution_status(&dag, &task_states) {
-            update_execution_status(&self.backend, &mut execution, new_status).await?;
+            self.update_status_and_emit(&mut execution, new_status)
+                .await?;
         } else {
             // Just save progress update
             self.backend
@@ -345,7 +349,8 @@ where
             // All forward tasks must be: idempotent, rolled back, or (failed + idempotent)
             if !is_dag_safely_retryable(&original_dag, &task_states) {
                 // Cannot safely retry - some non-idempotent task wasn't rolled back
-                update_execution_status(&self.backend, &mut execution, DagStatus::Failed).await?;
+                self.update_status_and_emit(&mut execution, DagStatus::Failed)
+                    .await?;
                 return Ok(true);
             }
 
@@ -373,7 +378,7 @@ where
                     }
                 }
                 FailureAction::Fail => {
-                    update_execution_status(&self.backend, &mut execution, DagStatus::Failed)
+                    self.update_status_and_emit(&mut execution, DagStatus::Failed)
                         .await?;
                 }
             }
@@ -529,6 +534,53 @@ where
                 );
                 update_task_state(&self.backend, task_state).await?;
             }
+        }
+
+        Ok(())
+    }
+
+    /// Update execution status and emit a DAG lifecycle event to the message channel.
+    ///
+    /// This wraps `update_execution_status` and emits the appropriate lifecycle
+    /// event (`DagStarted`, `DagCompleted`, `DagFailed`) when the status changes.
+    pub(crate) async fn update_status_and_emit(
+        &self,
+        execution: &mut DagExecution,
+        new_status: DagStatus,
+    ) -> DagResult<()> {
+        update_execution_status(&self.backend, execution, new_status).await?;
+
+        let event = match new_status {
+            DagStatus::Running => Some(Event::DagStarted {
+                execution_id: execution.id,
+                dag_name: execution.dag_name.clone(),
+                dag_version: execution.dag_version.clone(),
+                task_count: execution.task_count,
+                payload: execution.payload.clone(),
+                timestamp: Utc::now(),
+            }),
+            DagStatus::Completed => Some(Event::DagCompleted {
+                execution_id: execution.id,
+                dag_name: execution.dag_name.clone(),
+                dag_version: execution.dag_version.clone(),
+                tasks_completed: execution.tasks_completed,
+                payload: execution.payload.clone(),
+                timestamp: Utc::now(),
+            }),
+            DagStatus::Failed => Some(Event::DagFailed {
+                execution_id: execution.id,
+                dag_name: execution.dag_name.clone(),
+                dag_version: execution.dag_version.clone(),
+                tasks_completed: execution.tasks_completed,
+                failed_tasks: vec![], // TODO: collect failed task names
+                payload: execution.payload.clone(),
+                timestamp: Utc::now(),
+            }),
+            _ => None,
+        };
+
+        if let Some(event) = event {
+            self.send_event(event);
         }
 
         Ok(())

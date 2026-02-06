@@ -15,6 +15,9 @@
 
 use std::sync::Arc;
 
+use tokio::sync::mpsc;
+
+use crate::events::Event;
 use crate::executor::{Executor, ExecutorConfig, LocalExecutor};
 use crate::registry::{get_global_registry, DagRegistry};
 use crate::scheduler::{Scheduler, SchedulerConfig};
@@ -69,6 +72,7 @@ pub struct OrchestratorBuilder<B, E> {
     executor: E,
     config: SchedulerConfig,
     registry: Arc<DagRegistry>,
+    message_tx: Option<mpsc::Sender<Event>>,
 }
 
 // ============================================================================
@@ -86,6 +90,7 @@ impl OrchestratorBuilder<NoBackend, NoExecutor> {
             executor: NoExecutor,
             config: SchedulerConfig::default(),
             registry: get_global_registry(),
+            message_tx: None,
         }
     }
 }
@@ -114,6 +119,18 @@ impl<B, E> OrchestratorBuilder<B, E> {
         self.registry = registry;
         self
     }
+
+    /// Create a message channel for receiving orchestrator events.
+    ///
+    /// Returns an `mpsc::Receiver<Event>` that will receive `TaskMessage` events
+    /// from the scheduler. Use this to forward events to external systems (e.g., NATS).
+    ///
+    /// The channel is bounded with the given buffer size.
+    pub fn with_message_channel(mut self, buffer: usize) -> (Self, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::channel(buffer);
+        self.message_tx = Some(tx);
+        (self, rx)
+    }
 }
 
 // ============================================================================
@@ -140,6 +157,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
             executor: self.executor,
             config: self.config,
             registry: self.registry,
+            message_tx: self.message_tx,
         })
     }
 
@@ -153,6 +171,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
             executor: self.executor,
             config: self.config,
             registry: self.registry,
+            message_tx: self.message_tx,
         }
     }
 }
@@ -195,6 +214,7 @@ impl<B: StorageBackend> OrchestratorBuilder<B, NoExecutor> {
             executor,
             config: self.config,
             registry: self.registry,
+            message_tx: self.message_tx,
         })
     }
 }
@@ -212,7 +232,10 @@ where
     ///
     /// This consumes the builder and returns a configured [`Orchestrator`].
     pub fn build(self) -> Orchestrator<B, E> {
-        let scheduler = Scheduler::new(self.backend, self.executor, self.config);
+        let mut scheduler = Scheduler::new(self.backend, self.executor, self.config);
+        if let Some(tx) = self.message_tx {
+            scheduler = scheduler.with_message_sender(tx);
+        }
         Orchestrator::new(scheduler)
     }
 }

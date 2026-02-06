@@ -64,8 +64,8 @@ pub enum Commands {
         #[arg(long, default_value = "triggers.>")]
         trigger_subject: String,
 
-        /// Subject for outgoing events
-        #[arg(long, default_value = "events.>")]
+        /// Subject prefix for outgoing events
+        #[arg(long, default_value = "events")]
         event_subject: String,
     },
 
