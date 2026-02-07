@@ -1,0 +1,24 @@
+// Grafana Alloy configuration for the orchestrator playground.
+//
+// Receives OTLP telemetry from the playground server and forwards:
+//   - Traces → Tempo
+//   - (Logs are scraped by Loki directly or sent via OTLP in future phases)
+
+otelcol.receiver.otlp "default" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+
+  output {
+    traces = [otelcol.exporter.otlphttp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlphttp "tempo" {
+  client {
+    endpoint = "http://tempo:4318"
+  }
+}

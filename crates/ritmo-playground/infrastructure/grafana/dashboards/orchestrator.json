@@ -1,0 +1,250 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "title": "Scheduler Overview",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": {
+        "defaults": { "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 1 },
+      "id": 1,
+      "options": {},
+      "title": "Tick Rate",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "rate(orchestrator_tick_total[1m])",
+          "legendFormat": "ticks/s"
+        }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": {
+        "defaults": { "unit": "s" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 1 },
+      "id": 2,
+      "options": {},
+      "title": "Tick Duration",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "orchestrator_tick_duration_seconds{quantile=\"0.5\"}",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "orchestrator_tick_duration_seconds{quantile=\"0.95\"}",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "orchestrator_tick_duration_seconds{quantile=\"0.99\"}",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 1 },
+      "id": 3,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "title": "Active DAGs",
+      "type": "stat",
+      "targets": [
+        {
+          "expr": "orchestrator_active_dags",
+          "legendFormat": "active"
+        }
+      ]
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
+      "id": 101,
+      "title": "DAG Lifecycle",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": {
+        "defaults": { "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 10 },
+      "id": 4,
+      "options": {},
+      "title": "DAGs Started / Completed / Failed",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum(rate(orchestrator_dag_started_total[5m]))",
+          "legendFormat": "started"
+        },
+        {
+          "expr": "sum(rate(orchestrator_dag_completed_total[5m]))",
+          "legendFormat": "completed"
+        },
+        {
+          "expr": "sum(rate(orchestrator_dag_failed_total[5m]))",
+          "legendFormat": "failed"
+        }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": {
+        "defaults": { "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 10 },
+      "id": 5,
+      "options": {},
+      "title": "DAGs by Name",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "rate(orchestrator_dag_started_total[5m])",
+          "legendFormat": "{{dag}}"
+        }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": {
+        "defaults": { "unit": "s" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 10 },
+      "id": 6,
+      "options": {},
+      "title": "DAG Duration",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "orchestrator_dag_duration_seconds{quantile=\"0.5\"}",
+          "legendFormat": "{{dag}} p50"
+        },
+        {
+          "expr": "orchestrator_dag_duration_seconds{quantile=\"0.95\"}",
+          "legendFormat": "{{dag}} p95"
+        }
+      ]
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 18 },
+      "id": 102,
+      "title": "Tasks & Executor",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": {
+        "defaults": { "unit": "ops" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 19 },
+      "id": 7,
+      "options": {},
+      "title": "Task Throughput",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum(rate(orchestrator_task_dispatched_total[5m]))",
+          "legendFormat": "dispatched"
+        },
+        {
+          "expr": "sum(rate(orchestrator_task_completed_total[5m]))",
+          "legendFormat": "completed"
+        },
+        {
+          "expr": "sum(rate(orchestrator_task_failed_total[5m]))",
+          "legendFormat": "failed"
+        },
+        {
+          "expr": "sum(rate(orchestrator_task_retries_total[5m]))",
+          "legendFormat": "retries"
+        }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": {
+        "defaults": { "unit": "s" },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 19 },
+      "id": 8,
+      "options": {},
+      "title": "Task Duration",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "orchestrator_task_duration_seconds{quantile=\"0.5\"}",
+          "legendFormat": "{{dag}}/{{task}} p50"
+        },
+        {
+          "expr": "orchestrator_task_duration_seconds{quantile=\"0.95\"}",
+          "legendFormat": "{{dag}}/{{task}} p95"
+        }
+      ]
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "" },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "max concurrency" },
+            "properties": [
+              { "id": "custom.lineStyle", "value": { "dash": [10, 10], "fill": "dash" } },
+              { "id": "custom.fillOpacity", "value": 0 }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 19 },
+      "id": 9,
+      "options": {},
+      "title": "Executor Utilization",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "orchestrator_executor_running_tasks",
+          "legendFormat": "running tasks"
+        },
+        {
+          "expr": "orchestrator_executor_max_concurrency",
+          "legendFormat": "max concurrency"
+        }
+      ]
+    }
+  ],
+  "schemaVersion": 39,
+  "tags": ["orchestrator"],
+  "templating": { "list": [] },
+  "time": { "from": "now-15m", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Orchestrator Playground",
+  "uid": "orchestrator-playground",
+  "version": 1
+}

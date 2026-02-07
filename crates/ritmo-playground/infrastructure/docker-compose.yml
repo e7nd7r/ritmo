@@ -29,5 +29,70 @@ services:
       timeout: 5s
       retries: 5
 
+  # ---------------------------------------------------------------------------
+  # Observability stack (use: docker compose --profile observability up -d)
+  # ---------------------------------------------------------------------------
+
+  alloy:
+    image: grafana/alloy:latest
+    container_name: playground-alloy
+    profiles: [observability]
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+    volumes:
+      - ./alloy-config.alloy:/etc/alloy/config.alloy
+    command: ["run", "/etc/alloy/config.alloy"]
+    depends_on:
+      - loki
+      - tempo
+
+  loki:
+    image: grafana/loki:3.0.0
+    container_name: playground-loki
+    profiles: [observability]
+    ports:
+      - "3100:3100"
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+
+  tempo:
+    image: grafana/tempo:latest
+    container_name: playground-tempo
+    profiles: [observability]
+    ports:
+      - "3200:3200"   # Tempo API
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml
+    command: ["-config.file=/etc/tempo.yaml"]
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: playground-prometheus
+    profiles: [observability]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:11.0.0
+    container_name: playground-grafana
+    profiles: [observability]
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+    volumes:
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+
 volumes:
   playground_postgres_data:
