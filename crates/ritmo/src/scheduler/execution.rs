@@ -4,6 +4,7 @@
 //! including the main `tick()` loop and convenience methods.
 
 use chrono::Utc;
+use tracing::{debug, error, info, instrument};
 use uuid::Uuid;
 
 use super::{DagExecution, DagResult, DagStatus, ExecutionId, SchedulerError};
@@ -63,6 +64,13 @@ where
     /// ```
     pub async fn schedule(&self, dag: &crate::dag::Dag) -> DagResult<ExecutionId> {
         let execution = initialize_execution(&self.backend, dag, &self.config).await?;
+        info!(
+            execution_id = %execution.id,
+            dag_name = %execution.dag_name,
+            task_count = execution.task_count,
+            "dag scheduled"
+        );
+        self.metrics.record_dag_started(&execution.dag_name);
         Ok(execution.id)
     }
 
@@ -133,6 +141,14 @@ where
     /// Execute forward tasks during normal DAG execution.
     ///
     /// This is called when `execution.status == DagStatus::Running`.
+    #[instrument(
+        name = "scheduler::tick_running",
+        skip(self, execution),
+        fields(
+            execution_id = %execution_id,
+            dag_name = %execution.dag_name,
+        )
+    )]
     async fn tick_running(
         &self,
         execution_id: &ExecutionId,
@@ -186,7 +202,12 @@ where
             .collect();
 
         if tasks_to_run.is_empty() {
-            return Ok(false); // Executor at capacity
+            debug!(
+                running = self.executor.running_count(),
+                max_concurrency = self.executor.max_concurrency(),
+                "executor at capacity"
+            );
+            return Ok(false);
         }
 
         // 6. Execute each task (with task-level rollback handling)
@@ -467,6 +488,9 @@ where
         // Find task definition
         let task = dag.tasks.get(&task_id).expect("task should exist in DAG");
 
+        let task_name_str = task.name.clone();
+        let dag_name_str = execution.dag_name.clone();
+
         // Assemble task input from dependencies BEFORE mutable borrow (DES-007 Task I/O Model)
         // - Root tasks receive: _trigger_*, _dag, _ctx
         // - Dependent tasks receive: dependency outputs keyed by task name + _ctx
@@ -523,9 +547,22 @@ where
         // Task completion will be reported via events
         match self.executor.execute(task, ctx).await {
             Ok(()) => {
-                // Task started successfully, state already marked as Scheduled
+                info!(
+                    task_name = %task_name_str,
+                    attempt = task_state.current_attempt,
+                    max_attempts = task_state.max_attempts,
+                    "task scheduled"
+                );
+                self.metrics
+                    .record_task_dispatched(&dag_name_str, &task_name_str);
             }
             Err(executor_err) => {
+                error!(
+                    task_name = %task_name_str,
+                    attempt = task_state.current_attempt,
+                    error = %executor_err,
+                    "task dispatch failed"
+                );
                 // Failed to start task - use current attempt count
                 mark_task_failed(
                     task_state,
@@ -533,6 +570,8 @@ where
                     task_state.current_attempt,
                 );
                 update_task_state(&self.backend, task_state).await?;
+                self.metrics
+                    .record_task_failed(&dag_name_str, &task_name_str);
             }
         }
 
@@ -551,31 +590,64 @@ where
         update_execution_status(&self.backend, execution, new_status).await?;
 
         let event = match new_status {
-            DagStatus::Running => Some(Event::DagStarted {
-                execution_id: execution.id,
-                dag_name: execution.dag_name.clone(),
-                dag_version: execution.dag_version.clone(),
-                task_count: execution.task_count,
-                payload: execution.payload.clone(),
-                timestamp: Utc::now(),
-            }),
-            DagStatus::Completed => Some(Event::DagCompleted {
-                execution_id: execution.id,
-                dag_name: execution.dag_name.clone(),
-                dag_version: execution.dag_version.clone(),
-                tasks_completed: execution.tasks_completed,
-                payload: execution.payload.clone(),
-                timestamp: Utc::now(),
-            }),
-            DagStatus::Failed => Some(Event::DagFailed {
-                execution_id: execution.id,
-                dag_name: execution.dag_name.clone(),
-                dag_version: execution.dag_version.clone(),
-                tasks_completed: execution.tasks_completed,
-                failed_tasks: vec![], // TODO: collect failed task names
-                payload: execution.payload.clone(),
-                timestamp: Utc::now(),
-            }),
+            DagStatus::Running => {
+                info!(
+                    execution_id = %execution.id,
+                    dag_name = %execution.dag_name,
+                    task_count = execution.task_count,
+                    "dag started"
+                );
+                Some(Event::DagStarted {
+                    execution_id: execution.id,
+                    dag_name: execution.dag_name.clone(),
+                    dag_version: execution.dag_version.clone(),
+                    task_count: execution.task_count,
+                    payload: execution.payload.clone(),
+                    timestamp: Utc::now(),
+                })
+            }
+            DagStatus::Completed => {
+                let duration = execution
+                    .started_at
+                    .map(|started| (Utc::now() - started).to_std().unwrap_or_default())
+                    .unwrap_or_default();
+                info!(
+                    execution_id = %execution.id,
+                    dag_name = %execution.dag_name,
+                    tasks_completed = execution.tasks_completed,
+                    duration_ms = duration.as_millis() as u64,
+                    "dag completed"
+                );
+                self.metrics
+                    .record_dag_completed(&execution.dag_name, duration);
+                Some(Event::DagCompleted {
+                    execution_id: execution.id,
+                    dag_name: execution.dag_name.clone(),
+                    dag_version: execution.dag_version.clone(),
+                    tasks_completed: execution.tasks_completed,
+                    payload: execution.payload.clone(),
+                    timestamp: Utc::now(),
+                })
+            }
+            DagStatus::Failed => {
+                error!(
+                    execution_id = %execution.id,
+                    dag_name = %execution.dag_name,
+                    tasks_completed = execution.tasks_completed,
+                    tasks_failed = execution.tasks_failed,
+                    "dag failed"
+                );
+                self.metrics.record_dag_failed(&execution.dag_name);
+                Some(Event::DagFailed {
+                    execution_id: execution.id,
+                    dag_name: execution.dag_name.clone(),
+                    dag_version: execution.dag_version.clone(),
+                    tasks_completed: execution.tasks_completed,
+                    failed_tasks: vec![], // TODO: collect failed task names
+                    payload: execution.payload.clone(),
+                    timestamp: Utc::now(),
+                })
+            }
             _ => None,
         };
 

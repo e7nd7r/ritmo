@@ -85,6 +85,7 @@ use uuid::Uuid;
 
 use crate::events::Event;
 use crate::executor::Executor;
+use crate::metrics::MetricsRecorder;
 use crate::storage::StorageBackend;
 
 /// Unique identifier for a DAG execution.
@@ -151,6 +152,9 @@ pub struct Scheduler<B: StorageBackend, E: Executor> {
     /// Caller creates channel, keeps receiver, passes sender here.
     /// This allows flexible consumption: CLI output, gRPC streaming, etc.
     message_tx: Option<mpsc::Sender<Event>>,
+
+    /// Metrics recorder for emitting counters, gauges, and histograms.
+    metrics: MetricsRecorder,
 }
 
 impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
@@ -176,6 +180,7 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
             executor,
             config,
             message_tx: None,
+            metrics: MetricsRecorder::default(),
         }
     }
 
@@ -195,7 +200,19 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
             executor,
             config: self.config,
             message_tx: self.message_tx,
+            metrics: self.metrics,
         }
+    }
+
+    /// Set a custom metrics recorder (builder pattern).
+    pub fn with_metrics(mut self, metrics: MetricsRecorder) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    /// Get a reference to the metrics recorder.
+    pub fn metrics(&self) -> &MetricsRecorder {
+        &self.metrics
     }
 
     // ========================================================================

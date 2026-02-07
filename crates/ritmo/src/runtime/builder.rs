@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 
 use crate::events::Event;
 use crate::executor::{Executor, ExecutorConfig, LocalExecutor};
+use crate::metrics::MetricsRecorder;
 use crate::registry::{get_global_registry, DagRegistry};
 use crate::scheduler::{Scheduler, SchedulerConfig};
 #[cfg(feature = "postgres-backend")]
@@ -74,6 +75,7 @@ pub struct OrchestratorBuilder<B, E> {
     registry: Arc<DagRegistry>,
     message_tx: Option<mpsc::Sender<Event>>,
     message_rx: Option<mpsc::Receiver<Event>>,
+    metrics_prefix: Option<String>,
 }
 
 // ============================================================================
@@ -93,6 +95,7 @@ impl OrchestratorBuilder<NoBackend, NoExecutor> {
             registry: get_global_registry(),
             message_tx: None,
             message_rx: None,
+            metrics_prefix: None,
         }
     }
 }
@@ -134,6 +137,15 @@ impl<B, E> OrchestratorBuilder<B, E> {
         self.message_rx = Some(rx);
         self
     }
+
+    /// Set a custom metrics prefix for all metric names.
+    ///
+    /// Default: `"orchestrator"` → metrics like `orchestrator.tick.duration_seconds`
+    /// Custom: `"pergamini"` → metrics like `pergamini.tick.duration_seconds`
+    pub fn with_metrics_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.metrics_prefix = Some(prefix.into());
+        self
+    }
 }
 
 // ============================================================================
@@ -162,6 +174,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
             registry: self.registry,
             message_tx: self.message_tx,
             message_rx: self.message_rx,
+            metrics_prefix: self.metrics_prefix,
         })
     }
 
@@ -177,6 +190,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
             registry: self.registry,
             message_tx: self.message_tx,
             message_rx: self.message_rx,
+            metrics_prefix: self.metrics_prefix,
         }
     }
 }
@@ -221,6 +235,7 @@ impl<B: StorageBackend> OrchestratorBuilder<B, NoExecutor> {
             registry: self.registry,
             message_tx: self.message_tx,
             message_rx: self.message_rx,
+            metrics_prefix: self.metrics_prefix,
         })
     }
 }
@@ -238,7 +253,12 @@ where
     ///
     /// This consumes the builder and returns a configured [`Orchestrator`].
     pub fn build(self) -> Orchestrator<B, E> {
-        let mut scheduler = Scheduler::new(self.backend, self.executor, self.config);
+        let metrics = match self.metrics_prefix {
+            Some(prefix) => MetricsRecorder::new(prefix),
+            None => MetricsRecorder::default(),
+        };
+        let mut scheduler =
+            Scheduler::new(self.backend, self.executor, self.config).with_metrics(metrics);
         if let Some(tx) = self.message_tx {
             scheduler = scheduler.with_message_sender(tx);
         }

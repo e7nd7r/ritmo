@@ -9,6 +9,7 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, Instrument};
 use uuid::Uuid;
 
 use crate::events::Event;
@@ -137,53 +138,85 @@ where
         let inner = Arc::clone(&self.inner);
         let token = inner.cancellation_token.clone();
 
-        let handle = tokio::spawn(async move {
-            loop {
-                if token.is_cancelled() {
-                    break;
-                }
-
-                // Drain executor events (task completions, failures, etc.)
-                if let Err(e) = inner.scheduler.process_events().await {
-                    eprintln!("[orchestrator] error processing events: {e}");
-                }
-
-                // Discover all non-terminal executions
-                let executions = match inner.scheduler.list_non_terminal().await {
-                    Ok(execs) => execs,
-                    Err(e) => {
-                        eprintln!("[orchestrator] error listing executions: {e}");
-                        Vec::new()
+        let handle = tokio::spawn(
+            async move {
+                loop {
+                    if token.is_cancelled() {
+                        break;
                     }
-                };
 
-                // Tick each execution (dispatch ready tasks, update state)
-                let mut work_done = false;
-                for execution in &executions {
-                    match inner.scheduler.tick(&execution.id).await {
-                        Ok(did_work) => work_done |= did_work,
+                    let tick_start = std::time::Instant::now();
+
+                    // Drain executor events (task completions, failures, etc.)
+                    if let Err(e) = inner.scheduler.process_events().await {
+                        error!(error = %e, "failed to process executor events");
+                    }
+
+                    // Discover all non-terminal executions
+                    let executions = match inner.scheduler.list_non_terminal().await {
+                        Ok(execs) => execs,
                         Err(e) => {
-                            eprintln!(
-                                "[orchestrator] error ticking execution {}: {e}",
-                                execution.id
-                            );
+                            error!(error = %e, "failed to list non-terminal executions");
+                            Vec::new()
+                        }
+                    };
+
+                    let active_dags = executions.len();
+
+                    // Tick each execution (dispatch ready tasks, update state)
+                    let mut work_done = false;
+                    for execution in &executions {
+                        let tick_span = tracing::debug_span!(
+                            "scheduler::tick",
+                            execution_id = %execution.id,
+                            dag_name = %execution.dag_name,
+                        );
+                        match async { inner.scheduler.tick(&execution.id).await }
+                            .instrument(tick_span)
+                            .await
+                        {
+                            Ok(did_work) => work_done |= did_work,
+                            Err(e) => {
+                                error!(
+                                    execution_id = %execution.id,
+                                    dag_name = %execution.dag_name,
+                                    error = %e,
+                                    "tick failed"
+                                );
+                            }
                         }
                     }
+
+                    // Record tick metrics
+                    let tick_duration = tick_start.elapsed();
+                    inner
+                        .scheduler
+                        .metrics()
+                        .record_tick(tick_duration, active_dags);
+
+                    // Record executor state
+                    inner.scheduler.metrics().record_executor_state(
+                        inner.scheduler.executor().running_count(),
+                        inner.scheduler.executor().max_concurrency(),
+                    );
+
+                    // If work was done, loop immediately — more may be available
+                    if work_done {
+                        continue;
+                    }
+
+                    // Wait for executor events (task completions) or shutdown.
+                    // schedule()/resume() also wake this via the executor's notifier.
+                    tokio::select! {
+                        _ = token.cancelled() => break,
+                        _ = inner.scheduler.executor().events().wait() => {},
+                    }
                 }
 
-                // If work was done, loop immediately — more may be available
-                if work_done {
-                    continue;
-                }
-
-                // Wait for executor events (task completions) or shutdown.
-                // schedule()/resume() also wake this via the executor's notifier.
-                tokio::select! {
-                    _ = token.cancelled() => break,
-                    _ = inner.scheduler.executor().events().wait() => {},
-                }
+                debug!("tick loop terminated");
             }
-        });
+            .instrument(tracing::info_span!("orchestrator::tick_loop")),
+        );
 
         let mut guard = self.inner.handle.lock().expect("handle mutex poisoned");
         if guard.is_some() {

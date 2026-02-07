@@ -7,6 +7,7 @@
 //! and DagExecution records, ensuring crash consistency.
 
 use chrono::Utc;
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use super::{DagExecution, DagResult, ExecutionId, SchedulerError, TaskState, TaskStatus};
@@ -85,30 +86,78 @@ where
             Event::TaskStarted {
                 execution_id,
                 attempt_id,
+                dag_name,
+                task_name,
+                attempt,
                 ..
             } => {
-                // Transition task from Scheduled to Running
+                debug!(
+                    execution_id = %execution_id,
+                    dag_name = %dag_name,
+                    task_name = %task_name,
+                    attempt = attempt,
+                    "task started"
+                );
                 self.handle_task_started(*execution_id, *attempt_id).await
             }
             Event::TaskCompleted {
                 execution_id,
                 attempt_id,
+                dag_name,
+                task_name,
+                attempt,
                 result,
                 ..
             } => {
-                self.handle_task_completed(*execution_id, *attempt_id, result.clone())
-                    .await
+                info!(
+                    execution_id = %execution_id,
+                    dag_name = %dag_name,
+                    task_name = %task_name,
+                    attempt = attempt,
+                    "task completed"
+                );
+                let res = self
+                    .handle_task_completed(*execution_id, *attempt_id, result.clone())
+                    .await;
+                if res.is_ok() {
+                    self.metrics.record_task_completed(
+                        dag_name,
+                        task_name,
+                        std::time::Duration::ZERO,
+                    );
+                }
+                res
             }
             Event::TaskFailed {
                 execution_id,
                 attempt_id,
+                dag_name,
+                task_name,
                 error,
+                attempt,
+                max_attempts,
                 ..
             } => {
-                // Scheduler always handles task failures and decides on retries.
-                // The Worker just reports failures - it does NOT retry task execution.
-                self.handle_task_failed(*execution_id, *attempt_id, error.clone())
-                    .await
+                warn!(
+                    execution_id = %execution_id,
+                    dag_name = %dag_name,
+                    task_name = %task_name,
+                    attempt = attempt,
+                    max_attempts = max_attempts,
+                    error = %error,
+                    "task failed"
+                );
+                let res = self
+                    .handle_task_failed(*execution_id, *attempt_id, error.clone())
+                    .await;
+                if res.is_ok() {
+                    if *attempt < *max_attempts {
+                        self.metrics.record_task_retrying(dag_name, task_name);
+                    } else {
+                        self.metrics.record_task_failed(dag_name, task_name);
+                    }
+                }
+                res
             }
             _ => Ok(()),
         };

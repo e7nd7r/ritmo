@@ -47,6 +47,7 @@ use futures::StreamExt;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, warn, Instrument};
 use uuid::Uuid;
 
 use super::state::{WorkerConfig, WorkerMode, WorkerState, WorkerStateError, WorkerTaskContext};
@@ -542,7 +543,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                 }
                 Err(e) => {
                     // Log but continue - stream may recover
-                    eprintln!("Worker transport error in Idle: {}", e);
+                    warn!(error = %e, "worker transport error in idle");
                     continue;
                 }
             }
@@ -1026,183 +1027,200 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
         timeout_secs: u64,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, WorkerError> {
-        // Look up DAG in registry
-        let dag_def =
-            self.registry
-                .get_latest(dag_name)
-                .ok_or_else(|| WorkerError::DagNotFound {
-                    dag_name: dag_name.to_string(),
-                })?;
-
-        // Build the DAG from the payload
-        let dag = dag_def
-            .builder
-            .build(&payload)
-            .map_err(|e| WorkerError::DagBuildFailed(e.to_string()))?;
-
-        // Find the task definition in the DAG
-        let task_def = dag
-            .task_by_name(task_name)
-            .ok_or_else(|| WorkerError::TaskNotFound {
-                dag_name: dag_name.to_string(),
-                task_name: task_name.to_string(),
-            })?;
-
-        // Emit TaskStarted event
-        let started_request_id = Uuid::now_v7();
-        let started_event = Event::TaskStarted {
-            execution_id,
-            dag_name: dag_name.to_string(),
-            task_id,
-            task_name: task_name.to_string(),
-            attempt_id,
-            request_id: started_request_id,
+        let span = tracing::info_span!(
+            "worker::execute_task",
+            %execution_id,
+            %dag_name,
+            %task_name,
             attempt,
             max_attempts,
-            payload: payload.clone(),
-            timestamp: Utc::now(),
-        };
-
-        self.transport
-            .send(started_event)
-            .await
-            .map_err(|e| WorkerError::TransportError(e.to_string()))?;
-
-        // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
-
-        // Create cancellation token for cooperative cancellation
-        let cancellation_token = CancellationToken::new();
-
-        // Create event sender for task execution
-        let (tx, mut _rx) = mpsc::channel::<AcknowledgedEvent>(16);
-        let event_sender = EventSender::new(
-            execution_id,
-            dag_name,
-            task_id,
-            task_name,
-            attempt_id,
-            payload.clone(),
-            tx,
         );
 
-        // Create ExecutionContext with all runtime information
-        let execution_ctx = ExecutionContext {
-            execution_id,
-            dag_name: dag_name.to_string(),
-            dag_version: dag.version.clone(),
-            task_name: task_name.to_string(),
-            attempt,
-            max_attempts,
-            events: event_sender,
-            input: payload.clone(),
-            cancellation_token: cancellation_token.clone(),
-            worker_state: self
-                .state
-                .clone()
-                .map(|s| s as std::sync::Arc<dyn std::any::Any + Send + Sync>),
-        };
+        async {
+            debug!("executing assigned task");
 
-        // Execute the task with timeout enforcement.
-        // Timeout is already resolved by the Scheduler from task/DAG definition.
-        let timeout_duration = std::time::Duration::from_secs(timeout_secs);
+            // Look up DAG in registry
+            let dag_def =
+                self.registry
+                    .get_latest(dag_name)
+                    .ok_or_else(|| WorkerError::DagNotFound {
+                        dag_name: dag_name.to_string(),
+                    })?;
 
-        // task_def.execute() returns a Future<Output = Result<Value, TaskError>>
-        // timeout() wraps it, returning Result<Result<Value, TaskError>, Elapsed>
-        // We handle timeout first, then the task result separately.
-        let timeout_result =
-            tokio::time::timeout(timeout_duration, task_def.execute(execution_ctx)).await;
+            // Build the DAG from the payload
+            let dag = dag_def
+                .builder
+                .build(&payload)
+                .map_err(|e| WorkerError::DagBuildFailed(e.to_string()))?;
 
-        // Handle timeout - if Elapsed, send TaskTimedOut event and return error
-        let task_result = match timeout_result {
-            Ok(inner) => inner,
-            Err(_elapsed) => {
-                // Task exceeded timeout - signal cancellation for cleanup
-                cancellation_token.cancel();
+            // Find the task definition in the DAG
+            let task_def =
+                dag.task_by_name(task_name)
+                    .ok_or_else(|| WorkerError::TaskNotFound {
+                        dag_name: dag_name.to_string(),
+                        task_name: task_name.to_string(),
+                    })?;
 
-                // Emit TaskTimedOut event
-                let timed_out_request_id = Uuid::now_v7();
-                let timed_out_event = Event::TaskTimedOut {
-                    execution_id,
-                    dag_name: dag_name.to_string(),
-                    task_id,
-                    task_name: task_name.to_string(),
-                    attempt_id,
-                    request_id: timed_out_request_id,
-                    timeout_secs,
-                    attempt,
-                    max_attempts,
-                    payload,
-                    timestamp: Utc::now(),
-                };
+            // Emit TaskStarted event
+            let started_request_id = Uuid::now_v7();
+            let started_event = Event::TaskStarted {
+                execution_id,
+                dag_name: dag_name.to_string(),
+                task_id,
+                task_name: task_name.to_string(),
+                attempt_id,
+                request_id: started_request_id,
+                attempt,
+                max_attempts,
+                payload: payload.clone(),
+                timestamp: Utc::now(),
+            };
 
-                self.transport
-                    .send(timed_out_event)
-                    .await
-                    .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+            self.transport
+                .send(started_event)
+                .await
+                .map_err(|e| WorkerError::TransportError(e.to_string()))?;
 
-                return Err(WorkerError::TaskFailed(format!(
-                    "task timed out after {} seconds",
-                    timeout_secs
-                )));
-            }
-        };
+            // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
 
-        // Handle task result (success or failure)
-        match task_result {
-            Ok(output) => {
-                // Emit TaskCompleted event
-                let completed_request_id = Uuid::now_v7();
-                let completed_event = Event::TaskCompleted {
-                    execution_id,
-                    dag_name: dag_name.to_string(),
-                    task_id,
-                    task_name: task_name.to_string(),
-                    attempt_id,
-                    request_id: completed_request_id,
-                    attempt,
-                    result: output.clone(),
-                    payload,
-                    timestamp: Utc::now(),
-                };
+            // Create cancellation token for cooperative cancellation
+            let cancellation_token = CancellationToken::new();
 
-                self.transport
-                    .send(completed_event)
-                    .await
-                    .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+            // Create event sender for task execution
+            let (tx, mut _rx) = mpsc::channel::<AcknowledgedEvent>(16);
+            let event_sender = EventSender::new(
+                execution_id,
+                dag_name,
+                task_id,
+                task_name,
+                attempt_id,
+                payload.clone(),
+                tx,
+            );
 
-                // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
+            // Create ExecutionContext with all runtime information
+            let execution_ctx = ExecutionContext {
+                execution_id,
+                dag_name: dag_name.to_string(),
+                dag_version: dag.version.clone(),
+                task_name: task_name.to_string(),
+                attempt,
+                max_attempts,
+                events: event_sender,
+                input: payload.clone(),
+                cancellation_token: cancellation_token.clone(),
+                worker_state: self
+                    .state
+                    .clone()
+                    .map(|s| s as std::sync::Arc<dyn std::any::Any + Send + Sync>),
+            };
 
-                Ok(output)
-            }
-            Err(task_error) => {
-                let error_message = task_error.to_string();
+            // Execute the task with timeout enforcement.
+            // Timeout is already resolved by the Scheduler from task/DAG definition.
+            let timeout_duration = std::time::Duration::from_secs(timeout_secs);
 
-                // Emit TaskFailed event - Scheduler decides on retries
-                let failed_request_id = Uuid::now_v7();
-                let failed_event = Event::TaskFailed {
-                    execution_id,
-                    dag_name: dag_name.to_string(),
-                    task_id,
-                    task_name: task_name.to_string(),
-                    attempt_id,
-                    request_id: failed_request_id,
-                    error: error_message.clone(),
-                    attempt,
-                    max_attempts,
-                    payload,
-                    timestamp: Utc::now(),
-                };
+            // task_def.execute() returns a Future<Output = Result<Value, TaskError>>
+            // timeout() wraps it, returning Result<Result<Value, TaskError>, Elapsed>
+            // We handle timeout first, then the task result separately.
+            let timeout_result =
+                tokio::time::timeout(timeout_duration, task_def.execute(execution_ctx)).await;
 
-                self.transport
-                    .send(failed_event)
-                    .await
-                    .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+            // Handle timeout - if Elapsed, send TaskTimedOut event and return error
+            let task_result = match timeout_result {
+                Ok(inner) => inner,
+                Err(_elapsed) => {
+                    // Task exceeded timeout - signal cancellation for cleanup
+                    cancellation_token.cancel();
 
-                // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
+                    // Emit TaskTimedOut event
+                    let timed_out_request_id = Uuid::now_v7();
+                    let timed_out_event = Event::TaskTimedOut {
+                        execution_id,
+                        dag_name: dag_name.to_string(),
+                        task_id,
+                        task_name: task_name.to_string(),
+                        attempt_id,
+                        request_id: timed_out_request_id,
+                        timeout_secs,
+                        attempt,
+                        max_attempts,
+                        payload,
+                        timestamp: Utc::now(),
+                    };
 
-                Err(WorkerError::TaskFailed(error_message))
+                    self.transport
+                        .send(timed_out_event)
+                        .await
+                        .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+                    return Err(WorkerError::TaskFailed(format!(
+                        "task timed out after {} seconds",
+                        timeout_secs
+                    )));
+                }
+            };
+
+            // Handle task result (success or failure)
+            match task_result {
+                Ok(output) => {
+                    // Emit TaskCompleted event
+                    let completed_request_id = Uuid::now_v7();
+                    let completed_event = Event::TaskCompleted {
+                        execution_id,
+                        dag_name: dag_name.to_string(),
+                        task_id,
+                        task_name: task_name.to_string(),
+                        attempt_id,
+                        request_id: completed_request_id,
+                        attempt,
+                        result: output.clone(),
+                        payload,
+                        timestamp: Utc::now(),
+                    };
+
+                    self.transport
+                        .send(completed_event)
+                        .await
+                        .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+                    // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
+
+                    info!("task completed successfully");
+                    Ok(output)
+                }
+                Err(task_error) => {
+                    let error_message = task_error.to_string();
+
+                    // Emit TaskFailed event - Scheduler decides on retries
+                    let failed_request_id = Uuid::now_v7();
+                    let failed_event = Event::TaskFailed {
+                        execution_id,
+                        dag_name: dag_name.to_string(),
+                        task_id,
+                        task_name: task_name.to_string(),
+                        attempt_id,
+                        request_id: failed_request_id,
+                        error: error_message.clone(),
+                        attempt,
+                        max_attempts,
+                        payload,
+                        timestamp: Utc::now(),
+                    };
+
+                    self.transport
+                        .send(failed_event)
+                        .await
+                        .map_err(|e| WorkerError::TransportError(e.to_string()))?;
+
+                    // TODO: Wait for ack from Scheduler (DES009-P2 state machine implementation)
+
+                    error!(error = %error_message, "task failed");
+                    Err(WorkerError::TaskFailed(error_message))
+                }
             }
         }
+        .instrument(span)
+        .await
     }
 }
 

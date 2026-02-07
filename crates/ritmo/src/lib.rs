@@ -34,6 +34,7 @@ mod events;
 #[allow(dead_code)]
 mod executor;
 mod extractors;
+pub mod metrics;
 #[allow(dead_code)]
 mod orchestration;
 mod registry;
@@ -59,6 +60,7 @@ pub use dag::*;
 pub use error::*;
 pub use events::*;
 pub use extractors::{Dep, FromDeps, FromTaskContext, Input, InputError};
+pub use metrics::MetricsRecorder;
 pub use schema::{OutputSchema, SchemaError, SchemaField, SchemaType, TaskOutput};
 pub use task_context::TaskContext;
 pub use task_registry::*;

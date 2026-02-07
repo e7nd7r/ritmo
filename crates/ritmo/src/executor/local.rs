@@ -41,6 +41,7 @@ use parking_lot::RwLock;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use tracing::error;
 use uuid::Uuid;
 
 use super::{EventReceiver, ExecutionContext, Executor, ExecutorConfig, ExecutorError};
@@ -249,7 +250,7 @@ where
                         .await;
                 }
                 Err(e) => {
-                    eprintln!("Worker failed to connect: {}", e);
+                    error!(error = %e, "worker failed to connect");
                 }
             }
             running_tasks.write().remove(&task_id);
