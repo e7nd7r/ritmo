@@ -7,15 +7,18 @@ mod service;
 
 use std::net::SocketAddr;
 
+use axum::extract::State;
 use axum::routing::get;
 use axum::Router;
 use color_eyre::eyre::{Result, WrapErr};
+use metrics_exporter_prometheus::PrometheusHandle;
 use tokio_util::sync::CancellationToken;
 use tonic::transport::Server;
 use tracing::info;
 
 use crate::config::{PlaygroundConfig, StorageConfig};
 use crate::context::OrchestratorHandle;
+use crate::observability::{self, LogFormat, ObservabilityConfig};
 
 use pergamini_orchestrator::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
 use service::OrchestratorService;
@@ -30,19 +33,18 @@ pub struct ServerConfig {
     pub grpc_port: u16,
     pub http_port: u16,
     pub host: String,
+    pub otlp_endpoint: Option<String>,
+    pub log_format: LogFormat,
     pub playground: PlaygroundConfig,
 }
 
 /// Run the gRPC server with HTTP health endpoint.
 pub async fn run(config: ServerConfig) -> Result<()> {
-    // Initialize tracing
-    tracing_subscriber::fmt()
-        .with_target(false)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    // Initialize tracing + metrics
+    let prometheus_handle = observability::init_observability(&ObservabilityConfig {
+        otlp_endpoint: config.otlp_endpoint.clone(),
+        log_format: config.log_format,
+    });
 
     // Shared cancellation token for all services
     let shutdown = CancellationToken::new();
@@ -102,7 +104,9 @@ pub async fn run(config: ServerConfig) -> Result<()> {
 
     let http_app = Router::new()
         .route("/health", get(health_handler))
-        .route("/ready", get(ready_handler));
+        .route("/ready", get(ready_handler))
+        .route("/metrics", get(metrics_handler))
+        .with_state(prometheus_handle);
 
     let http_listener = tokio::net::TcpListener::bind(http_addr)
         .await
@@ -149,4 +153,9 @@ async fn health_handler() -> &'static str {
 /// Readiness check endpoint
 async fn ready_handler() -> &'static str {
     "READY"
+}
+
+/// Prometheus metrics endpoint
+async fn metrics_handler(State(handle): State<PrometheusHandle>) -> String {
+    handle.render()
 }

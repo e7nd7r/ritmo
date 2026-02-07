@@ -6,6 +6,9 @@ pub use crate::render::OutputFormat;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+// Re-export LogFormat for use by server/pubsub modules
+pub use crate::observability::LogFormat;
+
 /// Orchestrator Playground CLI
 ///
 /// A CLI tool for testing the orchestrator before building the console service.
@@ -52,6 +55,14 @@ pub enum Commands {
         /// Bind address
         #[arg(long, default_value = "0.0.0.0")]
         host: String,
+
+        /// OpenTelemetry OTLP endpoint (e.g., http://localhost:4317)
+        #[arg(long)]
+        otlp_endpoint: Option<String>,
+
+        /// Log output format
+        #[arg(long, default_value = "pretty")]
+        log_format: LogFormat,
     },
 
     /// Start pub/sub listener (Pub/Sub mode)
@@ -67,6 +78,18 @@ pub enum Commands {
         /// Subject prefix for outgoing events
         #[arg(long, default_value = "events")]
         event_subject: String,
+
+        /// HTTP port for health/metrics
+        #[arg(long, default_value = "8080")]
+        http_port: u16,
+
+        /// OpenTelemetry OTLP endpoint (e.g., http://localhost:4317)
+        #[arg(long)]
+        otlp_endpoint: Option<String>,
+
+        /// Log output format
+        #[arg(long, default_value = "pretty")]
+        log_format: LogFormat,
     },
 
     // ─────────────────────────────────────────────────────────────────────────────

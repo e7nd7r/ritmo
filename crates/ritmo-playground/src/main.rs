@@ -3,6 +3,7 @@ mod config;
 mod context;
 mod dags;
 mod display;
+mod observability;
 mod pubsub;
 mod render;
 mod server;
@@ -30,11 +31,15 @@ async fn main() -> Result<()> {
             port,
             http_port,
             host,
+            otlp_endpoint,
+            log_format,
         } => {
             let config = server::ServerConfig {
                 grpc_port: port,
                 http_port,
                 host,
+                otlp_endpoint,
+                log_format,
                 playground: PlaygroundConfig::from_db(cli.db.clone()),
             };
             server::run(config).await?;
@@ -44,11 +49,17 @@ async fn main() -> Result<()> {
             broker,
             trigger_subject,
             event_subject,
+            http_port,
+            otlp_endpoint,
+            log_format,
         } => {
             let config = pubsub::PubsubConfig {
                 broker_url: broker,
                 trigger_subject,
                 event_prefix: event_subject,
+                http_port,
+                otlp_endpoint,
+                log_format,
                 playground: PlaygroundConfig::from_db(cli.db.clone()),
             };
             pubsub::run(config).await?;

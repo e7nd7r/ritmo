@@ -6,13 +6,21 @@
 //!
 //! Uses a single `tokio::select!` loop to handle both directions.
 
+use std::future::IntoFuture;
+use std::net::SocketAddr;
+
+use axum::extract::State;
+use axum::routing::get;
+use axum::Router;
 use color_eyre::eyre::{Result, WrapErr};
 use futures::StreamExt;
+use metrics_exporter_prometheus::PrometheusHandle;
 use pergamini_orchestrator::Event;
 use tracing::{error, info, warn};
 
 use crate::config::{PlaygroundConfig, StorageConfig};
 use crate::context::OrchestratorHandle;
+use crate::observability::{self, LogFormat, ObservabilityConfig};
 use pergamini_orchestrator::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
 
 /// Configuration for the pub/sub service.
@@ -23,6 +31,12 @@ pub struct PubsubConfig {
     pub trigger_subject: String,
     /// Subject prefix for outgoing events (e.g., "events").
     pub event_prefix: String,
+    /// HTTP port for health/metrics endpoint.
+    pub http_port: u16,
+    /// OTLP endpoint for trace export (optional).
+    pub otlp_endpoint: Option<String>,
+    /// Log output format.
+    pub log_format: LogFormat,
     /// Playground config for building the orchestrator.
     pub playground: PlaygroundConfig,
 }
@@ -32,14 +46,28 @@ pub struct PubsubConfig {
 /// Connects to NATS, builds the orchestrator with a message channel,
 /// and runs the select loop until CTRL-C.
 pub async fn run(config: PubsubConfig) -> Result<()> {
-    // Initialize tracing
-    tracing_subscriber::fmt()
-        .with_target(false)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    // Initialize tracing + metrics
+    let prometheus_handle = observability::init_observability(&ObservabilityConfig {
+        otlp_endpoint: config.otlp_endpoint.clone(),
+        log_format: config.log_format,
+    });
+
+    // Start lightweight HTTP server for health/metrics
+    let http_addr: SocketAddr = format!("0.0.0.0:{}", config.http_port)
+        .parse()
+        .wrap_err("Invalid HTTP address")?;
+
+    let http_app = Router::new()
+        .route("/health", get(health_handler))
+        .route("/metrics", get(metrics_handler))
+        .with_state(prometheus_handle);
+
+    let http_listener = tokio::net::TcpListener::bind(http_addr)
+        .await
+        .wrap_err("Failed to bind HTTP listener")?;
+
+    tokio::spawn(axum::serve(http_listener, http_app).into_future());
+    info!("HTTP server listening on {}", http_addr);
 
     // Connect to NATS
     info!(broker = %config.broker_url, "Connecting to NATS");
@@ -270,4 +298,14 @@ async fn publish_event(nats: &async_nats::Client, prefix: &str, event: &Event) {
     if let Err(e) = nats.publish(subject.clone(), bytes.into()).await {
         warn!(subject = %subject, error = %e, "Failed to publish event to NATS");
     }
+}
+
+/// Health check endpoint
+async fn health_handler() -> &'static str {
+    "OK"
+}
+
+/// Prometheus metrics endpoint
+async fn metrics_handler(State(handle): State<PrometheusHandle>) -> String {
+    handle.render()
 }

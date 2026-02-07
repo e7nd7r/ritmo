@@ -50,6 +50,11 @@ thiserror.workspace = true
 # Observability
 tracing.workspace = true
 tracing-subscriber.workspace = true
+tracing-opentelemetry = "0.28"
+opentelemetry = "0.27"
+opentelemetry_sdk = { version = "0.27", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.27", features = ["tonic"] }
+metrics-exporter-prometheus = "0.16"
 
 # Configuration
 dotenvy.workspace = true
