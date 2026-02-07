@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 /// Configuration for PostgreSQL storage backend.
+#[cfg(feature = "postgres-backend")]
 #[derive(Debug, Clone)]
 pub struct PostgresConfig {
     /// Database connection URL (e.g., `postgres://user:pass@localhost/db`).
@@ -16,6 +17,7 @@ pub struct PostgresConfig {
     pub acquire_timeout: Duration,
 }
 
+#[cfg(feature = "postgres-backend")]
 impl PostgresConfig {
     /// Create a new PostgresConfig with the given URL and default settings.
     pub fn new(url: impl Into<String>) -> Self {
@@ -88,6 +90,7 @@ impl LocalExecutorConfig {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "postgres-backend")]
     #[test]
     fn test_postgres_config_new() {
         let config = PostgresConfig::new("postgres://localhost/test");
@@ -96,6 +99,7 @@ mod tests {
         assert_eq!(config.acquire_timeout, Duration::from_secs(30));
     }
 
+    #[cfg(feature = "postgres-backend")]
     #[test]
     fn test_postgres_config_builder() {
         let config = PostgresConfig::new("postgres://localhost/test")

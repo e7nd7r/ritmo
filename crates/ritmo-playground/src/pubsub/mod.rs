@@ -6,14 +6,14 @@
 //!
 //! Uses a single `tokio::select!` loop to handle both directions.
 
-use color_eyre::Result;
+use color_eyre::eyre::{Result, WrapErr};
 use futures::StreamExt;
-use pergamini_orchestrator::{Event, OrchestratorBuilder};
-use tokio::sync::mpsc;
+use pergamini_orchestrator::Event;
 use tracing::{error, info, warn};
 
-use crate::config::PlaygroundConfig;
+use crate::config::{PlaygroundConfig, StorageConfig};
 use crate::context::OrchestratorHandle;
+use pergamini_orchestrator::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
 
 /// Configuration for the pub/sub service.
 pub struct PubsubConfig {
@@ -50,8 +50,39 @@ pub async fn run(config: PubsubConfig) -> Result<()> {
     let mut trigger_sub = nats.subscribe(config.trigger_subject.clone()).await?;
     info!(subject = %config.trigger_subject, "Subscribed to triggers");
 
-    // Build orchestrator with message channel for events
-    let (orchestrator, mut event_rx) = build_orchestrator(config.playground).await?;
+    // Build orchestrator with event channel
+    let executor_config =
+        LocalExecutorConfig::default().with_max_concurrency(config.playground.max_parallelism);
+
+    let orchestrator = match &config.playground.storage {
+        StorageConfig::InMemory => {
+            let o = OrchestratorBuilder::new()
+                .with_memory()
+                .with_message_channel(256)
+                .with_local_executor(executor_config)
+                .await
+                .wrap_err("Failed to create executor")?
+                .build();
+            OrchestratorHandle::InMemory(o)
+        }
+        StorageConfig::Postgres { url } => {
+            let o = OrchestratorBuilder::new()
+                .with_postgres(PostgresConfig::new(url.clone()))
+                .await
+                .wrap_err("Failed to connect to postgres")?
+                .with_message_channel(256)
+                .with_local_executor(executor_config)
+                .await
+                .wrap_err("Failed to create executor")?
+                .build();
+            OrchestratorHandle::Postgres(o)
+        }
+    };
+
+    // Take the event receiver from the orchestrator
+    let mut event_rx = orchestrator
+        .take_event_rx()
+        .expect("event channel was configured but receiver is missing");
 
     // Start the orchestrator tick loop
     orchestrator.start();
@@ -83,35 +114,6 @@ pub async fn run(config: PubsubConfig) -> Result<()> {
     info!("Orchestrator shut down");
 
     Ok(())
-}
-
-/// Build the orchestrator with a message channel for event forwarding.
-async fn build_orchestrator(
-    config: PlaygroundConfig,
-) -> Result<(OrchestratorHandle, mpsc::Receiver<Event>)> {
-    use crate::config::StorageConfig;
-    use pergamini_orchestrator::{LocalExecutorConfig, PostgresConfig};
-
-    let executor_config =
-        LocalExecutorConfig::default().with_max_concurrency(config.max_parallelism);
-
-    match &config.storage {
-        StorageConfig::InMemory => {
-            let (builder, event_rx) = OrchestratorBuilder::new()
-                .with_memory()
-                .with_message_channel(256);
-            let o = builder.with_local_executor(executor_config).await?.build();
-            Ok((OrchestratorHandle::InMemory(o), event_rx))
-        }
-        StorageConfig::Postgres { url } => {
-            let (builder, event_rx) = OrchestratorBuilder::new()
-                .with_postgres(PostgresConfig::new(url.clone()))
-                .await?
-                .with_message_channel(256);
-            let o = builder.with_local_executor(executor_config).await?.build();
-            Ok((OrchestratorHandle::Postgres(o), event_rx))
-        }
-    }
 }
 
 /// Handle an incoming NATS trigger message.

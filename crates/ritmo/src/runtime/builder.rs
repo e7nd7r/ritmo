@@ -73,6 +73,7 @@ pub struct OrchestratorBuilder<B, E> {
     config: SchedulerConfig,
     registry: Arc<DagRegistry>,
     message_tx: Option<mpsc::Sender<Event>>,
+    message_rx: Option<mpsc::Receiver<Event>>,
 }
 
 // ============================================================================
@@ -91,6 +92,7 @@ impl OrchestratorBuilder<NoBackend, NoExecutor> {
             config: SchedulerConfig::default(),
             registry: get_global_registry(),
             message_tx: None,
+            message_rx: None,
         }
     }
 }
@@ -122,14 +124,15 @@ impl<B, E> OrchestratorBuilder<B, E> {
 
     /// Create a message channel for receiving orchestrator events.
     ///
-    /// Returns an `mpsc::Receiver<Event>` that will receive `TaskMessage` events
-    /// from the scheduler. Use this to forward events to external systems (e.g., NATS).
+    /// After building, call [`Orchestrator::take_event_rx()`](super::Orchestrator::take_event_rx)
+    /// to retrieve the receiver for forwarding events to external systems (e.g., NATS).
     ///
     /// The channel is bounded with the given buffer size.
-    pub fn with_message_channel(mut self, buffer: usize) -> (Self, mpsc::Receiver<Event>) {
+    pub fn with_message_channel(mut self, buffer: usize) -> Self {
         let (tx, rx) = mpsc::channel(buffer);
         self.message_tx = Some(tx);
-        (self, rx)
+        self.message_rx = Some(rx);
+        self
     }
 }
 
@@ -158,6 +161,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
             config: self.config,
             registry: self.registry,
             message_tx: self.message_tx,
+            message_rx: self.message_rx,
         })
     }
 
@@ -172,6 +176,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
             config: self.config,
             registry: self.registry,
             message_tx: self.message_tx,
+            message_rx: self.message_rx,
         }
     }
 }
@@ -215,6 +220,7 @@ impl<B: StorageBackend> OrchestratorBuilder<B, NoExecutor> {
             config: self.config,
             registry: self.registry,
             message_tx: self.message_tx,
+            message_rx: self.message_rx,
         })
     }
 }
@@ -236,7 +242,7 @@ where
         if let Some(tx) = self.message_tx {
             scheduler = scheduler.with_message_sender(tx);
         }
-        Orchestrator::new(scheduler)
+        Orchestrator::new(scheduler, self.message_rx)
     }
 }
 

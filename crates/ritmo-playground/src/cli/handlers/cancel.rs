@@ -4,7 +4,7 @@
 
 use crate::cli::views::status::StatusOutput;
 use crate::cli::Cli;
-use crate::context::AppContext;
+use crate::context::OrchestratorHandle;
 use crate::display::{DagSummary, DisplayConfig, ProgressDisplay};
 use crate::render::{get_skin, OutputFormat as RenderFormat, Render};
 use pergamini_orchestrator::OrchestratorError;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 /// * `ctx` - Application context with orchestrator
 /// * `cli` - CLI arguments
 /// * `run_id` - Execution ID to cancel
-pub async fn execute(ctx: &AppContext, cli: &Cli, run_id: &str) {
+pub async fn execute(orchestrator: &OrchestratorHandle, cli: &Cli, run_id: &str) {
     let display_config = match cli.output {
         RenderFormat::Json => DisplayConfig::json(),
         _ if cli.no_color => DisplayConfig::no_color(),
@@ -37,7 +37,7 @@ pub async fn execute(ctx: &AppContext, cli: &Cli, run_id: &str) {
         }
     };
 
-    let orchestrator = &ctx.orchestrator;
+    let orchestrator = &orchestrator;
 
     // Show current status before cancelling
     let execution = match orchestrator.status(execution_id).await {

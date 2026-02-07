@@ -8,7 +8,7 @@ use pergamini_orchestrator::{DagStatus, OrchestratorError};
 
 use crate::cli::views::history::HistoryOutput;
 use crate::cli::Cli;
-use crate::context::AppContext;
+use crate::context::OrchestratorHandle;
 use crate::render::{get_skin, Render};
 
 /// Execute the history command.
@@ -20,7 +20,7 @@ use crate::render::{get_skin, Render};
 /// * `dag` - Optional DAG name filter
 /// * `status` - Optional status filter (as string)
 pub async fn execute(
-    ctx: &AppContext,
+    orchestrator: &OrchestratorHandle,
     cli: &Cli,
     limit: usize,
     dag: Option<&str>,
@@ -44,7 +44,7 @@ pub async fn execute(
         None => None,
     };
 
-    let orchestrator = &ctx.orchestrator;
+    let orchestrator = &orchestrator;
 
     let executions = match orchestrator
         .list_executions(dag, status_filter, limit)

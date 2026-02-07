@@ -4,7 +4,7 @@
 
 use crate::cli::views::status::StatusOutput;
 use crate::cli::Cli;
-use crate::context::AppContext;
+use crate::context::OrchestratorHandle;
 use crate::render::{get_skin, Render};
 use pergamini_orchestrator::{DagStatus, OrchestratorError};
 use std::process;
@@ -16,7 +16,7 @@ use uuid::Uuid;
 /// * `ctx` - Application context with orchestrator
 /// * `cli` - CLI arguments
 /// * `run_id` - Execution ID to check
-pub async fn execute(ctx: &AppContext, cli: &Cli, run_id: &str) {
+pub async fn execute(orchestrator: &OrchestratorHandle, cli: &Cli, run_id: &str) {
     let skin = get_skin(cli.no_color);
 
     // Parse execution ID
@@ -29,7 +29,7 @@ pub async fn execute(ctx: &AppContext, cli: &Cli, run_id: &str) {
         }
     };
 
-    let orchestrator = &ctx.orchestrator;
+    let orchestrator = &orchestrator;
 
     let execution = match orchestrator.status(execution_id).await {
         Ok(Some(exec)) => exec,

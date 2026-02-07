@@ -6,10 +6,12 @@
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::events::Event;
 use crate::executor::Executor;
 use crate::registry::get_global_registry;
 use crate::scheduler::{DagExecution, DagStatus, Scheduler, TaskState};
@@ -34,6 +36,8 @@ where
     cancellation_token: CancellationToken,
     /// Handle to the tick loop task (set after start()).
     handle: Mutex<Option<JoinHandle<()>>>,
+    /// Optional event receiver for message channel.
+    event_rx: Mutex<Option<mpsc::Receiver<Event>>>,
 }
 
 // ============================================================================
@@ -102,12 +106,13 @@ where
     /// Create a new Orchestrator with the given scheduler.
     ///
     /// This is called by [`OrchestratorBuilder::build()`](super::OrchestratorBuilder::build).
-    pub(super) fn new(scheduler: Scheduler<B, E>) -> Self {
+    pub(super) fn new(scheduler: Scheduler<B, E>, event_rx: Option<mpsc::Receiver<Event>>) -> Self {
         Self {
             inner: Arc::new(OrchestratorInner {
                 scheduler,
                 cancellation_token: CancellationToken::new(),
                 handle: Mutex::new(None),
+                event_rx: Mutex::new(event_rx),
             }),
         }
     }
@@ -212,6 +217,32 @@ where
     pub fn is_running(&self) -> bool {
         let guard = self.inner.handle.lock().expect("handle mutex poisoned");
         guard.is_some()
+    }
+
+    /// Run the orchestrator until the given shutdown signal completes.
+    ///
+    /// This is a convenience method that combines [`start()`](Self::start),
+    /// waiting for a shutdown signal, and [`shutdown()`](Self::shutdown).
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// use tokio_util::sync::CancellationToken;
+    ///
+    /// let token = CancellationToken::new();
+    ///
+    /// // Run orchestrator with shared shutdown signal
+    /// orchestrator.with_graceful_shutdown(token.cancelled()).await;
+    /// ```
+    pub async fn with_graceful_shutdown<F>(&self, signal: F)
+    where
+        B: 'static,
+        E: 'static,
+        F: std::future::Future<Output = ()> + Send,
+    {
+        self.start();
+        signal.await;
+        self.shutdown().await;
     }
 
     // ========================================================================
@@ -448,6 +479,15 @@ where
         let registry = get_global_registry();
         let definition = registry.get_latest(name)?;
         Some(definition.builder.build_empty())
+    }
+
+    /// Take the event receiver, if one was configured.
+    ///
+    /// This can only be called once - subsequent calls return `None`.
+    /// Use this to forward orchestrator events to external systems (e.g., NATS, gRPC streams).
+    pub fn take_event_rx(&self) -> Option<mpsc::Receiver<Event>> {
+        let mut guard = self.inner.event_rx.lock().expect("event_rx mutex poisoned");
+        guard.take()
     }
 }
 

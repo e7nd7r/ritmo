@@ -3,7 +3,7 @@
 //! Executes a DAG and displays real-time progress.
 
 use crate::cli::Cli;
-use crate::context::AppContext;
+use crate::context::OrchestratorHandle;
 use crate::display::{DagSummary, DisplayConfig, ProgressDisplay};
 use crate::render::OutputFormat as RenderFormat;
 use pergamini_orchestrator::{DagExecution, DagStatus, OrchestratorError};
@@ -19,7 +19,12 @@ use tokio::time::sleep;
 /// * `cli` - CLI arguments
 /// * `dag_name` - Name of the DAG to execute
 /// * `payload` - Optional JSON payload string
-pub async fn execute(ctx: &AppContext, cli: &Cli, dag_name: &str, payload: Option<&str>) {
+pub async fn execute(
+    orchestrator: &OrchestratorHandle,
+    cli: &Cli,
+    dag_name: &str,
+    payload: Option<&str>,
+) {
     // Configure display based on output format
     let display_config = match cli.output {
         RenderFormat::Json => DisplayConfig::json(),
@@ -44,7 +49,6 @@ pub async fn execute(ctx: &AppContext, cli: &Cli, dag_name: &str, payload: Optio
     // Show startup info
     display.info(&format!("Starting DAG: {}", dag_name));
 
-    let orchestrator = &ctx.orchestrator;
     orchestrator.start();
 
     let execution_id = match orchestrator.schedule(dag_name, payload_value).await {

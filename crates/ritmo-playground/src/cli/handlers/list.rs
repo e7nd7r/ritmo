@@ -4,15 +4,15 @@
 
 use crate::cli::views::{DagInfo, ListOutput};
 use crate::cli::Cli;
-use crate::context::AppContext;
+use crate::context::OrchestratorHandle;
 use crate::render::RenderContext;
 use pergamini_orchestrator::Dag;
 
 /// Execute the list command.
 ///
 /// Lists all registered DAGs with their summary information.
-pub fn execute(ctx: &AppContext, cli: &Cli) {
-    let dags = ctx.orchestrator.list_dags();
+pub fn execute(orchestrator: &OrchestratorHandle, cli: &Cli) {
+    let dags = orchestrator.list_dags();
     let output = build_list_output(dags);
     let render_ctx = RenderContext::new(cli.output, cli.no_color);
     render_ctx.print(&output);

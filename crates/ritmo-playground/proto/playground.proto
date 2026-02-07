@@ -1,0 +1,154 @@
+// Orchestrator Playground gRPC API
+// See DES-008 for full specification
+
+syntax = "proto3";
+
+package playground;
+
+service Orchestrator {
+  // Schedule a DAG for execution
+  rpc ScheduleDAG(ScheduleRequest) returns (ScheduleResponse);
+
+  // Get execution status
+  rpc GetStatus(StatusRequest) returns (StatusResponse);
+
+  // Cancel a running execution
+  rpc CancelExecution(CancelRequest) returns (CancelResponse);
+
+  // Resume a failed execution
+  rpc ResumeExecution(ResumeRequest) returns (ResumeResponse);
+
+  // Stream execution events
+  rpc StreamEvents(StreamRequest) returns (stream Event);
+
+  // List available DAGs
+  rpc ListDAGs(ListDAGsRequest) returns (ListDAGsResponse);
+}
+
+// ============================================================================
+// Schedule
+// ============================================================================
+
+message ScheduleRequest {
+  string dag_name = 1;
+  string payload = 2;  // JSON payload
+}
+
+message ScheduleResponse {
+  string execution_id = 1;
+}
+
+// ============================================================================
+// Status
+// ============================================================================
+
+message StatusRequest {
+  string execution_id = 1;
+}
+
+message StatusResponse {
+  string execution_id = 1;
+  string dag_name = 2;
+  string dag_version = 3;
+  string status = 4;  // Pending, Running, Completed, Failed, Cancelled
+  optional string reason = 5;  // Why failed/cancelled
+  string started_at = 6;
+  optional string completed_at = 7;
+  optional uint64 duration_ms = 8;
+  DagGraph graph = 9;  // Full DAG structure for visualization
+  repeated TaskStatus tasks = 10;
+}
+
+// DAG structure for graph visualization
+message DagGraph {
+  repeated TaskNode nodes = 1;
+  repeated TaskEdge edges = 2;
+}
+
+message TaskNode {
+  string name = 1;
+  bool is_rollback = 2;
+  optional string rollback_for = 3;  // If rollback, which task it's for
+}
+
+message TaskEdge {
+  string from_task = 1;
+  string to_task = 2;
+}
+
+message TaskStatus {
+  string task_execution_id = 1;  // Unique ID for this task execution
+  string name = 2;
+  string status = 3;  // Pending, Running, Completed, Failed, Skipped, Cancelled
+  optional string reason = 4;  // Why failed/skipped/cancelled
+  optional string error = 5;  // Error message if failed
+  optional string error_type = 6;  // Retryable, Fatal, Timeout
+  optional uint64 duration_ms = 7;
+  optional uint32 attempt = 8;  // Current attempt number
+  optional uint32 max_attempts = 9;
+  optional string started_at = 10;
+  optional string completed_at = 11;
+  repeated string dependencies = 12;  // Task names this depends on
+  optional string output_schema = 13;  // JSON schema of output type
+}
+
+// ============================================================================
+// Cancel
+// ============================================================================
+
+message CancelRequest {
+  string execution_id = 1;
+}
+
+message CancelResponse {
+  bool success = 1;
+  optional string message = 2;
+}
+
+// ============================================================================
+// Resume
+// ============================================================================
+
+message ResumeRequest {
+  string execution_id = 1;
+}
+
+message ResumeResponse {
+  bool success = 1;
+  optional string message = 2;
+}
+
+// ============================================================================
+// Events (Streaming)
+// ============================================================================
+
+message StreamRequest {
+  string execution_id = 1;
+}
+
+message Event {
+  string event_type = 1;  // dag_started, dag_completed, task_started, task_completed, etc.
+  string execution_id = 2;
+  optional string task_name = 3;
+  string timestamp = 4;
+  string data = 5;  // JSON payload with event-specific data
+}
+
+// ============================================================================
+// List DAGs
+// ============================================================================
+
+message ListDAGsRequest {
+  // Empty for now, could add filtering later
+}
+
+message ListDAGsResponse {
+  repeated DagInfo dags = 1;
+}
+
+message DagInfo {
+  string name = 1;
+  string version = 2;
+  uint32 task_count = 3;
+  string description = 4;
+}

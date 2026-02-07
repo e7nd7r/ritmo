@@ -1,17 +1,13 @@
-//! Application context for dependency injection.
-//!
-//! Builds and holds the orchestrator based on configuration.
+//! Backend-agnostic orchestrator handle.
 
 use pergamini_orchestrator::{
-    ChannelClientFactory, ChannelServerTransport, InMemoryBackend, LocalExecutor,
-    LocalExecutorConfig, Orchestrator, OrchestratorBuilder, OrchestratorError, PostgresBackend,
-    PostgresConfig,
+    ChannelClientFactory, ChannelServerTransport, Event, InMemoryBackend, LocalExecutor,
+    Orchestrator, OrchestratorError, PostgresBackend,
 };
 use pergamini_orchestrator::{Dag, DagExecution, DagStatus, TaskState};
 use serde_json::Value;
+use tokio::sync::mpsc;
 use uuid::Uuid;
-
-use crate::config::{PlaygroundConfig, StorageConfig};
 
 /// Type alias for the local executor with concrete transport types.
 type LocalExec = LocalExecutor<ChannelServerTransport, ChannelClientFactory>;
@@ -40,6 +36,7 @@ macro_rules! dispatch_async {
 ///
 /// Wraps the generic `Orchestrator<B, E>` variants so handlers don't need
 /// to know which storage backend is in use.
+#[derive(Clone)]
 pub enum OrchestratorHandle {
     /// In-memory storage with local executor.
     InMemory(Orchestrator<InMemoryBackend, LocalExec>),
@@ -56,6 +53,17 @@ impl OrchestratorHandle {
     /// Shutdown the orchestrator gracefully.
     pub async fn shutdown(&self) {
         dispatch_async!(self, shutdown());
+    }
+
+    /// Run the orchestrator until the given shutdown signal completes.
+    pub async fn with_graceful_shutdown<F>(&self, signal: F)
+    where
+        F: std::future::Future<Output = ()> + Send,
+    {
+        match self {
+            OrchestratorHandle::InMemory(o) => o.with_graceful_shutdown(signal).await,
+            OrchestratorHandle::Postgres(o) => o.with_graceful_shutdown(signal).await,
+        }
     }
 
     /// Schedule a DAG for execution.
@@ -107,46 +115,11 @@ impl OrchestratorHandle {
     pub fn list_dags(&self) -> Vec<Dag> {
         dispatch!(self, list_dags())
     }
-}
 
-/// Application context holding configuration and the orchestrator.
-pub struct AppContext {
-    /// The configuration used to build this context.
-    #[allow(dead_code)]
-    pub config: PlaygroundConfig,
-    /// The orchestrator handle (backend-agnostic).
-    pub orchestrator: OrchestratorHandle,
-}
-
-impl AppContext {
-    /// Build the context from configuration.
-    pub async fn from(config: PlaygroundConfig) -> Result<Self, OrchestratorError> {
-        let executor_config =
-            LocalExecutorConfig::default().with_max_concurrency(config.max_parallelism);
-
-        let orchestrator = match &config.storage {
-            StorageConfig::InMemory => {
-                let o = OrchestratorBuilder::new()
-                    .with_memory()
-                    .with_local_executor(executor_config)
-                    .await?
-                    .build();
-                OrchestratorHandle::InMemory(o)
-            }
-            StorageConfig::Postgres { url } => {
-                let o = OrchestratorBuilder::new()
-                    .with_postgres(PostgresConfig::new(url.clone()))
-                    .await?
-                    .with_local_executor(executor_config)
-                    .await?
-                    .build();
-                OrchestratorHandle::Postgres(o)
-            }
-        };
-
-        Ok(Self {
-            config,
-            orchestrator,
-        })
+    /// Take the event receiver, if one was configured.
+    ///
+    /// This can only be called once - subsequent calls return `None`.
+    pub fn take_event_rx(&self) -> Option<mpsc::Receiver<Event>> {
+        dispatch!(self, take_event_rx())
     }
 }

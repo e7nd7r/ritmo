@@ -17,9 +17,20 @@ clap = { version = "4", features = ["derive", "env"] }
 tokio.workspace = true
 tokio-util = "0.7"
 futures.workspace = true
+tokio-stream = "0.1"
 
 # Messaging
 async-nats = "0.38"
+
+# gRPC
+tonic = "0.12"
+prost = "0.13"
+prost-types = "0.13"
+
+# HTTP (health/metrics)
+axum = { version = "0.7", features = ["macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors"] }
 
 # Utilities
 uuid.workspace = true
@@ -50,3 +61,6 @@ colored = "2"
 # Output formatting
 tabled = "0.17"
 termimad = "0.30"
+
+[build-dependencies]
+tonic-build = "0.12"
