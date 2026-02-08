@@ -9,7 +9,7 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, Instrument};
+use tracing::{debug, error, info, warn, Instrument};
 use uuid::Uuid;
 
 use crate::events::Event;
@@ -140,6 +140,24 @@ where
 
         let handle = tokio::spawn(
             async move {
+                // Crash recovery: reset interrupted tasks and fix inconsistencies
+                match inner.scheduler.verify_and_repair().await {
+                    Ok(report) if !report.is_clean() => {
+                        warn!(
+                            interrupted_tasks = report.interrupted_tasks.len(),
+                            progress_mismatches = report.progress_mismatches.len(),
+                            status_corrections = report.status_corrections.len(),
+                            "Repaired state after unclean shutdown"
+                        );
+                    }
+                    Ok(_) => {
+                        info!("State verification: clean");
+                    }
+                    Err(e) => {
+                        error!(error = %e, "State verification failed, continuing anyway");
+                    }
+                }
+
                 loop {
                     if token.is_cancelled() {
                         break;
@@ -160,8 +178,6 @@ where
                             Vec::new()
                         }
                     };
-
-                    let active_dags = executions.len();
 
                     // Tick each execution (dispatch ready tasks, update state)
                     let mut work_done = false;
@@ -187,12 +203,25 @@ where
                         }
                     }
 
-                    // Record tick metrics
+                    // Record tick metrics — re-query after ticking,
+                    // since ticks may have transitioned DAGs to terminal state.
+                    let (pending_dags, running_dags) =
+                        match inner.scheduler.list_non_terminal().await {
+                            Ok(execs) => {
+                                let pending = execs
+                                    .iter()
+                                    .filter(|e| e.status == DagStatus::Pending)
+                                    .count();
+                                (pending, execs.len() - pending)
+                            }
+                            Err(_) => (0, executions.len()),
+                        };
                     let tick_duration = tick_start.elapsed();
-                    inner
-                        .scheduler
-                        .metrics()
-                        .record_tick(tick_duration, active_dags);
+                    inner.scheduler.metrics().record_tick(
+                        tick_duration,
+                        pending_dags,
+                        running_dags,
+                    );
 
                     // Record executor state
                     inner.scheduler.metrics().record_executor_state(

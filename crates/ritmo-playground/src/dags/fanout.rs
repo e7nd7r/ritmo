@@ -20,7 +20,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 #[dag(name = "wide_fanout", version = "1.0")]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, fake::Dummy)]
 pub struct WideFanoutDag {}
 
 // ============================================================================

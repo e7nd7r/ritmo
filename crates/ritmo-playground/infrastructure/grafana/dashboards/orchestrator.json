@@ -65,13 +65,17 @@
       },
       "gridPos": { "h": 8, "w": 8, "x": 16, "y": 1 },
       "id": 3,
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "title": "Active DAGs",
-      "type": "stat",
+      "options": {},
+      "title": "DAGs (Pending / Running)",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "orchestrator_active_dags",
-          "legendFormat": "active"
+          "expr": "orchestrator_pending_dags",
+          "legendFormat": "pending"
+        },
+        {
+          "expr": "orchestrator_running_dags",
+          "legendFormat": "running"
         }
       ]
     },

@@ -1,3 +1,4 @@
+mod bench;
 mod cli;
 mod config;
 mod context;
@@ -139,6 +140,40 @@ async fn main() -> Result<()> {
                 println!("Payload: {}", p);
             }
             todo!("Trigger command not yet implemented")
+        }
+
+        // Bench command (pure gRPC client — no local orchestrator needed)
+        Commands::Bench {
+            dags,
+            rate,
+            duration,
+            scale,
+            noise,
+            burst,
+            host,
+            port,
+            max_parallelism,
+            inputs,
+            live,
+            summary,
+            json,
+        } => {
+            bench::execute(bench::BenchArgs {
+                dags,
+                rate,
+                duration,
+                scale,
+                noise,
+                burst,
+                host,
+                port,
+                max_parallelism,
+                inputs,
+                live,
+                summary,
+                json,
+            })
+            .await?;
         }
 
         // Test suite commands

@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 #[dag(name = "diamond", version = "1.0")]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, fake::Dummy)]
 pub struct DiamondDag {}
 
 // ============================================================================

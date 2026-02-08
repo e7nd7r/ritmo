@@ -20,7 +20,7 @@ use tokio::time::sleep;
 
 /// Data processing DAG with parallel branches and a fan-in join.
 #[dag(name = "data_processing", version = "1.0")]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, fake::Dummy)]
 pub struct DataProcessingDag {}
 
 // ============================================================================

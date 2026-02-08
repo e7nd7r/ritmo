@@ -67,5 +67,10 @@ colored = "2"
 tabled = "0.17"
 termimad = "0.30"
 
+# Bench command
+fake = { version = "4", features = ["derive"] }
+rand = "0.9"
+fast-rich = "0.3"
+
 [build-dependencies]
 tonic-build = "0.12"

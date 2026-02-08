@@ -185,6 +185,64 @@ pub enum Commands {
     },
 
     // ─────────────────────────────────────────────────────────────────────────────
+    // BENCH COMMAND
+    // ─────────────────────────────────────────────────────────────────────────────
+    /// Run load-generation bench against a gRPC server
+    Bench {
+        /// DAG name(s) — each submission picks one at random
+        #[arg(required_unless_present = "inputs")]
+        dags: Vec<String>,
+
+        /// Base submission rate in DAGs/minute
+        #[arg(long, default_value = "10")]
+        rate: f64,
+
+        /// Bench duration (e.g. 1m, 5m, 30m)
+        #[arg(long, default_value = "1m")]
+        duration: String,
+
+        /// Scale function: constant | linear:<peak> | exp:<peak>
+        #[arg(long, default_value = "constant")]
+        scale: String,
+
+        /// Noise function: none | sine:<amp>:<period> | sawtooth:<amp>:<period> | spike:<mult>:<period> | random:<amp>
+        #[arg(long, default_value = "none")]
+        noise: String,
+
+        /// Burst mode: submit N DAGs ASAP, then wait for completion
+        #[arg(long)]
+        burst: Option<u64>,
+
+        /// Server host
+        #[arg(long, default_value = "localhost")]
+        host: String,
+
+        /// Server gRPC port
+        #[arg(long, default_value = "50051")]
+        port: u16,
+
+        /// Concurrent gRPC dispatcher tasks (default: num CPUs)
+        #[arg(long)]
+        max_parallelism: Option<usize>,
+
+        /// JSONL file with {dag, data} entries (overrides positional DAGs)
+        #[arg(long)]
+        inputs: Option<String>,
+
+        /// Print live stats to stderr
+        #[arg(long)]
+        live: bool,
+
+        /// Print summary report at end
+        #[arg(long, default_value = "true")]
+        summary: bool,
+
+        /// Output summary as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────────
     // STRESS/CHAOS COMMANDS
     // ─────────────────────────────────────────────────────────────────────────────
     /// Run stress test (high load)

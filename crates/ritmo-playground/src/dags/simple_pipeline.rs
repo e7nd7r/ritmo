@@ -17,7 +17,7 @@ use tokio::time::sleep;
 /// playground run simple_pipeline
 /// ```
 #[dag(name = "simple_pipeline", version = "1.0")]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, fake::Dummy)]
 pub struct SimplePipelineDag {}
 
 /// First task in the pipeline - initializes the process.

@@ -1,7 +1,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tonic_build::configure()
         .build_server(true)
-        .build_client(false) // Client not needed for playground
+        .build_client(true) // Needed for bench command
         .compile_protos(&["proto/playground.proto"], &["proto"])?;
     Ok(())
 }
