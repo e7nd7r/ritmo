@@ -162,6 +162,19 @@ impl ExecutionBuffer {
     pub fn ready_count(&self) -> usize {
         self.ready.len()
     }
+
+    /// Count owned executions by pending vs non-pending status.
+    ///
+    /// Returns `(pending_count, non_pending_count)`. Used by the tick loop
+    /// to derive metrics without querying the database.
+    pub fn count_by_status(&self) -> (usize, usize) {
+        let pending = self
+            .owned
+            .values()
+            .filter(|e| e.status == DagStatus::Pending)
+            .count();
+        (pending, self.owned.len() - pending)
+    }
 }
 
 #[cfg(test)]

@@ -12,9 +12,13 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn, Instrument};
 use uuid::Uuid;
 
+use chrono::Utc;
+
 use crate::events::Event;
 use crate::executor::Executor;
+use crate::orchestration::DAG_EXECUTIONS_COLLECTION;
 use crate::registry::get_global_registry;
+use crate::scheduler::buffer::OwnedExecution;
 use crate::scheduler::{DagExecution, DagStatus, Scheduler, TaskState};
 use crate::storage::StorageBackend;
 use crate::Dag;
@@ -161,6 +165,12 @@ where
                     }
                 }
 
+                // Get buffer notifier for the select (persists across loop iterations)
+                let buffer_notify = {
+                    let buffer = tick_inner.scheduler.buffer().read().await;
+                    buffer.notifier()
+                };
+
                 loop {
                     if tick_token.is_cancelled() {
                         break;
@@ -168,57 +178,85 @@ where
 
                     let tick_start = std::time::Instant::now();
 
-                    // Drain executor events (task completions, failures, etc.)
+                    // 1. Drain executor events — process_events() automatically
+                    //    marks affected executions as ready in the buffer.
                     if let Err(e) = tick_inner.scheduler.process_events().await {
                         error!(error = %e, "failed to process executor events");
                     }
 
-                    // Discover all non-terminal executions
-                    let executions = match tick_inner.scheduler.list_non_terminal().await {
-                        Ok(execs) => execs,
-                        Err(e) => {
-                            error!(error = %e, "failed to list non-terminal executions");
-                            Vec::new()
-                        }
-                    };
-
-                    // Tick each execution (dispatch ready tasks, update state)
+                    // 2. Poll ready executions from the buffer (oldest first)
                     let mut work_done = false;
-                    for execution in &executions {
+                    loop {
+                        let exec_id = {
+                            let mut buffer = tick_inner.scheduler.buffer().write().await;
+                            buffer.poll()
+                        };
+
+                        let Some(exec_id) = exec_id else { break };
+
                         let tick_span = tracing::debug_span!(
                             "scheduler::tick",
-                            execution_id = %execution.id,
-                            dag_name = %execution.dag_name,
+                            execution_id = %exec_id,
                         );
-                        match async { tick_inner.scheduler.tick(&execution.id).await }
+                        match async { tick_inner.scheduler.tick(&exec_id).await }
                             .instrument(tick_span)
                             .await
                         {
                             Ok(did_work) => work_done |= did_work,
                             Err(e) => {
                                 error!(
-                                    execution_id = %execution.id,
-                                    dag_name = %execution.dag_name,
+                                    execution_id = %exec_id,
                                     error = %e,
                                     "tick failed"
                                 );
                             }
                         }
+
+                        // After tick: check if execution became terminal
+                        match tick_inner.scheduler.get_execution(&exec_id).await {
+                            Ok(Some(exec)) if exec.status.is_terminal() => {
+                                let mut buffer = tick_inner.scheduler.buffer().write().await;
+                                buffer.remove(&exec_id);
+
+                                // Release ownership in storage backend
+                                if let Err(e) = tick_inner
+                                    .scheduler
+                                    .backend()
+                                    .release(DAG_EXECUTIONS_COLLECTION, &exec_id.to_string())
+                                    .await
+                                {
+                                    warn!(
+                                        execution_id = %exec_id,
+                                        error = %e,
+                                        "failed to release execution ownership"
+                                    );
+                                }
+                            }
+                            Ok(Some(exec)) => {
+                                // Update buffer status for accurate metrics
+                                let mut buffer = tick_inner.scheduler.buffer().write().await;
+                                buffer.update_status(&exec_id, exec.status);
+                            }
+                            Ok(None) => {
+                                // Execution disappeared — remove from buffer
+                                let mut buffer = tick_inner.scheduler.buffer().write().await;
+                                buffer.remove(&exec_id);
+                            }
+                            Err(e) => {
+                                warn!(
+                                    execution_id = %exec_id,
+                                    error = %e,
+                                    "failed to check execution status after tick"
+                                );
+                            }
+                        }
                     }
 
-                    // Record tick metrics — re-query after ticking,
-                    // since ticks may have transitioned DAGs to terminal state.
-                    let (pending_dags, running_dags) =
-                        match tick_inner.scheduler.list_non_terminal().await {
-                            Ok(execs) => {
-                                let pending = execs
-                                    .iter()
-                                    .filter(|e| e.status == DagStatus::Pending)
-                                    .count();
-                                (pending, execs.len() - pending)
-                            }
-                            Err(_) => (0, executions.len()),
-                        };
+                    // 3. Record tick metrics from buffer (no DB query needed)
+                    let (pending_dags, running_dags) = {
+                        let buffer = tick_inner.scheduler.buffer().read().await;
+                        buffer.count_by_status()
+                    };
                     let tick_duration = tick_start.elapsed();
                     tick_inner.scheduler.metrics().record_tick(
                         tick_duration,
@@ -237,10 +275,11 @@ where
                         continue;
                     }
 
-                    // Wait for executor events (task completions) or shutdown.
-                    // schedule()/resume() also wake this via the executor's notifier.
+                    // 4. Wait for new work: buffer notifications (from claimer,
+                    //    schedule, resume) or executor events (task completions).
                     tokio::select! {
                         _ = tick_token.cancelled() => break,
+                        _ = buffer_notify.notified() => {},
                         _ = tick_inner.scheduler.executor().events().wait() => {},
                     }
                 }
@@ -378,16 +417,24 @@ where
             .build(&payload_value)
             .map_err(|e| OrchestratorError::DagBuildError(e.to_string()))?;
 
-        // Schedule with the scheduler
+        // Schedule with the scheduler (persists to storage)
         let execution_id = self.inner.scheduler.schedule(&dag).await?;
 
-        // Wake the tick loop so it picks up the new execution immediately
-        self.inner
-            .scheduler
-            .executor()
-            .events()
-            .notifier()
-            .notify_one();
+        // Insert directly into buffer for immediate processing (skip claim cycle).
+        // buffer.insert() internally notifies the tick loop.
+        {
+            let mut buffer = self.inner.scheduler.buffer().write().await;
+            if buffer.available_capacity() > 0 {
+                buffer.insert(
+                    execution_id,
+                    OwnedExecution {
+                        dag_name: dag_name.to_string(),
+                        created_at: Utc::now(),
+                        status: DagStatus::Pending,
+                    },
+                );
+            }
+        }
 
         Ok(execution_id)
     }
@@ -457,13 +504,24 @@ where
         // Prepare execution state for resume (reset failed tasks, set status to Running)
         self.inner.scheduler.resume(&execution_id).await?;
 
-        // Wake the tick loop so it picks up the resumed execution immediately
-        self.inner
-            .scheduler
-            .executor()
-            .events()
-            .notifier()
-            .notify_one();
+        // Mark ready or insert into buffer for immediate processing.
+        // buffer.insert()/mark_ready() internally notifies the tick loop.
+        {
+            let mut buffer = self.inner.scheduler.buffer().write().await;
+            if buffer.contains(&execution_id) {
+                buffer.update_status(&execution_id, DagStatus::Running);
+                buffer.mark_ready(execution_id);
+            } else if buffer.available_capacity() > 0 {
+                buffer.insert(
+                    execution_id,
+                    OwnedExecution {
+                        dag_name: execution.dag_name.clone(),
+                        created_at: execution.created_at,
+                        status: DagStatus::Running,
+                    },
+                );
+            }
+        }
 
         Ok(execution_id)
     }

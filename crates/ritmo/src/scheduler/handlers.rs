@@ -70,6 +70,16 @@ where
             self.handle_event(&event).await?;
         }
 
+        // Mark affected executions as ready in the buffer so the tick loop
+        // picks them up. This also handles events for *other* executions
+        // that arrive during tick()'s internal process_events() calls.
+        if !affected.is_empty() {
+            let mut buffer = self.buffer.write().await;
+            for &exec_id in &affected {
+                buffer.mark_ready(exec_id);
+            }
+        }
+
         Ok(affected)
     }
 
