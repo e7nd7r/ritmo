@@ -141,6 +141,40 @@ pub trait StorageBackend: Send + Sync + 'static {
 
     /// Count documents matching a filter.
     async fn count(&self, collection: &str, filter: &Filter) -> Result<u64, StorageError>;
+
+    /// Claim up to `limit` unowned or expired-lease documents from a collection.
+    ///
+    /// Sets `owner_id` and `lease_until` on claimed documents. Only documents
+    /// matching the filter that have no owner (or an expired lease) are eligible.
+    /// Results are ordered by creation time (oldest first).
+    ///
+    /// This is the foundation for distributed work distribution — multiple
+    /// processes can call `claim` concurrently and each gets a disjoint set.
+    async fn claim<T: DeserializeOwned + Send>(
+        &self,
+        collection: &str,
+        filter: &Filter,
+        owner_id: &str,
+        limit: usize,
+        lease_duration: Duration,
+    ) -> Result<Vec<T>, StorageError>;
+
+    /// Extend lease for all documents owned by this owner in a collection.
+    ///
+    /// Returns the number of leases renewed. Used as a heartbeat to prevent
+    /// owned documents from being reclaimed by other processes.
+    async fn renew(
+        &self,
+        collection: &str,
+        owner_id: &str,
+        lease_duration: Duration,
+    ) -> Result<usize, StorageError>;
+
+    /// Release ownership of a document (clear owner_id and lease_until).
+    ///
+    /// Called when a document reaches terminal state and no longer needs
+    /// to be owned by any process.
+    async fn release(&self, collection: &str, key: &str) -> Result<(), StorageError>;
 }
 
 #[cfg(test)]

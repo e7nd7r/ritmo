@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tokio::sync::{oneshot, RwLock};
@@ -29,8 +30,26 @@ use crate::storage::lock::LockGuard;
 use crate::storage::transaction::{Transaction, TransactionOps};
 use crate::storage::StorageBackend;
 
-/// Type alias for the in-memory data store: Collection → Key → Value (as bytes).
-type DataStore = HashMap<String, HashMap<String, Vec<u8>>>;
+/// A stored document with backend-managed metadata.
+///
+/// All metadata fields (`created_at`, `updated_at`, `owner_id`, `lease_until`)
+/// are managed by the backend, not by application code inside the data payload.
+#[derive(Debug, Clone)]
+struct StoredDocument {
+    /// Serialized document data (application payload).
+    data: Vec<u8>,
+    /// When the document was first created.
+    created_at: DateTime<Utc>,
+    /// When the document was last updated.
+    updated_at: DateTime<Utc>,
+    /// Owner identifier for document-level ownership/leasing.
+    owner_id: Option<String>,
+    /// Lease expiry time. If set, the document is owned until this time.
+    lease_until: Option<DateTime<Utc>>,
+}
+
+/// Type alias for the in-memory data store: Collection → Key → StoredDocument.
+type DataStore = HashMap<String, HashMap<String, StoredDocument>>;
 
 /// In-memory storage backend.
 ///
@@ -107,7 +126,7 @@ impl StorageBackend for InMemoryBackend {
         // Acquire write lock for the duration of the transaction
         let mut data = self.data.write().await;
 
-        // Create transaction ops with mutable reference to data
+        // Create transaction ops with mutable reference to the dereferenced DataStore
         let ops = InMemoryTransactionOps { data: &mut data };
         let tx = Transaction::new(Box::new(ops));
 
@@ -206,11 +225,11 @@ impl StorageBackend for InMemoryBackend {
             return Ok(None);
         };
 
-        let Some(bytes) = collection_data.get(key) else {
+        let Some(doc) = collection_data.get(key) else {
             return Ok(None);
         };
 
-        let value = serde_json::from_slice(bytes)?;
+        let value = serde_json::from_slice(&doc.data)?;
         Ok(Some(value))
     }
 
@@ -221,11 +240,27 @@ impl StorageBackend for InMemoryBackend {
         value: &T,
     ) -> Result<(), StorageError> {
         let bytes = serde_json::to_vec(value)?;
+        let now = Utc::now();
         let mut data = self.data.write().await;
 
-        data.entry(collection.to_string())
-            .or_default()
-            .insert(key.to_string(), bytes);
+        let col = data.entry(collection.to_string()).or_default();
+        if let Some(existing) = col.get_mut(key) {
+            // Update: preserve created_at and ownership fields
+            existing.data = bytes;
+            existing.updated_at = now;
+        } else {
+            // Insert: new document
+            col.insert(
+                key.to_string(),
+                StoredDocument {
+                    data: bytes,
+                    created_at: now,
+                    updated_at: now,
+                    owner_id: None,
+                    lease_until: None,
+                },
+            );
+        }
 
         Ok(())
     }
@@ -252,8 +287,8 @@ impl StorageBackend for InMemoryBackend {
         };
 
         let mut results = Vec::new();
-        for bytes in collection_data.values() {
-            let value: Value = serde_json::from_slice(bytes)?;
+        for doc in collection_data.values() {
+            let value: Value = serde_json::from_slice(&doc.data)?;
             if matches_filter(&value, filter) {
                 let typed: T = serde_json::from_value(value)?;
                 results.push(typed);
@@ -271,8 +306,8 @@ impl StorageBackend for InMemoryBackend {
         };
 
         let mut keys = Vec::new();
-        for (key, bytes) in collection_data {
-            let value: Value = serde_json::from_slice(bytes)?;
+        for (key, doc) in collection_data {
+            let value: Value = serde_json::from_slice(&doc.data)?;
             if matches_filter(&value, filter) {
                 keys.push(key.clone());
             }
@@ -289,8 +324,8 @@ impl StorageBackend for InMemoryBackend {
         };
 
         let mut count = 0u64;
-        for bytes in collection_data.values() {
-            let value: Value = serde_json::from_slice(bytes)?;
+        for doc in collection_data.values() {
+            let value: Value = serde_json::from_slice(&doc.data)?;
             if matches_filter(&value, filter) {
                 count += 1;
             }
@@ -298,11 +333,61 @@ impl StorageBackend for InMemoryBackend {
 
         Ok(count)
     }
+
+    async fn claim<T: DeserializeOwned + Send>(
+        &self,
+        collection: &str,
+        filter: &Filter,
+        _owner_id: &str,
+        limit: usize,
+        _lease_duration: Duration,
+    ) -> Result<Vec<T>, StorageError> {
+        // In-memory: single process, no contention.
+        // Filter + sort by created_at (oldest first) + take limit.
+        let data = self.data.read().await;
+
+        let Some(collection_data) = data.get(collection) else {
+            return Ok(Vec::new());
+        };
+
+        let mut matching: Vec<&StoredDocument> = collection_data
+            .values()
+            .filter(|doc| {
+                let Ok(value) = serde_json::from_slice::<Value>(&doc.data) else {
+                    return false;
+                };
+                matches_filter(&value, filter)
+            })
+            .collect();
+
+        matching.sort_by_key(|doc| doc.created_at);
+
+        matching
+            .into_iter()
+            .take(limit)
+            .map(|doc| serde_json::from_slice(&doc.data).map_err(Into::into))
+            .collect()
+    }
+
+    async fn renew(
+        &self,
+        _collection: &str,
+        _owner_id: &str,
+        _lease_duration: Duration,
+    ) -> Result<usize, StorageError> {
+        // No-op: single process, no leases needed.
+        Ok(0)
+    }
+
+    async fn release(&self, _collection: &str, _key: &str) -> Result<(), StorageError> {
+        // No-op: single process, no ownership to release.
+        Ok(())
+    }
 }
 
 /// Transaction operations for in-memory backend.
 struct InMemoryTransactionOps<'a> {
-    data: &'a mut HashMap<String, HashMap<String, Vec<u8>>>,
+    data: &'a mut DataStore,
 }
 
 #[async_trait]
@@ -316,7 +401,7 @@ impl TransactionOps for InMemoryTransactionOps<'_> {
             return Ok(None);
         };
 
-        Ok(collection_data.get(key).cloned())
+        Ok(collection_data.get(key).map(|doc| doc.data.clone()))
     }
 
     async fn set_raw(
@@ -325,10 +410,24 @@ impl TransactionOps for InMemoryTransactionOps<'_> {
         key: &str,
         value: &[u8],
     ) -> Result<(), StorageError> {
-        self.data
-            .entry(collection.to_string())
-            .or_default()
-            .insert(key.to_string(), value.to_vec());
+        let now = Utc::now();
+        let col = self.data.entry(collection.to_string()).or_default();
+
+        if let Some(existing) = col.get_mut(key) {
+            existing.data = value.to_vec();
+            existing.updated_at = now;
+        } else {
+            col.insert(
+                key.to_string(),
+                StoredDocument {
+                    data: value.to_vec(),
+                    created_at: now,
+                    updated_at: now,
+                    owner_id: None,
+                    lease_until: None,
+                },
+            );
+        }
 
         Ok(())
     }
@@ -351,10 +450,10 @@ impl TransactionOps for InMemoryTransactionOps<'_> {
         };
 
         let mut results = Vec::new();
-        for bytes in collection_data.values() {
-            let value: Value = serde_json::from_slice(bytes)?;
+        for doc in collection_data.values() {
+            let value: Value = serde_json::from_slice(&doc.data)?;
             if matches_filter(&value, filter) {
-                results.push(bytes.clone());
+                results.push(doc.data.clone());
             }
         }
 
@@ -371,8 +470,8 @@ impl TransactionOps for InMemoryTransactionOps<'_> {
         };
 
         let mut keys = Vec::new();
-        for (key, bytes) in collection_data.iter() {
-            let value: Value = serde_json::from_slice(bytes)?;
+        for (key, doc) in collection_data.iter() {
+            let value: Value = serde_json::from_slice(&doc.data)?;
             if matches_filter(&value, filter) {
                 keys.push(key.clone());
             }
@@ -387,8 +486,8 @@ impl TransactionOps for InMemoryTransactionOps<'_> {
         };
 
         let mut count = 0u64;
-        for bytes in collection_data.values() {
-            let value: Value = serde_json::from_slice(bytes)?;
+        for doc in collection_data.values() {
+            let value: Value = serde_json::from_slice(&doc.data)?;
             if matches_filter(&value, filter) {
                 count += 1;
             }
@@ -1047,5 +1146,177 @@ mod tests {
     fn test_backend_is_send_sync() {
         fn assert_send_sync<T: Send + Sync + 'static>() {}
         assert_send_sync::<InMemoryBackend>();
+    }
+
+    #[tokio::test]
+    async fn test_claim_returns_matching_documents() {
+        let backend = InMemoryBackend::new();
+
+        backend
+            .set("tasks", "task-1", &json!({"status": "pending"}))
+            .await
+            .unwrap();
+        backend
+            .set("tasks", "task-2", &json!({"status": "pending"}))
+            .await
+            .unwrap();
+        backend
+            .set("tasks", "task-3", &json!({"status": "running"}))
+            .await
+            .unwrap();
+
+        let claimed: Vec<Value> = backend
+            .claim(
+                "tasks",
+                &Filter::eq("status", "pending"),
+                "worker-1",
+                10,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(claimed.len(), 2);
+        for doc in &claimed {
+            assert_eq!(doc["status"], "pending");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_claim_respects_limit() {
+        let backend = InMemoryBackend::new();
+
+        for i in 0..5 {
+            backend
+                .set("tasks", &format!("task-{i}"), &json!({"status": "pending"}))
+                .await
+                .unwrap();
+        }
+
+        let claimed: Vec<Value> = backend
+            .claim(
+                "tasks",
+                &Filter::eq("status", "pending"),
+                "worker-1",
+                2,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(claimed.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_claim_empty_collection() {
+        let backend = InMemoryBackend::new();
+
+        let claimed: Vec<Value> = backend
+            .claim(
+                "tasks",
+                &Filter::All,
+                "worker-1",
+                10,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+
+        assert!(claimed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_claim_orders_by_created_at() {
+        let backend = InMemoryBackend::new();
+
+        // Insert in order — created_at increases with each insert
+        backend
+            .set("tasks", "task-a", &json!({"order": 1}))
+            .await
+            .unwrap();
+        // Small delay to ensure different timestamps
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        backend
+            .set("tasks", "task-b", &json!({"order": 2}))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        backend
+            .set("tasks", "task-c", &json!({"order": 3}))
+            .await
+            .unwrap();
+
+        let claimed: Vec<Value> = backend
+            .claim(
+                "tasks",
+                &Filter::All,
+                "worker-1",
+                2,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(claimed.len(), 2);
+        assert_eq!(claimed[0]["order"], 1);
+        assert_eq!(claimed[1]["order"], 2);
+    }
+
+    #[tokio::test]
+    async fn test_renew_returns_zero() {
+        let backend = InMemoryBackend::new();
+
+        // In-memory renew is a no-op, always returns 0
+        let renewed = backend
+            .renew("tasks", "worker-1", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(renewed, 0);
+    }
+
+    #[tokio::test]
+    async fn test_release_is_noop() {
+        let backend = InMemoryBackend::new();
+
+        backend
+            .set("tasks", "task-1", &json!({"status": "done"}))
+            .await
+            .unwrap();
+
+        // Release should succeed without error
+        backend.release("tasks", "task-1").await.unwrap();
+
+        // Document should still be readable
+        let doc: Option<Value> = backend.get("tasks", "task-1").await.unwrap();
+        assert_eq!(doc, Some(json!({"status": "done"})));
+    }
+
+    #[tokio::test]
+    async fn test_set_preserves_created_at_on_update() {
+        let backend = InMemoryBackend::new();
+
+        backend
+            .set("tasks", "task-1", &json!({"version": 1}))
+            .await
+            .unwrap();
+
+        // Read the internal created_at
+        let created_at = {
+            let data = backend.data.read().await;
+            data["tasks"]["task-1"].created_at
+        };
+
+        tokio::time::sleep(Duration::from_millis(5)).await;
+
+        // Update the same key
+        backend
+            .set("tasks", "task-1", &json!({"version": 2}))
+            .await
+            .unwrap();
+
+        let data = backend.data.read().await;
+        let doc = &data["tasks"]["task-1"];
+        assert_eq!(doc.created_at, created_at);
+        assert!(doc.updated_at > created_at);
     }
 }

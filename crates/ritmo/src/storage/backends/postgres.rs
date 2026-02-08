@@ -359,6 +359,118 @@ impl StorageBackend for PostgresBackend {
         let count: i64 = rows.first().map(|r| r.get("count")).unwrap_or(0);
         Ok(count as u64)
     }
+
+    async fn claim<T: DeserializeOwned + Send>(
+        &self,
+        collection: &str,
+        filter: &Filter,
+        owner_id: &str,
+        limit: usize,
+        lease_duration: Duration,
+    ) -> Result<Vec<T>, StorageError> {
+        // Parameter indices for claim query:
+        // $1 = owner_id, $2 = lease_duration (seconds), $3 = collection, $4 = limit
+        // Filter params start at $5+
+        let mut params = Vec::new();
+        let filter_clause = filter_to_sql_inner(filter, &mut params, 5);
+        let filter_sql = if filter_clause.is_empty() {
+            String::new()
+        } else {
+            format!(" AND {}", filter_clause)
+        };
+
+        let query = format!(
+            r#"
+            UPDATE orchestrator.documents
+            SET owner_id = $1,
+                lease_until = NOW() + ($2::text || ' seconds')::interval,
+                updated_at = NOW()
+            WHERE (collection, key) IN (
+                SELECT collection, key FROM orchestrator.documents
+                WHERE collection = $3
+                  AND (owner_id IS NULL OR lease_until < NOW())
+                  {filter_sql}
+                ORDER BY created_at
+                LIMIT $4
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING data
+            "#,
+        );
+
+        let mut query_builder = sqlx::query(&query)
+            .bind(owner_id)
+            .bind(lease_duration.as_secs() as i64)
+            .bind(collection)
+            .bind(limit as i64);
+
+        for param in &params {
+            query_builder = match param {
+                SqlParam::Json(v) => query_builder.bind(json_to_text(v)),
+                SqlParam::JsonArray(arr) => {
+                    let json = Value::Array(arr.clone());
+                    query_builder.bind(json)
+                }
+            };
+        }
+
+        let rows = query_builder
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let data: Value = row.get("data");
+            let value = serde_json::from_value(data)?;
+            results.push(value);
+        }
+
+        Ok(results)
+    }
+
+    async fn renew(
+        &self,
+        collection: &str,
+        owner_id: &str,
+        lease_duration: Duration,
+    ) -> Result<usize, StorageError> {
+        let result = sqlx::query(
+            r#"
+            UPDATE orchestrator.documents
+            SET lease_until = NOW() + ($1::text || ' seconds')::interval,
+                updated_at = NOW()
+            WHERE collection = $2 AND owner_id = $3
+            "#,
+        )
+        .bind(lease_duration.as_secs() as i64)
+        .bind(collection)
+        .bind(owner_id)
+        .execute(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+
+        Ok(result.rows_affected() as usize)
+    }
+
+    async fn release(&self, collection: &str, key: &str) -> Result<(), StorageError> {
+        sqlx::query(
+            r#"
+            UPDATE orchestrator.documents
+            SET owner_id = NULL,
+                lease_until = NULL,
+                updated_at = NOW()
+            WHERE collection = $1 AND key = $2
+            "#,
+        )
+        .bind(collection)
+        .bind(key)
+        .execute(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+
+        Ok(())
+    }
 }
 
 /// Transaction operations for PostgreSQL.
