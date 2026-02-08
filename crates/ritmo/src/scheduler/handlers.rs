@@ -43,31 +43,34 @@ where
     ///
     /// # Returns
     ///
-    /// The number of events processed.
+    /// A deduplicated list of execution IDs affected by the processed events.
+    /// The tick loop uses this to know which executions need re-evaluation.
     ///
     /// # Example
     ///
     /// ```ignore
     /// // In the main execution loop
     /// loop {
-    ///     scheduler.tick(&execution_id).await?;
-    ///     scheduler.process_events().await?;
-    ///
-    ///     if execution.status.is_terminal() {
-    ///         break;
+    ///     let affected = scheduler.process_events().await?;
+    ///     for exec_id in &affected {
+    ///         scheduler.tick(exec_id).await?;
     ///     }
     /// }
     /// ```
-    pub async fn process_events(&self) -> DagResult<usize> {
+    pub async fn process_events(&self) -> DagResult<Vec<ExecutionId>> {
         let event_rx = self.executor.events();
-        let mut count = 0;
+        let mut affected = Vec::new();
 
         while let Some(event) = event_rx.try_recv() {
+            if let Some(exec_id) = event.execution_id() {
+                if !affected.contains(&exec_id) {
+                    affected.push(exec_id);
+                }
+            }
             self.handle_event(&event).await?;
-            count += 1;
         }
 
-        Ok(count)
+        Ok(affected)
     }
 
     /// Handle a single event from the Executor.
@@ -610,14 +613,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_process_events_returns_zero_when_empty() {
+    async fn test_process_events_returns_empty_when_no_events() {
         let backend = InMemoryBackend::new();
         let executor = create_test_executor().await;
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
 
         // Process events with no events in queue
-        let count = scheduler.process_events().await.unwrap();
-        assert_eq!(count, 0);
+        let affected = scheduler.process_events().await.unwrap();
+        assert!(affected.is_empty());
     }
 
     #[tokio::test]
