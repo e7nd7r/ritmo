@@ -71,6 +71,7 @@ mod config;
 mod error;
 mod execution;
 mod handlers;
+mod loops;
 mod messages;
 mod queries;
 mod recovery;
@@ -160,6 +161,13 @@ pub struct Scheduler<B: StorageBackend, E: Executor> {
     /// Metrics recorder for emitting counters, gauges, and histograms.
     metrics: MetricsRecorder,
 
+    /// Unique owner identifier for distributed scheduling.
+    ///
+    /// Each Scheduler instance gets a UUID v7, used as the `owner_id`
+    /// when claiming executions from the storage backend. Other processes
+    /// can reclaim executions whose lease has expired.
+    owner_id: String,
+
     /// Execution buffer for event-driven scheduling.
     ///
     /// Shared via `Arc<RwLock<>>` because the claimer, heartbeat, and tick
@@ -193,6 +201,7 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
             config,
             message_tx: None,
             metrics: MetricsRecorder::default(),
+            owner_id: Uuid::now_v7().to_string(),
         }
     }
 
@@ -214,6 +223,7 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
             config: self.config,
             message_tx: self.message_tx,
             metrics: self.metrics,
+            owner_id: self.owner_id,
         }
     }
 
@@ -309,6 +319,11 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
     /// Check if a message sender is configured.
     pub fn has_message_sender(&self) -> bool {
         self.message_tx.is_some()
+    }
+
+    /// Get the owner identifier for distributed scheduling.
+    pub fn owner_id(&self) -> &str {
+        &self.owner_id
     }
 
     /// Get a reference to the execution buffer.

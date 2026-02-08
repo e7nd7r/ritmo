@@ -35,8 +35,8 @@ where
     scheduler: Scheduler<B, E>,
     /// Token for signaling graceful shutdown.
     cancellation_token: CancellationToken,
-    /// Handle to the tick loop task (set after start()).
-    handle: Mutex<Option<JoinHandle<()>>>,
+    /// Handles to background tasks: tick loop, claimer, heartbeat.
+    handles: Mutex<Vec<JoinHandle<()>>>,
     /// Optional event receiver for message channel.
     event_rx: Mutex<Option<mpsc::Receiver<Event>>>,
 }
@@ -112,7 +112,7 @@ where
             inner: Arc::new(OrchestratorInner {
                 scheduler,
                 cancellation_token: CancellationToken::new(),
-                handle: Mutex::new(None),
+                handles: Mutex::new(Vec::new()),
                 event_rx: Mutex::new(event_rx),
             }),
         }
@@ -138,10 +138,13 @@ where
         let inner = Arc::clone(&self.inner);
         let token = inner.cancellation_token.clone();
 
-        let handle = tokio::spawn(
+        // --- Tick loop task ---
+        let tick_inner = Arc::clone(&inner);
+        let tick_token = token.clone();
+        let tick_handle = tokio::spawn(
             async move {
                 // Crash recovery: reset interrupted tasks and fix inconsistencies
-                match inner.scheduler.verify_and_repair().await {
+                match tick_inner.scheduler.verify_and_repair().await {
                     Ok(report) if !report.is_clean() => {
                         warn!(
                             interrupted_tasks = report.interrupted_tasks.len(),
@@ -159,19 +162,19 @@ where
                 }
 
                 loop {
-                    if token.is_cancelled() {
+                    if tick_token.is_cancelled() {
                         break;
                     }
 
                     let tick_start = std::time::Instant::now();
 
                     // Drain executor events (task completions, failures, etc.)
-                    if let Err(e) = inner.scheduler.process_events().await {
+                    if let Err(e) = tick_inner.scheduler.process_events().await {
                         error!(error = %e, "failed to process executor events");
                     }
 
                     // Discover all non-terminal executions
-                    let executions = match inner.scheduler.list_non_terminal().await {
+                    let executions = match tick_inner.scheduler.list_non_terminal().await {
                         Ok(execs) => execs,
                         Err(e) => {
                             error!(error = %e, "failed to list non-terminal executions");
@@ -187,7 +190,7 @@ where
                             execution_id = %execution.id,
                             dag_name = %execution.dag_name,
                         );
-                        match async { inner.scheduler.tick(&execution.id).await }
+                        match async { tick_inner.scheduler.tick(&execution.id).await }
                             .instrument(tick_span)
                             .await
                         {
@@ -206,7 +209,7 @@ where
                     // Record tick metrics — re-query after ticking,
                     // since ticks may have transitioned DAGs to terminal state.
                     let (pending_dags, running_dags) =
-                        match inner.scheduler.list_non_terminal().await {
+                        match tick_inner.scheduler.list_non_terminal().await {
                             Ok(execs) => {
                                 let pending = execs
                                     .iter()
@@ -217,16 +220,16 @@ where
                             Err(_) => (0, executions.len()),
                         };
                     let tick_duration = tick_start.elapsed();
-                    inner.scheduler.metrics().record_tick(
+                    tick_inner.scheduler.metrics().record_tick(
                         tick_duration,
                         pending_dags,
                         running_dags,
                     );
 
                     // Record executor state
-                    inner.scheduler.metrics().record_executor_state(
-                        inner.scheduler.executor().running_count(),
-                        inner.scheduler.executor().max_concurrency(),
+                    tick_inner.scheduler.metrics().record_executor_state(
+                        tick_inner.scheduler.executor().running_count(),
+                        tick_inner.scheduler.executor().max_concurrency(),
                     );
 
                     // If work was done, loop immediately — more may be available
@@ -237,8 +240,8 @@ where
                     // Wait for executor events (task completions) or shutdown.
                     // schedule()/resume() also wake this via the executor's notifier.
                     tokio::select! {
-                        _ = token.cancelled() => break,
-                        _ = inner.scheduler.executor().events().wait() => {},
+                        _ = tick_token.cancelled() => break,
+                        _ = tick_inner.scheduler.executor().events().wait() => {},
                     }
                 }
 
@@ -247,11 +250,39 @@ where
             .instrument(tracing::info_span!("orchestrator::tick_loop")),
         );
 
-        let mut guard = self.inner.handle.lock().expect("handle mutex poisoned");
-        if guard.is_some() {
+        // --- Claimer loop task ---
+        let claimer_inner = Arc::clone(&inner);
+        let claimer_token = token.clone();
+        let claimer_handle = tokio::spawn(
+            async move {
+                claimer_inner
+                    .scheduler
+                    .run_claimer_loop(claimer_token)
+                    .await;
+            }
+            .instrument(tracing::info_span!("orchestrator::claimer_loop")),
+        );
+
+        // --- Heartbeat loop task ---
+        let heartbeat_inner = Arc::clone(&inner);
+        let heartbeat_token = token;
+        let heartbeat_handle = tokio::spawn(
+            async move {
+                heartbeat_inner
+                    .scheduler
+                    .run_heartbeat_loop(heartbeat_token)
+                    .await;
+            }
+            .instrument(tracing::info_span!("orchestrator::heartbeat_loop")),
+        );
+
+        let mut guard = self.inner.handles.lock().expect("handles mutex poisoned");
+        if !guard.is_empty() {
             panic!("Orchestrator is already running");
         }
-        *guard = Some(handle);
+        guard.push(tick_handle);
+        guard.push(claimer_handle);
+        guard.push(heartbeat_handle);
     }
 
     /// Shutdown the orchestrator gracefully.
@@ -264,21 +295,21 @@ where
         // Signal cancellation
         self.inner.cancellation_token.cancel();
 
-        // Take and await the handle
-        let handle = {
-            let mut guard = self.inner.handle.lock().expect("handle mutex poisoned");
-            guard.take()
+        // Take and await all handles (tick loop, claimer, heartbeat)
+        let handles = {
+            let mut guard = self.inner.handles.lock().expect("handles mutex poisoned");
+            std::mem::take(&mut *guard)
         };
 
-        if let Some(handle) = handle {
+        for handle in handles {
             let _ = handle.await;
         }
     }
 
     /// Check if the orchestrator is currently running.
     pub fn is_running(&self) -> bool {
-        let guard = self.inner.handle.lock().expect("handle mutex poisoned");
-        guard.is_some()
+        let guard = self.inner.handles.lock().expect("handles mutex poisoned");
+        !guard.is_empty()
     }
 
     /// Run the orchestrator until the given shutdown signal completes.
