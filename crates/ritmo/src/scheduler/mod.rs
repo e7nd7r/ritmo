@@ -65,6 +65,7 @@
 //! while scheduler.tick(&execution_id).await? {}
 //! ```
 
+pub mod buffer;
 mod cancellation;
 mod config;
 mod error;
@@ -80,13 +81,16 @@ pub use error::{DagResult, SchedulerError};
 // Re-export state types used by the public API
 pub use crate::state::{DagExecution, DagStatus, TaskState, TaskStatus};
 
-use tokio::sync::mpsc;
+use std::sync::Arc;
+
+use tokio::sync::{mpsc, RwLock};
 use uuid::Uuid;
 
 use crate::events::Event;
 use crate::executor::Executor;
 use crate::metrics::MetricsRecorder;
 use crate::storage::StorageBackend;
+use buffer::ExecutionBuffer;
 
 /// Unique identifier for a DAG execution.
 ///
@@ -155,6 +159,12 @@ pub struct Scheduler<B: StorageBackend, E: Executor> {
 
     /// Metrics recorder for emitting counters, gauges, and histograms.
     metrics: MetricsRecorder,
+
+    /// Execution buffer for event-driven scheduling.
+    ///
+    /// Shared via `Arc<RwLock<>>` because the claimer, heartbeat, and tick
+    /// loops all access it concurrently.
+    buffer: Arc<RwLock<ExecutionBuffer>>,
 }
 
 impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
@@ -175,9 +185,11 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
     /// let scheduler = Scheduler::new(backend, executor, config);
     /// ```
     pub fn new(backend: B, executor: E, config: SchedulerConfig) -> Self {
+        let buffer = ExecutionBuffer::new(&config.buffer);
         Self {
             backend,
             executor,
+            buffer: Arc::new(RwLock::new(buffer)),
             config,
             message_tx: None,
             metrics: MetricsRecorder::default(),
@@ -198,6 +210,7 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
         Scheduler {
             backend: self.backend,
             executor,
+            buffer: self.buffer,
             config: self.config,
             message_tx: self.message_tx,
             metrics: self.metrics,
@@ -296,6 +309,11 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
     /// Check if a message sender is configured.
     pub fn has_message_sender(&self) -> bool {
         self.message_tx.is_some()
+    }
+
+    /// Get a reference to the execution buffer.
+    pub fn buffer(&self) -> &Arc<RwLock<ExecutionBuffer>> {
+        &self.buffer
     }
 }
 

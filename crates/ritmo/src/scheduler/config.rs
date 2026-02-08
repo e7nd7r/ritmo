@@ -44,6 +44,12 @@ pub struct SchedulerConfig {
     ///
     /// Defaults to 5 seconds.
     pub cancellation_grace_period: Duration,
+
+    /// Execution buffer configuration.
+    ///
+    /// Controls how the scheduler claims, owns, and processes DAG executions
+    /// in the event-driven model.
+    pub buffer: BufferConfig,
 }
 
 impl Default for SchedulerConfig {
@@ -52,6 +58,7 @@ impl Default for SchedulerConfig {
             max_parallelism: 4,
             dag_retry: DagRetryConfig::default(),
             cancellation_grace_period: Duration::from_secs(5),
+            buffer: BufferConfig::default(),
         }
     }
 }
@@ -85,6 +92,12 @@ impl SchedulerConfig {
     /// forcefully terminating running tasks.
     pub fn with_cancellation_grace_period(mut self, duration: Duration) -> Self {
         self.cancellation_grace_period = duration;
+        self
+    }
+
+    /// Set the execution buffer configuration.
+    pub fn with_buffer(mut self, buffer: BufferConfig) -> Self {
+        self.buffer = buffer;
         self
     }
 }
@@ -172,6 +185,103 @@ impl DagRetryConfig {
     }
 }
 
+/// Configuration for the execution buffer.
+///
+/// Controls how the scheduler claims, owns, and processes DAG executions.
+/// These settings affect both single-process and multi-process deployments.
+///
+/// # Example
+///
+/// ```ignore
+/// use pergamini_orchestrator::scheduler::BufferConfig;
+/// use std::time::Duration;
+///
+/// let config = BufferConfig::default()
+///     .with_max_size(1000)
+///     .with_lease_ttl(Duration::from_secs(60));
+/// ```
+#[derive(Debug, Clone)]
+pub struct BufferConfig {
+    /// Maximum number of executions to own concurrently.
+    ///
+    /// The scheduler will not claim more executions from the database
+    /// once this limit is reached. Higher values increase throughput
+    /// but use more memory.
+    ///
+    /// Defaults to 500.
+    pub max_size: usize,
+
+    /// How often the claimer checks for new work in the database.
+    ///
+    /// Lower values reduce latency for new submissions but increase
+    /// database query frequency.
+    ///
+    /// Defaults to 5 seconds.
+    pub claim_interval: Duration,
+
+    /// Lease duration for owned executions.
+    ///
+    /// If a process crashes, its owned executions become reclaimable
+    /// after this duration. Must be greater than `heartbeat_interval`.
+    ///
+    /// Defaults to 30 seconds.
+    pub lease_ttl: Duration,
+
+    /// How often to renew leases for owned executions.
+    ///
+    /// Must be less than `lease_ttl` to prevent premature reclaiming.
+    ///
+    /// Defaults to 10 seconds.
+    pub heartbeat_interval: Duration,
+}
+
+impl Default for BufferConfig {
+    fn default() -> Self {
+        Self {
+            max_size: 500,
+            claim_interval: Duration::from_secs(5),
+            lease_ttl: Duration::from_secs(30),
+            heartbeat_interval: Duration::from_secs(10),
+        }
+    }
+}
+
+impl BufferConfig {
+    /// Create a new configuration with default values.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the maximum buffer size.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `max_size` is 0.
+    pub fn with_max_size(mut self, max_size: usize) -> Self {
+        assert!(max_size > 0, "max_size must be at least 1");
+        self.max_size = max_size;
+        self
+    }
+
+    /// Set the claim interval.
+    pub fn with_claim_interval(mut self, interval: Duration) -> Self {
+        self.claim_interval = interval;
+        self
+    }
+
+    /// Set the lease TTL.
+    pub fn with_lease_ttl(mut self, ttl: Duration) -> Self {
+        self.lease_ttl = ttl;
+        self
+    }
+
+    /// Set the heartbeat interval.
+    pub fn with_heartbeat_interval(mut self, interval: Duration) -> Self {
+        self.heartbeat_interval = interval;
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +335,41 @@ mod tests {
     #[should_panic(expected = "max_attempts must be at least 1")]
     fn test_dag_retry_config_zero_attempts_panics() {
         DagRetryConfig::new().with_max_attempts(0);
+    }
+
+    #[test]
+    fn test_buffer_config_default() {
+        let config = BufferConfig::default();
+        assert_eq!(config.max_size, 500);
+        assert_eq!(config.claim_interval, Duration::from_secs(5));
+        assert_eq!(config.lease_ttl, Duration::from_secs(30));
+        assert_eq!(config.heartbeat_interval, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn test_buffer_config_builder() {
+        let config = BufferConfig::new()
+            .with_max_size(1000)
+            .with_claim_interval(Duration::from_secs(2))
+            .with_lease_ttl(Duration::from_secs(60))
+            .with_heartbeat_interval(Duration::from_secs(20));
+
+        assert_eq!(config.max_size, 1000);
+        assert_eq!(config.claim_interval, Duration::from_secs(2));
+        assert_eq!(config.lease_ttl, Duration::from_secs(60));
+        assert_eq!(config.heartbeat_interval, Duration::from_secs(20));
+    }
+
+    #[test]
+    #[should_panic(expected = "max_size must be at least 1")]
+    fn test_buffer_config_zero_size_panics() {
+        BufferConfig::new().with_max_size(0);
+    }
+
+    #[test]
+    fn test_scheduler_config_with_buffer() {
+        let config = SchedulerConfig::new().with_buffer(BufferConfig::new().with_max_size(100));
+
+        assert_eq!(config.buffer.max_size, 100);
     }
 }
