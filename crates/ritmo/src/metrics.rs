@@ -44,15 +44,14 @@ impl MetricsRecorder {
         format!("{}.{}", self.prefix, metric)
     }
 
-    /// Record a scheduler tick.
-    pub fn record_tick(
-        &self,
-        duration: std::time::Duration,
-        pending_dags: usize,
-        running_dags: usize,
-    ) {
+    /// Record a scheduler tick (performance only — duration and count).
+    pub fn record_tick(&self, duration: std::time::Duration) {
         histogram!(self.name("tick.duration_seconds")).record(duration.as_secs_f64());
         counter!(self.name("tick.total")).increment(1);
+    }
+
+    /// Record global DAG backlog from DB counts (called by claimer loop).
+    pub fn record_backlog(&self, pending_dags: usize, running_dags: usize) {
         gauge!(self.name("pending_dags")).set(pending_dags as f64);
         gauge!(self.name("running_dags")).set(running_dags as f64);
     }
@@ -153,7 +152,8 @@ mod tests {
     fn test_metrics_do_not_panic_without_recorder() {
         // Without a recorder installed, all metric calls should be no-ops
         let metrics = MetricsRecorder::default();
-        metrics.record_tick(Duration::from_millis(50), 1, 2);
+        metrics.record_tick(Duration::from_millis(50));
+        metrics.record_backlog(1, 2);
         metrics.record_dag_started("test_dag");
         metrics.record_dag_completed("test_dag", Duration::from_secs(1));
         metrics.record_dag_failed("test_dag");

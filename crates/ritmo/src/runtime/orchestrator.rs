@@ -187,6 +187,16 @@ where
                     // 2. Poll ready executions from the buffer (oldest first)
                     let mut work_done = false;
                     loop {
+                        // Skip polling when the executor is saturated — ticking
+                        // more executions would just hit "at capacity" and waste
+                        // DB queries. Ready entries stay in the buffer until a
+                        // task completion frees a slot and wakes us via select!.
+                        if tick_inner.scheduler.executor().running_count()
+                            >= tick_inner.scheduler.executor().max_concurrency()
+                        {
+                            break;
+                        }
+
                         let exec_id = {
                             let mut buffer = tick_inner.scheduler.buffer().write().await;
                             buffer.poll()
@@ -252,17 +262,12 @@ where
                         }
                     }
 
-                    // 3. Record tick metrics from buffer (no DB query needed)
-                    let (pending_dags, running_dags) = {
-                        let buffer = tick_inner.scheduler.buffer().read().await;
-                        buffer.count_by_status()
-                    };
-                    let tick_duration = tick_start.elapsed();
-                    tick_inner.scheduler.metrics().record_tick(
-                        tick_duration,
-                        pending_dags,
-                        running_dags,
-                    );
+                    // 3. Record tick performance metrics (backlog gauges are
+                    //    updated by the claimer loop from DB counts).
+                    tick_inner
+                        .scheduler
+                        .metrics()
+                        .record_tick(tick_start.elapsed());
 
                     // Record executor state
                     tick_inner.scheduler.metrics().record_executor_state(

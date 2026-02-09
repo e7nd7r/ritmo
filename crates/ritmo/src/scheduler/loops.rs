@@ -88,6 +88,33 @@ impl<B: StorageBackend, E: Executor> super::Scheduler<B, E> {
         Ok(renewed)
     }
 
+    /// Count pending and running executions in the database.
+    ///
+    /// Two cheap `COUNT(*)` queries — used by the claimer loop to record
+    /// global backlog metrics without fetching rows.
+    async fn count_backlog(&self) -> DagResult<(usize, usize)> {
+        let pending = self
+            .backend
+            .count(DAG_EXECUTIONS_COLLECTION, &Filter::eq("status", "pending"))
+            .await
+            .map_err(SchedulerError::Storage)? as usize;
+
+        let running = self
+            .backend
+            .count(
+                DAG_EXECUTIONS_COLLECTION,
+                &Filter::or(vec![
+                    Filter::eq("status", "running"),
+                    Filter::eq("status", "rolling_back"),
+                    Filter::eq("status", "cancelling"),
+                ]),
+            )
+            .await
+            .map_err(SchedulerError::Storage)? as usize;
+
+        Ok((pending, running))
+    }
+
     // ========================================================================
     // Full loops (spawned as background tasks)
     // ========================================================================
@@ -117,6 +144,16 @@ impl<B: StorageBackend, E: Executor> super::Scheduler<B, E> {
                 Ok(_) => {}
                 Err(e) => {
                     warn!(error = %e, "claimer tick failed");
+                }
+            }
+
+            // Record global backlog metrics from DB (cheap COUNT queries)
+            match self.count_backlog().await {
+                Ok((pending, running)) => {
+                    self.metrics.record_backlog(pending, running);
+                }
+                Err(e) => {
+                    warn!(error = %e, "backlog count query failed");
                 }
             }
         }

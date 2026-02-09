@@ -411,6 +411,7 @@ impl StorageBackend for PostgresBackend {
                     let json = Value::Array(arr.clone());
                     query_builder.bind(json)
                 }
+                SqlParam::Jsonb(v) => query_builder.bind(v.clone()),
             };
         }
 
@@ -626,6 +627,8 @@ enum SqlParam {
     Json(Value),
     /// JSON array for IN queries
     JsonArray(Vec<Value>),
+    /// JSONB object for containment (@>) queries — uses GIN index
+    Jsonb(Value),
 }
 
 /// Convert a Filter to a SQL WHERE clause fragment and parameters.
@@ -647,8 +650,9 @@ fn filter_to_sql_inner(filter: &Filter, params: &mut Vec<SqlParam>, param_offset
 
         Filter::Eq(field, value) => {
             let param_idx = param_offset + params.len();
-            params.push(SqlParam::Json(value.clone()));
-            format!("data->>'{field}' = ${param_idx}::text")
+            let obj = serde_json::json!({ field: value });
+            params.push(SqlParam::Jsonb(obj));
+            format!("data @> ${param_idx}::jsonb")
         }
 
         Filter::Ne(field, value) => {
@@ -789,6 +793,7 @@ async fn execute_query_with_params(
                 let json = Value::Array(arr.clone());
                 query_builder.bind(json)
             }
+            SqlParam::Jsonb(v) => query_builder.bind(v.clone()),
         };
     }
 
@@ -814,6 +819,7 @@ async fn execute_query_with_params_tx(
                 let json = Value::Array(arr.clone());
                 query_builder.bind(json)
             }
+            SqlParam::Jsonb(v) => query_builder.bind(v.clone()),
         };
     }
 
@@ -848,7 +854,7 @@ mod tests {
     #[test]
     fn test_filter_to_sql_eq() {
         let (clause, params) = filter_to_sql(&Filter::eq("status", "pending"));
-        assert_eq!(clause, "data->>'status' = $2::text");
+        assert_eq!(clause, "data @> $2::jsonb");
         assert_eq!(params.len(), 1);
     }
 
