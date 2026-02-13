@@ -90,10 +90,9 @@ where
     S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
 {
     use opentelemetry::trace::TracerProvider as _;
-    use opentelemetry::KeyValue;
     use opentelemetry_otlp::SpanExporter;
     use opentelemetry_otlp::WithExportConfig;
-    use opentelemetry_sdk::trace::TracerProvider;
+    use opentelemetry_sdk::trace::SdkTracerProvider;
     use opentelemetry_sdk::Resource;
 
     let exporter = SpanExporter::builder()
@@ -102,12 +101,13 @@ where
         .build()
         .expect("failed to create OTLP span exporter");
 
-    let provider = TracerProvider::builder()
-        .with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
-        .with_resource(Resource::new(vec![KeyValue::new(
-            "service.name",
-            "orchestrator-playground",
-        )]))
+    let provider = SdkTracerProvider::builder()
+        .with_batch_exporter(exporter)
+        .with_resource(
+            Resource::builder()
+                .with_service_name("orchestrator-playground")
+                .build(),
+        )
         .build();
 
     let tracer = provider.tracer("orchestrator-playground");
