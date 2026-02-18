@@ -23,9 +23,9 @@ tokio-stream = "0.1"
 async-nats = "0.38"
 
 # gRPC
-tonic = "0.13"
-prost = "0.13"
-prost-types = "0.13"
+tonic.workspace = true
+prost.workspace = true
+prost-types.workspace = true
 
 # HTTP (health/metrics)
 axum = { workspace = true, features = ["macros"] }
@@ -73,4 +73,4 @@ rand = "0.9"
 fast-rich = "0.3"
 
 [build-dependencies]
-tonic-build = "0.13"
+tonic-build.workspace = true
