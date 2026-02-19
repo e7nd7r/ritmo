@@ -37,7 +37,7 @@ mod config;
 mod error;
 mod orchestrator;
 
-pub use builder::OrchestratorBuilder;
+pub use builder::{NoWorkerState, OrchestratorBuilder};
 #[cfg(feature = "postgres-backend")]
 pub use config::PostgresConfig;
 pub use config::{InMemoryConfig, LocalExecutorConfig};

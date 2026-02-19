@@ -18,6 +18,7 @@ use tracing::info;
 
 use crate::config::{PlaygroundConfig, StorageConfig};
 use crate::context::OrchestratorHandle;
+use crate::dags::state::{FakeDatabase, PlaygroundWorkerState};
 use crate::observability::{self, LogFormat, ObservabilityConfig};
 
 use pergamini_orchestrator::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
@@ -53,9 +54,16 @@ pub async fn run(config: ServerConfig) -> Result<()> {
     let executor_config =
         LocalExecutorConfig::default().with_max_concurrency(config.playground.max_parallelism);
 
+    let worker_state = PlaygroundWorkerState {
+        db: FakeDatabase {
+            url: "postgres://fake:fake@localhost/fake".into(),
+        },
+    };
+
     let orchestrator = match &config.playground.storage {
         StorageConfig::InMemory => {
             let o = OrchestratorBuilder::new()
+                .with_worker_state(worker_state)
                 .with_memory()
                 .with_message_channel(256)
                 .with_local_executor(executor_config)
@@ -66,6 +74,7 @@ pub async fn run(config: ServerConfig) -> Result<()> {
         }
         StorageConfig::Postgres { url } => {
             let o = OrchestratorBuilder::new()
+                .with_worker_state(worker_state)
                 .with_postgres(PostgresConfig::new(url.clone()))
                 .await
                 .wrap_err("Failed to connect to postgres")?

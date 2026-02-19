@@ -9,8 +9,10 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::dags::state::PlaygroundWorkerState;
+
 /// Type alias for the local executor with concrete transport types.
-type LocalExec = LocalExecutor<ChannelServerTransport, ChannelClientFactory>;
+type LocalExec = LocalExecutor<ChannelServerTransport, ChannelClientFactory, PlaygroundWorkerState>;
 
 /// Dispatches a sync method call to whichever orchestrator variant is active.
 macro_rules! dispatch {

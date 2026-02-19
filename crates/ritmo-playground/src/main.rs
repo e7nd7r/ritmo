@@ -14,6 +14,7 @@ use cli::{Cli, Commands, ExecutionMode};
 use color_eyre::Result;
 use config::{PlaygroundConfig, StorageConfig};
 use context::OrchestratorHandle;
+use dags::state::{FakeDatabase, PlaygroundWorkerState};
 use pergamini_orchestrator::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
 
 #[tokio::main]
@@ -223,14 +224,22 @@ async fn build_orchestrator(
     let executor_config =
         LocalExecutorConfig::default().with_max_concurrency(config.max_parallelism);
 
+    let worker_state = PlaygroundWorkerState {
+        db: FakeDatabase {
+            url: "postgres://fake:fake@localhost/fake".into(),
+        },
+    };
+
     let result = match &config.storage {
         StorageConfig::InMemory => OrchestratorBuilder::new()
+            .with_worker_state(worker_state)
             .with_memory()
             .with_local_executor(executor_config)
             .await
             .map(|b| OrchestratorHandle::InMemory(b.build())),
         StorageConfig::Postgres { url } => {
             match OrchestratorBuilder::new()
+                .with_worker_state(worker_state)
                 .with_postgres(PostgresConfig::new(url.clone()))
                 .await
             {

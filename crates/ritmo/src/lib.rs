@@ -75,7 +75,8 @@ pub use registry::{
 #[cfg(feature = "postgres-backend")]
 pub use runtime::PostgresConfig;
 pub use runtime::{
-    InMemoryConfig, LocalExecutorConfig, Orchestrator, OrchestratorBuilder, OrchestratorError,
+    InMemoryConfig, LocalExecutorConfig, NoWorkerState, Orchestrator, OrchestratorBuilder,
+    OrchestratorError,
 };
 
 // Re-export backend, executor, and transport types needed to parameterize Orchestrator<B, E>

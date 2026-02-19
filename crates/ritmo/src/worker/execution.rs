@@ -31,7 +31,7 @@
 //!
 //! let transport = WebSocketClientTransport::connect("ws://executor:8080", worker_id).await?;
 //! let registry = Arc::new(DagRegistry::new());
-//! let worker = Worker::new(transport, registry);
+//! let worker = Worker::<_, ()>::new(transport, registry, None);
 //!
 //! // One-shot execution (K8s Jobs)
 //! let result = worker.run_once("my_dag", "task_name", task_id, execution_id, payload).await?;
@@ -114,7 +114,7 @@ impl From<WorkerStateError> for WorkerError {
 /// # Type Parameters
 ///
 /// * `T` - The transport type implementing `ClientTransport`
-/// * `S` - The worker state type for `Dep<T>` extraction (defaults to `()`)
+/// * `S` - The worker state type for `Dep<T>` extraction
 ///
 /// # Usage Modes
 ///
@@ -132,7 +132,7 @@ impl From<WorkerStateError> for WorkerError {
 /// Workers can optionally carry infrastructure state (database pools, cloud providers, etc.)
 /// that tasks can access via `Dep<T>` extractors. Use `Worker::with_state()` to create
 /// a worker with state.
-pub struct Worker<T: ClientTransport, S = ()> {
+pub struct Worker<T: ClientTransport, S> {
     /// Transport for communicating with the Executor.
     transport: T,
 
@@ -149,77 +149,33 @@ pub struct Worker<T: ClientTransport, S = ()> {
     state: Option<Arc<S>>,
 }
 
-impl<T: ClientTransport> Worker<T, ()> {
-    /// Create a new Worker with the given transport and registry.
-    ///
-    /// Uses default WorkerConfig (no ack waiting) and no worker state.
+impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
+    /// Create a new Worker with the given transport, registry, and optional state.
     ///
     /// # Arguments
     ///
     /// * `transport` - The transport for communicating with the Executor
     /// * `registry` - The registry containing task definitions
+    /// * `state` - Optional infrastructure state for `Dep<T>` extraction
     ///
     /// # Example
     ///
     /// ```ignore
-    /// // Basic worker
-    /// let worker = Worker::new(transport, Arc::new(registry));
+    /// // Without state
+    /// let worker: Worker<_, ()> = Worker::<_, ()>::new(transport, registry, None);
     ///
-    /// // With config
-    /// let worker = Worker::new(transport, Arc::new(registry))
-    ///     .with_config(config);
-    ///
-    /// // With state for Dep<T> extraction
-    /// let worker = Worker::new(transport, Arc::new(registry))
-    ///     .with_state(my_state);
-    ///
-    /// // With both
-    /// let worker = Worker::new(transport, Arc::new(registry))
-    ///     .with_config(config)
-    ///     .with_state(my_state);
+    /// // With state
+    /// let state = Arc::new(MyWorkerState { db, cloud });
+    /// let worker = Worker::new(transport, registry, Some(state));
     /// ```
-    pub fn new(transport: T, registry: Arc<DagRegistry>) -> Self {
+    pub fn new(transport: T, registry: Arc<DagRegistry>, state: Option<Arc<S>>) -> Self {
         Self {
             transport,
             registry,
             config: WorkerConfig::default(),
-            state: None,
+            state,
         }
     }
-
-    /// Add infrastructure state for `Dep<T>` extraction.
-    ///
-    /// The state is made available to task factories via `ExecutionContext.worker_state`,
-    /// allowing tasks to extract dependencies using `Dep<T>` parameters.
-    ///
-    /// # Arguments
-    ///
-    /// * `state` - Infrastructure state (e.g., database pools, cloud providers)
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// #[derive(Clone)]
-    /// struct MyWorkerState {
-    ///     db: DbPool,
-    ///     cloud: CloudProvider,
-    /// }
-    ///
-    /// let state = MyWorkerState { db, cloud };
-    /// let worker = Worker::new(transport, registry)
-    ///     .with_state(state);
-    /// ```
-    pub fn with_state<S: Send + Sync + 'static>(self, state: S) -> Worker<T, S> {
-        Worker {
-            transport: self.transport,
-            registry: self.registry,
-            config: self.config,
-            state: Some(Arc::new(state)),
-        }
-    }
-}
-
-impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
     /// Set custom configuration for ack waiting and retries.
     ///
     /// # Arguments
@@ -232,7 +188,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
     /// use std::time::Duration;
     /// let config = WorkerConfig::default()
     ///     .with_ack_timeout(Duration::from_secs(10));
-    /// let worker = Worker::new(transport, registry)
+    /// let worker = Worker::<_, ()>::new(transport, registry, None)
     ///     .with_config(config);
     /// ```
     pub fn with_config(mut self, config: WorkerConfig) -> Self {
@@ -1362,7 +1318,7 @@ mod tests {
     fn test_worker_new() {
         let transport = MockTransport::new();
         let registry = Arc::new(DagRegistry::new());
-        let worker = Worker::new(transport, registry);
+        let worker = Worker::<_, ()>::new(transport, registry, None);
 
         // Verify we can access transport and registry
         let _t = worker.transport();
@@ -1376,7 +1332,7 @@ mod tests {
     async fn test_run_once_dag_not_found() {
         let transport = MockTransport::new();
         let registry = Arc::new(DagRegistry::new());
-        let worker = Worker::new(transport, registry);
+        let worker = Worker::<_, ()>::new(transport, registry, None);
 
         let result = worker
             .run_once(
@@ -1407,7 +1363,7 @@ mod tests {
             Arc::new(TestDagBuilder),
         ));
 
-        let worker = Worker::new(transport, registry);
+        let worker = Worker::<_, ()>::new(transport, registry, None);
 
         let result = worker
             .run_once(
@@ -1438,7 +1394,7 @@ mod tests {
             Arc::new(TestDagBuilder),
         ));
 
-        let worker = Worker::new(transport.clone(), registry);
+        let worker = Worker::<_, ()>::new(transport.clone(), registry, None);
 
         let task_id = Uuid::now_v7();
         let execution_id = Uuid::now_v7();
@@ -1485,7 +1441,7 @@ mod tests {
             Arc::new(TestDagBuilder),
         ));
 
-        let worker = Worker::new(transport.clone(), registry);
+        let worker = Worker::<_, ()>::new(transport.clone(), registry, None);
 
         let task_id = Uuid::now_v7();
         let execution_id = Uuid::now_v7();
@@ -1530,7 +1486,7 @@ mod tests {
             Arc::new(TestDagBuilder),
         ));
 
-        let worker = Worker::new(transport.clone(), registry);
+        let worker = Worker::<_, ()>::new(transport.clone(), registry, None);
 
         let task_id = Uuid::now_v7();
         let execution_id = Uuid::now_v7();
@@ -1722,7 +1678,7 @@ mod tests {
     async fn test_run_empty_stream() {
         let transport = AckingMockTransport::new(vec![]);
         let registry = Arc::new(DagRegistry::new());
-        let worker = Worker::new(transport, registry);
+        let worker = Worker::<_, ()>::new(transport, registry, None);
 
         // Empty stream should complete immediately (Terminated state)
         let result = worker.run().await;
@@ -1758,7 +1714,7 @@ mod tests {
 
         // Use OneShot mode so worker exits after task completes
         let config = WorkerConfig::new().with_mode(WorkerMode::OneShot);
-        let worker = Worker::new(transport.clone(), registry).with_config(config);
+        let worker = Worker::<_, ()>::new(transport.clone(), registry, None).with_config(config);
 
         let result = worker.run().await;
         assert!(result.is_ok());
@@ -1797,7 +1753,7 @@ mod tests {
 
         // Default is Continuous mode - should process task then return to Idle,
         // then terminate when stream closes
-        let worker = Worker::new(transport.clone(), registry);
+        let worker = Worker::<_, ()>::new(transport.clone(), registry, None);
 
         let result = worker.run().await;
         assert!(result.is_ok());
@@ -1835,7 +1791,7 @@ mod tests {
 
         // OneShot mode so worker exits after task
         let config = WorkerConfig::new().with_mode(WorkerMode::OneShot);
-        let worker = Worker::new(transport.clone(), registry).with_config(config);
+        let worker = Worker::<_, ()>::new(transport.clone(), registry, None).with_config(config);
 
         // Worker should complete even if task fails
         let result = worker.run().await;
@@ -1862,7 +1818,7 @@ mod tests {
 
         let transport = AckingMockTransport::new(vec![other_event]);
         let registry = Arc::new(DagRegistry::new());
-        let worker = Worker::new(transport.clone(), registry);
+        let worker = Worker::<_, ()>::new(transport.clone(), registry, None);
 
         let result = worker.run().await;
         assert!(result.is_ok());
@@ -1902,7 +1858,7 @@ mod tests {
 
         // OneShot mode so worker exits after task
         let config = WorkerConfig::new().with_mode(WorkerMode::OneShot);
-        let worker = Worker::new(transport.clone(), registry).with_config(config);
+        let worker = Worker::<_, ()>::new(transport.clone(), registry, None).with_config(config);
         let _ = worker.run().await;
 
         let events = transport.sent_events();
@@ -1934,7 +1890,7 @@ mod tests {
             Arc::new(TestDagBuilder),
         ));
 
-        let worker = Worker::new(transport.clone(), registry);
+        let worker = Worker::<_, ()>::new(transport.clone(), registry, None);
 
         let task_id = Uuid::now_v7();
         let execution_id = Uuid::now_v7();

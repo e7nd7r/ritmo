@@ -3,7 +3,10 @@
 //! These DAGs are auto-registered via the `#[dag]` and `#[task]` macros.
 //! Available via `playground list` and `playground run`.
 
+pub mod state;
+
 mod data_processing;
+mod dep_test;
 mod diamond;
 mod failing_pipeline;
 mod fanout;
@@ -32,6 +35,7 @@ pub fn fake_payload(dag_name: &str) -> serde_json::Value {
         "data_processing" => {
             serde_json::to_value(Faker.fake::<data_processing::DataProcessingDag>())
         }
+        "dep_test" => serde_json::to_value(Faker.fake::<dep_test::DepTestDag>()),
         "failing_pipeline" => {
             serde_json::to_value(Faker.fake::<failing_pipeline::FailingPipelineDag>())
         }

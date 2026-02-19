@@ -76,6 +76,7 @@ struct RunningTask {
 ///
 /// * `S` - Server transport type for receiving events from Workers
 /// * `C` - Client connector for creating transports for spawned Workers
+/// * `WS` - Worker state type for `Dep<T>` extraction (defaults to `()`)
 ///
 /// # Event Flow
 ///
@@ -85,7 +86,7 @@ struct RunningTask {
 /// 4. Worker executes task and sends events (TaskStarted, TaskCompleted, etc.)
 /// 5. LocalExecutor forwards events to Scheduler via the internal event channel
 /// 6. Scheduler calls `executor.events()` to receive events
-pub struct LocalExecutor<S, C>
+pub struct LocalExecutor<S, C, WS>
 where
     S: ServerTransport,
     C: ClientConnector,
@@ -104,9 +105,14 @@ where
     /// Maps request_id to worker_id for ack routing.
     /// Populated when events with request_ids are received from workers.
     pending_acks: Arc<RwLock<HashMap<Uuid, WorkerId>>>,
+    /// Infrastructure state for `Dep<T>` extraction.
+    ///
+    /// When present, this state is passed to Workers spawned by this executor,
+    /// which then make it available to tasks via `ExecutionContext.worker_state`.
+    worker_state: Option<Arc<WS>>,
 }
 
-impl<S, C> Clone for LocalExecutor<S, C>
+impl<S, C, WS> Clone for LocalExecutor<S, C, WS>
 where
     S: ServerTransport,
     C: ClientConnector,
@@ -121,14 +127,16 @@ where
             event_tx: self.event_tx.clone(),
             event_rx: self.event_rx.clone(),
             pending_acks: self.pending_acks.clone(),
+            worker_state: self.worker_state.clone(),
         }
     }
 }
 
-impl<S, C> LocalExecutor<S, C>
+impl<S, C, WS> LocalExecutor<S, C, WS>
 where
     S: ServerTransport,
     C: ClientConnector,
+    WS: Send + Sync + 'static,
 {
     /// Create a new LocalExecutor with the given transport and connector.
     ///
@@ -140,6 +148,7 @@ where
         transport: S,
         connector: C,
         registry: Arc<DagRegistry>,
+        worker_state: Option<Arc<WS>>,
     ) -> Result<Self, ExecutorError> {
         let transport = Arc::new(transport);
         let pending_acks = Arc::new(RwLock::new(HashMap::new()));
@@ -183,6 +192,7 @@ where
             event_tx,
             event_rx,
             pending_acks,
+            worker_state,
         })
     }
 
@@ -193,10 +203,11 @@ where
 }
 
 #[async_trait]
-impl<S, C> Executor for LocalExecutor<S, C>
+impl<S, C, WS> Executor for LocalExecutor<S, C, WS>
 where
     S: ServerTransport,
     C: ClientConnector,
+    WS: Send + Sync + 'static,
 {
     async fn execute(
         &self,
@@ -226,6 +237,7 @@ where
         let timeout_secs = task.timeout_secs.unwrap_or(300);
         let execution_payload = ctx.execution_payload.clone();
         let running_tasks = self.running_tasks.clone();
+        let worker_state = self.worker_state.clone();
 
         // Clone for storage in RunningTask (originals move into async block)
         let dag_name_for_storage = dag_name.clone();
@@ -234,7 +246,7 @@ where
         let handle = tokio::spawn(async move {
             match connector.connect(worker_id).await {
                 Ok(transport) => {
-                    let worker = Worker::new(transport, registry);
+                    let worker = Worker::new(transport, registry, worker_state);
                     let _ = worker
                         .run_once(
                             &dag_name,

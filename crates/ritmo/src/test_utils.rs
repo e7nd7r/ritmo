@@ -597,13 +597,20 @@ pub fn is_task_ready(ready: &[TaskId], dag: &Dag, name: &str) -> bool {
 /// let executor = create_test_executor().await;
 /// let scheduler = Scheduler::new(InMemoryBackend::new(), executor, SchedulerConfig::default());
 /// ```
-pub async fn create_test_executor() -> LocalExecutor<ChannelServerTransport, ChannelClientFactory> {
+pub async fn create_test_executor(
+) -> LocalExecutor<ChannelServerTransport, ChannelClientFactory, ()> {
     let (transport, connector) = ChannelServerTransport::new();
     let registry = Arc::new(DagRegistry::new());
 
-    LocalExecutor::new(ExecutorConfig::default(), transport, connector, registry)
-        .await
-        .expect("failed to create test executor")
+    LocalExecutor::new(
+        ExecutorConfig::default(),
+        transport,
+        connector,
+        registry,
+        None,
+    )
+    .await
+    .expect("failed to create test executor")
 }
 
 #[cfg(test)]

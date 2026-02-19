@@ -45,6 +45,10 @@ pub struct NoBackend;
 #[derive(Debug, Default)]
 pub struct NoExecutor;
 
+/// Marker type indicating no worker state has been configured.
+#[derive(Debug, Default)]
+pub struct NoWorkerState;
+
 // ============================================================================
 // OrchestratorBuilder<B, E>
 // ============================================================================
@@ -58,6 +62,7 @@ pub struct NoExecutor;
 ///
 /// * `B` - Backend state: either [`NoBackend`] or a [`StorageBackend`] implementation
 /// * `E` - Executor state: either [`NoExecutor`] or an [`Executor`] implementation
+/// * `WS` - Worker state: either [`NoWorkerState`] or a concrete state type for `Dep<T>` extraction
 ///
 /// # Example
 ///
@@ -68,7 +73,7 @@ pub struct NoExecutor;
 ///     .build();
 /// ```
 #[derive(Debug)]
-pub struct OrchestratorBuilder<B, E> {
+pub struct OrchestratorBuilder<B, E, WS> {
     backend: B,
     executor: E,
     config: SchedulerConfig,
@@ -76,13 +81,14 @@ pub struct OrchestratorBuilder<B, E> {
     message_tx: Option<mpsc::Sender<Event>>,
     message_rx: Option<mpsc::Receiver<Event>>,
     metrics_prefix: Option<String>,
+    worker_state: Option<Arc<WS>>,
 }
 
 // ============================================================================
 // Initial State: OrchestratorBuilder<NoBackend, NoExecutor>
 // ============================================================================
 
-impl OrchestratorBuilder<NoBackend, NoExecutor> {
+impl OrchestratorBuilder<NoBackend, NoExecutor, NoWorkerState> {
     /// Create a new OrchestratorBuilder.
     ///
     /// Uses the global DAG registry by default. Call [`with_registry`](Self::with_registry)
@@ -96,11 +102,12 @@ impl OrchestratorBuilder<NoBackend, NoExecutor> {
             message_tx: None,
             message_rx: None,
             metrics_prefix: None,
+            worker_state: None,
         }
     }
 }
 
-impl Default for OrchestratorBuilder<NoBackend, NoExecutor> {
+impl Default for OrchestratorBuilder<NoBackend, NoExecutor, NoWorkerState> {
     fn default() -> Self {
         Self::new()
     }
@@ -110,7 +117,7 @@ impl Default for OrchestratorBuilder<NoBackend, NoExecutor> {
 // Configuration Methods (Available in Any State)
 // ============================================================================
 
-impl<B, E> OrchestratorBuilder<B, E> {
+impl<B, E, WS> OrchestratorBuilder<B, E, WS> {
     /// Set a custom scheduler configuration.
     pub fn with_config(mut self, config: SchedulerConfig) -> Self {
         self.config = config;
@@ -152,7 +159,7 @@ impl<B, E> OrchestratorBuilder<B, E> {
 // Backend Methods (Only When NoBackend)
 // ============================================================================
 
-impl<E> OrchestratorBuilder<NoBackend, E> {
+impl<E, WS> OrchestratorBuilder<NoBackend, E, WS> {
     /// Configure with PostgreSQL backend.
     ///
     /// # Errors
@@ -162,7 +169,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
     pub async fn with_postgres(
         self,
         config: PostgresConfig,
-    ) -> Result<OrchestratorBuilder<PostgresBackend, E>, OrchestratorError> {
+    ) -> Result<OrchestratorBuilder<PostgresBackend, E, WS>, OrchestratorError> {
         let backend = PostgresBackend::connect(&config.url)
             .await
             .map_err(|e| OrchestratorError::StorageConnection(e.to_string()))?;
@@ -175,6 +182,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
             message_tx: self.message_tx,
             message_rx: self.message_rx,
             metrics_prefix: self.metrics_prefix,
+            worker_state: self.worker_state,
         })
     }
 
@@ -182,7 +190,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
     ///
     /// Data is stored in memory and lost when the orchestrator is dropped.
     /// Primarily intended for testing.
-    pub fn with_memory(self) -> OrchestratorBuilder<InMemoryBackend, E> {
+    pub fn with_memory(self) -> OrchestratorBuilder<InMemoryBackend, E, WS> {
         OrchestratorBuilder {
             backend: InMemoryBackend::new(),
             executor: self.executor,
@@ -191,6 +199,7 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
             message_tx: self.message_tx,
             message_rx: self.message_rx,
             metrics_prefix: self.metrics_prefix,
+            worker_state: self.worker_state,
         }
     }
 }
@@ -199,10 +208,12 @@ impl<E> OrchestratorBuilder<NoBackend, E> {
 // Executor Methods (Only When Backend Set, NoExecutor)
 // ============================================================================
 
-impl<B: StorageBackend> OrchestratorBuilder<B, NoExecutor> {
+impl<B: StorageBackend, WS: Send + Sync + 'static> OrchestratorBuilder<B, NoExecutor, WS> {
     /// Configure with local executor.
     ///
     /// The local executor runs tasks as tokio tasks in the same process.
+    /// If worker state was configured via [`with_worker_state`](OrchestratorBuilder::with_worker_state),
+    /// it is passed to the executor for `Dep<T>` extraction.
     ///
     /// # Errors
     ///
@@ -216,17 +227,24 @@ impl<B: StorageBackend> OrchestratorBuilder<B, NoExecutor> {
             LocalExecutor<
                 crate::transport::ChannelServerTransport,
                 crate::transport::ChannelClientFactory,
+                WS,
             >,
+            WS,
         >,
         OrchestratorError,
     > {
         let (transport, connector) = ChannelServerTransport::new();
         let executor_config = ExecutorConfig::new(config.max_concurrency, config.default_timeout);
 
-        let executor =
-            LocalExecutor::new(executor_config, transport, connector, self.registry.clone())
-                .await
-                .map_err(|e| OrchestratorError::ExecutorCreation(e.to_string()))?;
+        let executor = LocalExecutor::new(
+            executor_config,
+            transport,
+            connector,
+            self.registry.clone(),
+            self.worker_state.clone(),
+        )
+        .await
+        .map_err(|e| OrchestratorError::ExecutorCreation(e.to_string()))?;
 
         Ok(OrchestratorBuilder {
             backend: self.backend,
@@ -236,7 +254,36 @@ impl<B: StorageBackend> OrchestratorBuilder<B, NoExecutor> {
             message_tx: self.message_tx,
             message_rx: self.message_rx,
             metrics_prefix: self.metrics_prefix,
+            worker_state: self.worker_state,
         })
+    }
+}
+
+// ============================================================================
+// Worker State Method (Only When NoWorkerState)
+// ============================================================================
+
+impl<B, E> OrchestratorBuilder<B, E, NoWorkerState> {
+    /// Configure infrastructure state for `Dep<T>` extraction.
+    ///
+    /// The state is passed to Workers spawned by the executor, making it
+    /// available to tasks via `Dep<T>` parameters.
+    ///
+    /// Must be called before [`with_local_executor`](OrchestratorBuilder::with_local_executor).
+    pub fn with_worker_state<WS: Send + Sync + 'static>(
+        self,
+        state: WS,
+    ) -> OrchestratorBuilder<B, E, WS> {
+        OrchestratorBuilder {
+            backend: self.backend,
+            executor: self.executor,
+            config: self.config,
+            registry: self.registry,
+            message_tx: self.message_tx,
+            message_rx: self.message_rx,
+            metrics_prefix: self.metrics_prefix,
+            worker_state: Some(Arc::new(state)),
+        }
     }
 }
 
@@ -244,7 +291,7 @@ impl<B: StorageBackend> OrchestratorBuilder<B, NoExecutor> {
 // Build Method (Only When Both Backend and Executor Set)
 // ============================================================================
 
-impl<B, E> OrchestratorBuilder<B, E>
+impl<B, E, WS> OrchestratorBuilder<B, E, WS>
 where
     B: StorageBackend + Send + Sync,
     E: Executor + Send + Sync,
