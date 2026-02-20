@@ -219,6 +219,37 @@ where
                                     error = %e,
                                     "tick failed"
                                 );
+
+                                // Non-retryable errors (bad payload, missing DAG)
+                                // must fail the execution to avoid infinite retries.
+                                if !e.is_retryable() {
+                                    if let Ok(Some(mut exec)) =
+                                        tick_inner.scheduler.get_execution(&exec_id).await
+                                    {
+                                        exec.status = DagStatus::Failed;
+                                        exec.completed_at = Some(Utc::now());
+                                        let _ = tick_inner
+                                            .scheduler
+                                            .backend()
+                                            .set(
+                                                DAG_EXECUTIONS_COLLECTION,
+                                                &exec_id.to_string(),
+                                                &exec,
+                                            )
+                                            .await;
+                                    }
+                                    let mut buffer = tick_inner.scheduler.buffer().write().await;
+                                    buffer.remove(&exec_id);
+                                    let _ = tick_inner
+                                        .scheduler
+                                        .backend()
+                                        .release(DAG_EXECUTIONS_COLLECTION, &exec_id.to_string())
+                                        .await;
+                                    warn!(
+                                        execution_id = %exec_id,
+                                        "execution failed due to non-retryable tick error"
+                                    );
+                                }
                             }
                         }
 
@@ -422,8 +453,8 @@ where
             .build(&payload_value)
             .map_err(|e| OrchestratorError::DagBuildError(e.to_string()))?;
 
-        // Schedule with the scheduler (persists to storage)
-        let execution_id = self.inner.scheduler.schedule(&dag).await?;
+        // Schedule with the scheduler (persists payload for worker rebuild)
+        let execution_id = self.inner.scheduler.schedule(&dag, payload_value).await?;
 
         // Insert directly into buffer for immediate processing (skip claim cycle).
         // buffer.insert() internally notifies the tick loop.

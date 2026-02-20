@@ -328,7 +328,8 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
         attempt: u32,
         max_attempts: u32,
         timeout_secs: u64,
-        payload: serde_json::Value,
+        execution_payload: serde_json::Value,
+        task_input: serde_json::Value,
     ) -> Result<serde_json::Value, WorkerError> {
         // Delegate to shared implementation
         // The attempt_id, attempt, and max_attempts are passed from the Scheduler
@@ -342,7 +343,8 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
             attempt,
             max_attempts,
             timeout_secs,
-            payload,
+            execution_payload,
+            task_input,
         )
         .await
     }
@@ -641,6 +643,11 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
         context: WorkerTaskContext,
         stream: &mut EventStream,
     ) -> WorkerState {
+        // TODO: The state machine path uses context.payload for both DAG building and
+        // task input. When TaskAssignment events are extended to carry separate
+        // execution_payload and task_input, update this to use the correct values.
+        // Currently only run_once() (LocalExecutor) separates them properly.
+
         // Build DAG and find task definition
         let dag_def = match self.registry.get_latest(&context.dag_name) {
             Some(def) => def,
@@ -981,7 +988,8 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
         attempt: u32,
         max_attempts: u32,
         timeout_secs: u64,
-        payload: serde_json::Value,
+        execution_payload: serde_json::Value,
+        task_input: serde_json::Value,
     ) -> Result<serde_json::Value, WorkerError> {
         let span = tracing::info_span!(
             "worker::execute_task",
@@ -1003,10 +1011,10 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                         dag_name: dag_name.to_string(),
                     })?;
 
-            // Build the DAG from the payload
+            // Build the DAG from the execution payload (original DAG struct data)
             let dag = dag_def
                 .builder
-                .build(&payload)
+                .build(&execution_payload)
                 .map_err(|e| WorkerError::DagBuildFailed(e.to_string()))?;
 
             // Find the task definition in the DAG
@@ -1028,7 +1036,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                 request_id: started_request_id,
                 attempt,
                 max_attempts,
-                payload: payload.clone(),
+                payload: task_input.clone(),
                 timestamp: Utc::now(),
             };
 
@@ -1050,11 +1058,12 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                 task_id,
                 task_name,
                 attempt_id,
-                payload.clone(),
+                task_input.clone(),
                 tx,
             );
 
             // Create ExecutionContext with all runtime information
+            // task_input is the assembled input from dependency outputs (DES-007)
             let execution_ctx = ExecutionContext {
                 execution_id,
                 dag_name: dag_name.to_string(),
@@ -1063,7 +1072,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                 attempt,
                 max_attempts,
                 events: event_sender,
-                input: payload.clone(),
+                input: task_input.clone(),
                 cancellation_token: cancellation_token.clone(),
                 worker_state: self
                     .state
@@ -1100,7 +1109,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                         timeout_secs,
                         attempt,
                         max_attempts,
-                        payload,
+                        payload: task_input,
                         timestamp: Utc::now(),
                     };
 
@@ -1130,7 +1139,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                         request_id: completed_request_id,
                         attempt,
                         result: output.clone(),
-                        payload,
+                        payload: task_input,
                         timestamp: Utc::now(),
                     };
 
@@ -1159,7 +1168,7 @@ impl<T: ClientTransport, S: Send + Sync + 'static> Worker<T, S> {
                         error: error_message.clone(),
                         attempt,
                         max_attempts,
-                        payload,
+                        payload: task_input,
                         timestamp: Utc::now(),
                     };
 
@@ -1345,6 +1354,7 @@ mod tests {
                 3,
                 300, // timeout_secs
                 json!({}),
+                json!({}),
             )
             .await;
 
@@ -1375,6 +1385,7 @@ mod tests {
                 1,
                 3,
                 300, // timeout_secs
+                json!({}),
                 json!({}),
             )
             .await;
@@ -1410,6 +1421,7 @@ mod tests {
                 1,
                 3,
                 300, // timeout_secs
+                json!({}),
                 json!({}),
             )
             .await;
@@ -1458,6 +1470,7 @@ mod tests {
                 3,
                 300, // timeout_secs
                 json!({}),
+                json!({}),
             )
             .await;
 
@@ -1491,7 +1504,7 @@ mod tests {
         let task_id = Uuid::now_v7();
         let execution_id = Uuid::now_v7();
         let attempt_id = Uuid::now_v7();
-        let payload = json!({"tenant_id": "test-123"});
+        let task_input = json!({"tenant_id": "test-123"});
 
         let _ = worker
             .run_once(
@@ -1502,8 +1515,9 @@ mod tests {
                 attempt_id,
                 1,
                 3,
-                300, // timeout_secs
-                payload.clone(),
+                300,                // timeout_secs
+                json!({}),          // execution_payload (for DAG building)
+                task_input.clone(), // task_input (carried in events)
             )
             .await;
 
@@ -1525,7 +1539,7 @@ mod tests {
             assert_eq!(*tid, task_id);
             assert_eq!(task_name, "success_task");
             assert_eq!(*attempt, 1);
-            assert_eq!(*p, payload);
+            assert_eq!(*p, task_input);
         } else {
             panic!("Expected TaskStarted event");
         }
@@ -1907,6 +1921,7 @@ mod tests {
                 1,
                 3,
                 1, // 1 second timeout
+                json!({}),
                 json!({}),
             )
             .await;

@@ -20,8 +20,8 @@ mod rollback;
 
 // Re-export from initialization
 pub use initialization::{
-    initialize_execution, load_task_states, DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION,
-    TASK_STATES_COLLECTION,
+    initialize_execution_with_id, load_task_states, DAG_EXECUTIONS_COLLECTION,
+    TASK_ATTEMPTS_COLLECTION, TASK_STATES_COLLECTION,
 };
 
 // Re-export from resolution

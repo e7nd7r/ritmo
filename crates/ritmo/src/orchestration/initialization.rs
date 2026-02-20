@@ -22,106 +22,6 @@ pub const TASK_STATES_COLLECTION: &str = "task_states";
 #[allow(dead_code)]
 pub const TASK_ATTEMPTS_COLLECTION: &str = "task_attempts";
 
-/// Initialize a new DAG execution with all task states.
-///
-/// Creates:
-/// - A `DagExecution` record in `Pending` status
-/// - A `TaskState` record for each task in `Pending` status
-///
-/// All records are created atomically in a single transaction.
-///
-/// # Arguments
-///
-/// * `backend` - Storage backend for persistence
-/// * `dag` - The DAG to execute
-/// * `config` - Scheduler configuration
-///
-/// # Returns
-///
-/// The created `DagExecution` record.
-pub async fn initialize_execution<B: StorageBackend>(
-    backend: &B,
-    dag: &Dag,
-    config: &SchedulerConfig,
-) -> Result<DagExecution, SchedulerError> {
-    let execution_id = Uuid::now_v7();
-    let now = Utc::now();
-
-    let execution = DagExecution {
-        id: execution_id,
-        dag_name: dag.name.clone(),
-        dag_version: dag.version.clone(),
-        status: DagStatus::Pending,
-        task_count: dag.tasks.len(),
-        tasks_completed: 0,
-        tasks_failed: 0,
-        attempt: 1,
-        max_attempts: config.dag_retry.max_attempts.max(dag.max_attempts),
-        payload: serde_json::json!({}),
-        created_at: now,
-        started_at: None,
-        completed_at: None,
-    };
-
-    // Create task states for each task in the DAG
-    let task_states: Vec<TaskState> = dag
-        .tasks
-        .values()
-        .map(|task| TaskState {
-            id: Uuid::now_v7(),
-            dag_execution_id: execution_id,
-            task_id: task.id,
-            task_name: task.name.clone(),
-            status: TaskStatus::Pending,
-            rollback_task: task.rollback_task.clone(),
-            is_idempotent: task.is_idempotent,
-            is_rollback: task.is_rollback,
-            always_rerun: task.always_rerun,
-            payload: task.payload.clone(),
-            result: None,
-            error: None,
-            current_attempt: 0,
-            current_attempt_id: None,
-            max_attempts: task.retry_config.max_attempts,
-            created_at: now,
-            started_at: None,
-            completed_at: None,
-        })
-        .collect();
-
-    // Store execution and all task states in a transaction
-    backend
-        .transaction(|mut tx| {
-            let execution = execution.clone();
-            let task_states = task_states.clone();
-
-            Box::pin(async move {
-                // Store the execution
-                tx.set(
-                    DAG_EXECUTIONS_COLLECTION,
-                    &execution.id.to_string(),
-                    &execution,
-                )
-                .await?;
-
-                // Store all task states
-                for task_state in &task_states {
-                    tx.set(
-                        TASK_STATES_COLLECTION,
-                        &task_state.storage_key(),
-                        task_state,
-                    )
-                    .await?;
-                }
-
-                Ok(())
-            })
-        })
-        .await?;
-
-    Ok(execution)
-}
-
 /// Initialize a new DAG execution with a specific execution ID.
 ///
 /// This variant allows the caller to provide the execution ID, which is useful
@@ -258,17 +158,22 @@ mod tests {
     use crate::storage::InMemoryBackend;
     use crate::test_utils::create_simple_dag;
 
-    // ========================================================================
-    // initialize_execution tests
-    // ========================================================================
-
     #[tokio::test]
     async fn test_initialize_execution() {
         let backend = InMemoryBackend::new();
         let dag = create_simple_dag();
         let config = SchedulerConfig::default();
+        let execution_id = uuid::Uuid::now_v7();
 
-        let execution = initialize_execution(&backend, &dag, &config).await.unwrap();
+        let execution = initialize_execution_with_id(
+            &backend,
+            &dag,
+            &config,
+            execution_id,
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(execution.dag_name, "simple");
         assert_eq!(execution.dag_version, "1.0");

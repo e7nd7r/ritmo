@@ -320,7 +320,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set status to Running
         let mut execution = scheduler
@@ -352,7 +355,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set status to RollingBack
         let mut execution = scheduler
@@ -384,9 +390,18 @@ mod tests {
         let dag = create_simple_dag();
 
         // Create executions with various statuses
-        let id1 = scheduler.schedule(&dag).await.unwrap();
-        let id2 = scheduler.schedule(&dag).await.unwrap();
-        let id3 = scheduler.schedule(&dag).await.unwrap();
+        let id1 = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
+        let id2 = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
+        let id3 = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set id1 to Completed, id2 to Failed, id3 to RolledBack
         for (id, status) in [
@@ -419,7 +434,10 @@ mod tests {
         let dag = create_simple_dag();
 
         // Pending executions should not be listed as active
-        let _execution_id = scheduler.schedule(&dag).await.unwrap();
+        let _execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         let active = scheduler.list_active().await.unwrap();
         assert!(active.is_empty());
@@ -443,7 +461,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag(); // version is "1.0"
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set status to Running
         let mut execution = scheduler
@@ -474,7 +495,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag(); // dag_name is "simple"
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set status to Running
         let mut execution = scheduler
@@ -505,7 +529,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag(); // version is "1.0"
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set status to Running
         let mut execution = scheduler
@@ -536,7 +563,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set to Running first
         let mut execution = scheduler
@@ -592,7 +622,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set to Running
         let mut execution = scheduler

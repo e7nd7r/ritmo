@@ -404,7 +404,10 @@ mod tests {
         let dag = create_simple_dag();
 
         // Schedule and manually set status to Running
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Update execution to Running status
         let mut execution = scheduler
@@ -436,7 +439,10 @@ mod tests {
         let dag = create_simple_dag();
 
         // Schedule creates with Pending status
-        let _execution_id = scheduler.schedule(&dag).await.unwrap();
+        let _execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Pending executions should not be found
         let incomplete = scheduler.find_incomplete().await.unwrap();
@@ -451,7 +457,10 @@ mod tests {
         let dag = create_simple_dag();
 
         // Schedule and manually set status to Completed
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         let mut execution = scheduler
             .get_execution(&execution_id)
@@ -481,7 +490,10 @@ mod tests {
         let dag = create_simple_dag();
 
         // Schedule and manually set status to Failed
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         let mut execution = scheduler
             .get_execution(&execution_id)
@@ -511,9 +523,18 @@ mod tests {
         let dag = create_simple_dag();
 
         // Create multiple executions with different states
-        let id1 = scheduler.schedule(&dag).await.unwrap();
-        let id2 = scheduler.schedule(&dag).await.unwrap();
-        let id3 = scheduler.schedule(&dag).await.unwrap();
+        let id1 = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
+        let id2 = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
+        let id3 = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set id1 and id3 to Running, id2 to Completed
         for (id, status) in [
@@ -566,7 +587,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Manually set one task to Running (simulating interrupted state)
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -601,7 +625,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set one task to Completed, one to Running
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -655,7 +682,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set one task to Failed
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -708,7 +738,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set task to Completed but don't update execution progress
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -762,7 +795,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set task to Running (interrupted)
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -817,7 +853,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set all tasks to Completed
         let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -877,7 +916,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set ALL tasks to terminal states - some completed, one failed
         let tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -941,7 +983,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Set execution to Completed (terminal)
         let mut execution = scheduler

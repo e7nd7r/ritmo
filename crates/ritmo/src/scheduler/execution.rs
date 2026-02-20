@@ -12,11 +12,11 @@ use crate::events::Event;
 use crate::executor::{ExecutionContext, Executor};
 use crate::orchestration::{
     assemble_task_input, build_rollback_dag, check_execution_status, find_ready_tasks,
-    find_rollback_task_for, handle_dag_failure, initialize_execution, is_dag_safely_retryable,
-    load_task_states, mark_task_failed, mark_task_scheduled, needs_rollback_before_retry,
-    prepare_for_retry, reset_for_retry, update_execution_progress, update_execution_status,
-    update_task_state, validate_input_schemas, FailureAction, DAG_EXECUTIONS_COLLECTION,
-    TASK_ATTEMPTS_COLLECTION,
+    find_rollback_task_for, handle_dag_failure, initialize_execution_with_id,
+    is_dag_safely_retryable, load_task_states, mark_task_failed, mark_task_scheduled,
+    needs_rollback_before_retry, prepare_for_retry, reset_for_retry, update_execution_progress,
+    update_execution_status, update_task_state, validate_input_schemas, FailureAction,
+    DAG_EXECUTIONS_COLLECTION, TASK_ATTEMPTS_COLLECTION,
 };
 use crate::registry::get_global_registry;
 use crate::state::{AttemptStatus, TaskAttempt, TaskStatus};
@@ -45,6 +45,8 @@ where
     /// # Arguments
     ///
     /// * `dag` - The DAG to schedule
+    /// * `payload` - JSON payload stored alongside the execution so the
+    ///   worker can rebuild the DAG struct when processing tasks
     ///
     /// # Returns
     ///
@@ -53,7 +55,7 @@ where
     /// # Example
     ///
     /// ```ignore
-    /// let execution_id = scheduler.schedule(&dag).await?;
+    /// let execution_id = scheduler.schedule(&dag, payload).await?;
     /// println!("Scheduled execution: {}", execution_id);
     ///
     /// // Now run it
@@ -62,8 +64,15 @@ where
     ///     println!("Progress: {}/{}", exec.tasks_completed, exec.task_count);
     /// }
     /// ```
-    pub async fn schedule(&self, dag: &crate::dag::Dag) -> DagResult<ExecutionId> {
-        let execution = initialize_execution(&self.backend, dag, &self.config).await?;
+    pub async fn schedule(
+        &self,
+        dag: &crate::dag::Dag,
+        payload: serde_json::Value,
+    ) -> DagResult<ExecutionId> {
+        let execution_id = Uuid::now_v7();
+        let execution =
+            initialize_execution_with_id(&self.backend, dag, &self.config, execution_id, payload)
+                .await?;
         info!(
             execution_id = %execution.id,
             dag_name = %execution.dag_name,
@@ -529,7 +538,7 @@ where
             .await?;
         update_task_state(&self.backend, task_state).await?;
 
-        // Create execution context with assembled input
+        // Create execution context with DAG payload (for rebuilding) and assembled task input
         let ctx = ExecutionContext::new(
             execution.id,
             &execution.dag_name,
@@ -540,6 +549,7 @@ where
             task.retry_config.max_attempts,
             None, // Use executor default timeout
             CancellationToken::new(),
+            execution.payload.clone(),
             task_input,
         );
 
@@ -673,7 +683,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Verify execution was created
         let execution = scheduler.get_execution(&execution_id).await.unwrap();
@@ -692,7 +705,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Verify task states were created
         let tasks = scheduler.get_task_states(&execution_id).await.unwrap();

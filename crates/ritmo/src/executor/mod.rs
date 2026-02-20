@@ -376,6 +376,16 @@ pub struct ExecutionContext {
     /// Workers need this payload to rebuild the DAG from the registry.
     /// The DagBuilder uses this payload to construct the task graph.
     pub execution_payload: serde_json::Value,
+
+    /// Assembled task input for the task function (DES-007 Task I/O Model).
+    ///
+    /// This is the output of `assemble_task_input()`:
+    /// - Root tasks: `{"_ctx": {...}}`
+    /// - Dependent tasks: `{"dep_name": <output>, ..., "_ctx": {...}}`
+    ///
+    /// Distinct from `execution_payload` which is the raw DAG struct data
+    /// used by `DagBuilder::build()` to reconstruct the task graph.
+    pub task_input: serde_json::Value,
 }
 
 impl ExecutionContext {
@@ -392,6 +402,7 @@ impl ExecutionContext {
         timeout: Option<Duration>,
         cancellation_token: CancellationToken,
         execution_payload: serde_json::Value,
+        task_input: serde_json::Value,
     ) -> Self {
         Self {
             execution_id,
@@ -404,6 +415,7 @@ impl ExecutionContext {
             timeout,
             cancellation_token,
             execution_payload,
+            task_input,
         }
     }
 
@@ -679,6 +691,7 @@ mod tests {
             Some(Duration::from_secs(60)),
             token,
             serde_json::json!({"test": "payload"}),
+            serde_json::json!({"_ctx": {}}),
         );
         assert_eq!(ctx.dag_name, "test_dag");
         assert_eq!(ctx.task_name, "test_task");
@@ -690,6 +703,7 @@ mod tests {
             ctx.execution_payload,
             serde_json::json!({"test": "payload"})
         );
+        assert_eq!(ctx.task_input, serde_json::json!({"_ctx": {}}));
     }
 
     #[test]
@@ -705,6 +719,7 @@ mod tests {
             3,
             None,
             token.clone(),
+            serde_json::json!({}),
             serde_json::json!({}),
         );
 

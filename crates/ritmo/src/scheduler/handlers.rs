@@ -497,7 +497,10 @@ mod tests {
         let dag = create_simple_dag();
 
         // Schedule DAG to create task states
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Get task A and create an attempt for it
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -555,7 +558,10 @@ mod tests {
         let dag = create_simple_dag();
 
         // Schedule DAG to create task states
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Get task A and create an attempt for it
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -612,7 +618,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Handle completion for an attempt that doesn't exist - should error
         let nonexistent_attempt_id = Uuid::now_v7();
@@ -640,7 +649,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag(); // Has tasks A, B, C
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Get task A and create an attempt for it
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -686,7 +698,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Get task A and create an attempt
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();
@@ -744,7 +759,10 @@ mod tests {
         let scheduler = Scheduler::new(backend, executor, SchedulerConfig::default());
         let dag = create_simple_dag();
 
-        let execution_id = scheduler.schedule(&dag).await.unwrap();
+        let execution_id = scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap();
 
         // Get task A and create an attempt in Dispatched state
         let mut tasks = scheduler.get_task_states(&execution_id).await.unwrap();

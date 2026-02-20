@@ -48,7 +48,7 @@ use super::{EventReceiver, ExecutionContext, Executor, ExecutorConfig, ExecutorE
 use crate::dag::TaskDefinition;
 use crate::events::{AckError, Event};
 use crate::registry::DagRegistry;
-use crate::transport::{ClientConnector, ServerTransport, WorkerId};
+use crate::transport::{ClientConnector, ClientTransport, ServerTransport, WorkerId};
 use crate::worker::Worker;
 
 /// Default channel buffer size for event forwarding.
@@ -236,6 +236,7 @@ where
         // Use task-specific timeout or default to 5 minutes (300 seconds)
         let timeout_secs = task.timeout_secs.unwrap_or(300);
         let execution_payload = ctx.execution_payload.clone();
+        let task_input = ctx.task_input.clone();
         let running_tasks = self.running_tasks.clone();
         let worker_state = self.worker_state.clone();
 
@@ -247,7 +248,7 @@ where
             match connector.connect(worker_id).await {
                 Ok(transport) => {
                     let worker = Worker::new(transport, registry, worker_state);
-                    let _ = worker
+                    if let Err(e) = worker
                         .run_once(
                             &dag_name,
                             &task_name,
@@ -258,8 +259,37 @@ where
                             max_attempts,
                             timeout_secs,
                             execution_payload,
+                            task_input,
                         )
-                        .await;
+                        .await
+                    {
+                        // Log the error. If the worker failed before sending any
+                        // events (e.g., DagBuildFailed, DagNotFound), send a
+                        // TaskFailed event so the scheduler can update task state.
+                        error!(
+                            error = %e,
+                            %execution_id,
+                            %task_id,
+                            task_name = %task_name,
+                            "worker task execution failed"
+                        );
+                        let failed_event = Event::TaskFailed {
+                            execution_id,
+                            dag_name: dag_name.to_string(),
+                            task_id,
+                            task_name: task_name.to_string(),
+                            attempt_id,
+                            request_id: uuid::Uuid::now_v7(),
+                            error: e.to_string(),
+                            attempt,
+                            max_attempts,
+                            payload: serde_json::json!({}),
+                            timestamp: chrono::Utc::now(),
+                        };
+                        if let Err(send_err) = worker.transport().send(failed_event).await {
+                            error!(error = %send_err, "failed to send TaskFailed event for worker error");
+                        }
+                    }
                 }
                 Err(e) => {
                     error!(error = %e, "worker failed to connect");

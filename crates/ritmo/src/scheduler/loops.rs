@@ -230,7 +230,10 @@ mod tests {
         scheduler: &super::super::Scheduler<B, E>,
     ) -> uuid::Uuid {
         let dag = create_simple_dag();
-        scheduler.schedule(&dag).await.unwrap()
+        scheduler
+            .schedule(&dag, serde_json::json!({}))
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
