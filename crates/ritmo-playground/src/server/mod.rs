@@ -21,7 +21,7 @@ use crate::context::OrchestratorHandle;
 use crate::dags::state::{FakeDatabase, PlaygroundWorkerState};
 use crate::observability::{self, LogFormat, ObservabilityConfig};
 
-use pergamini_orchestrator::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
+use ritmo::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
 use service::OrchestratorService;
 
 /// Include the generated proto code

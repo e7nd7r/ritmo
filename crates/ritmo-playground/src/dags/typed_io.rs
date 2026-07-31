@@ -8,7 +8,7 @@
 //! fetch_user → enrich_user → send_notification
 //! ```
 
-use pergamini_orchestrator::{dag, task, Input, TaskContext, TaskOutput, TaskResult};
+use ritmo::{dag, task, Input, TaskContext, TaskOutput, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;

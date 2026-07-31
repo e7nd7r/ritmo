@@ -25,9 +25,9 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::worker::Worker;
-//! use pergamini_orchestrator::transport::WebSocketClientTransport;
-//! use pergamini_orchestrator::registry::DagRegistry;
+//! use ritmo::worker::Worker;
+//! use ritmo::transport::WebSocketClientTransport;
+//! use ritmo::registry::DagRegistry;
 //!
 //! let transport = WebSocketClientTransport::connect("ws://executor:8080", worker_id).await?;
 //! let registry = Arc::new(DagRegistry::new());

@@ -3,7 +3,7 @@
 //!
 //! Tests for rollback chain ordering and partial rollback scenarios.
 
-use pergamini_orchestrator::{dag, rollback_task, task, TaskContext, TaskResult};
+use ritmo::{dag, rollback_task, task, TaskContext, TaskResult};
 use serde_json::json;
 
 // =============================================================================

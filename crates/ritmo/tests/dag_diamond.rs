@@ -9,7 +9,7 @@
 //! ```
 //! This tests both fan-out (A to B,C) and fan-in (B,C to D).
 
-use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
+use ritmo::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 use std::collections::HashSet;
 

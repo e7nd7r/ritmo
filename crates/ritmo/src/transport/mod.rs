@@ -29,7 +29,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::transport::{
+//! use ritmo::transport::{
 //!     ServerTransport, ClientTransport,
 //!     WebSocketServerTransport, WebSocketClientTransport,
 //! };

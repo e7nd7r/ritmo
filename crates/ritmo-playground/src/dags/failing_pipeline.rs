@@ -13,7 +13,7 @@
 //!
 //! Pipeline: task_a → task_b → task_c
 
-use pergamini_orchestrator::{dag, task, Input, TaskContext, TaskError, TaskResult};
+use ritmo::{dag, task, Input, TaskContext, TaskError, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;

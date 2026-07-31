@@ -956,7 +956,7 @@ apps/playground/
 ```toml
 [dependencies]
 # Orchestrator
-pergamini-orchestrator = { path = "../../libs/orchestrator", features = ["postgres"] }
+ritmo = { path = "../../libs/orchestrator", features = ["postgres"] }
 
 # CLI
 clap = { version = "4", features = ["derive"] }
@@ -1157,7 +1157,7 @@ NATS_URL=nats://localhost:4222
 GRPC_PORT=50051
 HTTP_PORT=8080
 LOG_LEVEL=info
-RUST_LOG=playground=debug,pergamini_orchestrator=debug
+RUST_LOG=playground=debug,ritmo=debug
 ```
 
 ### Metrics & Observability
@@ -1290,7 +1290,7 @@ LOG_FORMAT=pretty
 
 **Orchestrator Internal Logs:**
 
-A key goal is evaluating the logging quality of `pergamini-orchestrator` itself. The playground helps answer:
+A key goal is evaluating the logging quality of `ritmo` itself. The playground helps answer:
 
 | Question | How to Evaluate |
 |----------|-----------------|
@@ -1304,13 +1304,13 @@ A key goal is evaluating the logging quality of `pergamini-orchestrator` itself.
 
 ```bash
 # Enable orchestrator debug logs
-RUST_LOG=pergamini_orchestrator=debug
+RUST_LOG=ritmo=debug
 
 # Fine-grained control
-RUST_LOG=pergamini_orchestrator::scheduler=trace
-RUST_LOG=pergamini_orchestrator::executor=debug
-RUST_LOG=pergamini_orchestrator::storage=debug
-RUST_LOG=pergamini_orchestrator::events=trace
+RUST_LOG=ritmo::scheduler=trace
+RUST_LOG=ritmo::executor=debug
+RUST_LOG=ritmo::storage=debug
+RUST_LOG=ritmo::events=trace
 ```
 
 **Expected Internal Log Events:**

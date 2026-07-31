@@ -3,7 +3,7 @@
 //!
 //! Validates DAG with linear dependencies where each task depends on the previous.
 
-use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
+use ritmo::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 use std::collections::HashSet;
 

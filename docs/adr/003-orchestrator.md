@@ -67,7 +67,7 @@ pctl (CLI)
 ├── pergamini-control      -- DB models, queries (control plane)
 │   └── event_handlers.rs  -- Interprets abstract events, updates DB
 │
-└── pergamini-orchestrator -- Generic DAG executor (no domain knowledge)
+└── ritmo -- Generic DAG executor (no domain knowledge)
          │
          │ tokio channels (abstract JSON payloads)
          ▼
@@ -112,7 +112,7 @@ The orchestrator DAG is completely generic. Tasks have:
 - No knowledge of what the task actually does
 
 ```rust
-// pergamini-orchestrator/src/task.rs
+// ritmo/src/task.rs
 
 /// A generic task in a DAG
 pub struct Task {
@@ -374,7 +374,7 @@ Task events additionally include:
 - Consistent `attempt`/`max_attempts` on task lifecycle events - enables progress display ("attempt 2/3")
 
 ```rust
-// pergamini-orchestrator/src/events.rs
+// ritmo/src/events.rs
 
 /// Events emitted by the orchestrator.
 ///
@@ -529,7 +529,7 @@ The control plane handles each event variant and interprets the payload:
 
 ```rust
 // pctl/src/event_handlers.rs
-use pergamini_orchestrator::{Event, DagId, TaskId};
+use ritmo::{Event, DagId, TaskId};
 
 /// Payload for DAG-level events
 #[derive(Deserialize)]
@@ -670,7 +670,7 @@ pub async fn handle_event(event: Event, pool: &PgPool) -> Result<(), Error> {
 The executor runs tasks respecting dependencies. It emits events with payloads provided by tasks:
 
 ```rust
-// pergamini-orchestrator/src/executor.rs
+// ritmo/src/executor.rs
 
 pub struct Executor {
     dag_id: DagId,
@@ -965,7 +965,7 @@ impl Default for RetryConfig {
 Recovery loads DAG state from the `orchestrator` schema and rebuilds the DAG with completed tasks marked:
 
 ```rust
-// pergamini-orchestrator/src/recovery.rs
+// ritmo/src/recovery.rs
 
 pub async fn find_incomplete_dag(pool: &PgPool) -> Result<Option<DagExecution>, Error> {
     sqlx::query_as!(
@@ -1119,7 +1119,7 @@ apps/
 ```
 
 **Key separation:**
-- `pergamini-orchestrator`: Generic. No UUIDs, no tenants, no resources. Just tasks, DAGs, events.
+- `ritmo`: Generic. No UUIDs, no tenants, no resources. Just tasks, DAGs, events.
 - `pctl`: Domain-specific. Knows about tenants, resources, Neon, S3. Builds DAGs, interprets payloads.
 
 ---
@@ -1225,7 +1225,7 @@ handled directly by the Scheduler using the task's executor function.
 The Executor is a trait allowing different execution backends:
 
 ```rust
-// pergamini-orchestrator/src/executor/mod.rs
+// ritmo/src/executor/mod.rs
 
 use async_trait::async_trait;
 
@@ -1540,7 +1540,7 @@ The orchestrator uses an abstract storage backend for persistence. The backend k
 ### Trait Definition
 
 ```rust
-// pergamini-orchestrator/src/storage/backend.rs
+// ritmo/src/storage/backend.rs
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -1656,7 +1656,7 @@ backend.transaction(|mut tx| async move {
 ### Feature Flags
 
 ```toml
-# pergamini-orchestrator/Cargo.toml
+# ritmo/Cargo.toml
 [features]
 default = ["postgres"]
 postgres = ["sqlx"]

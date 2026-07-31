@@ -570,8 +570,8 @@ No changes needed to handlers - they already correctly mark tasks as `Failed`.
 
 | File | Changes |
 |------|---------|
-| `pergamini-orchestrator-macros/src/task.rs` | Validate: non-idempotent tasks MUST have `rollback` attribute |
-| `pergamini-orchestrator-macros/src/task.rs` | Add `rollback_on_retry` attribute parsing (default: `false` for idempotent) |
+| `ritmo-macros/src/task.rs` | Validate: non-idempotent tasks MUST have `rollback` attribute |
+| `ritmo-macros/src/task.rs` | Add `rollback_on_retry` attribute parsing (default: `false` for idempotent) |
 
 **Macro validation logic:**
 ```rust

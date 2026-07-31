@@ -4,7 +4,7 @@
 
 use crate::render::{symbols, Render};
 use chrono::{DateTime, Utc};
-use pergamini_orchestrator::{DagExecution, DagStatus};
+use ritmo::{DagExecution, DagStatus};
 use serde::Serialize;
 use tabled::{settings::Style, Table, Tabled};
 

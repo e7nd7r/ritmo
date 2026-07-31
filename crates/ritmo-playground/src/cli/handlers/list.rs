@@ -6,7 +6,7 @@ use crate::cli::views::{DagInfo, ListOutput};
 use crate::cli::Cli;
 use crate::context::OrchestratorHandle;
 use crate::render::RenderContext;
-use pergamini_orchestrator::Dag;
+use ritmo::Dag;
 
 /// Execute the list command.
 ///
@@ -154,7 +154,7 @@ fn build_task_chain(dag: &Dag) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pergamini_orchestrator::{RetryConfig, TaskDefinition};
+    use ritmo::{RetryConfig, TaskDefinition};
     use serde_json::json;
     use std::sync::Arc;
 

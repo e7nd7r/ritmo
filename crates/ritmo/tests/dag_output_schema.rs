@@ -4,7 +4,7 @@
 //! Verifies that the #[derive(TaskOutput)] works correctly and that
 //! schema validation functions properly.
 
-use pergamini_orchestrator::{dag, task, TaskContext, TaskOutput, TaskResult};
+use ritmo::{dag, task, TaskContext, TaskOutput, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

@@ -33,7 +33,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::storage::{PostgresBackend, StorageBackend};
+//! use ritmo::storage::{PostgresBackend, StorageBackend};
 //! use serde_json::json;
 //!
 //! let backend = PostgresBackend::connect("postgres://localhost/mydb").await?;

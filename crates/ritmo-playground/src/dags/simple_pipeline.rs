@@ -4,7 +4,7 @@
 //!
 //! Each task simulates some work and passes data to the next.
 
-use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
+use ritmo::{dag, task, TaskContext, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -51,7 +51,7 @@ struct TaskAOutput {
 #[task(dag = SimplePipelineDag, depends_on = [task_a], idempotent = true)]
 async fn task_b(
     _ctx: TaskContext<SimplePipelineDag>,
-    pergamini_orchestrator::Input(input): pergamini_orchestrator::Input<TaskBInput>,
+    ritmo::Input(input): ritmo::Input<TaskBInput>,
 ) -> TaskResult<Value> {
     eprintln!(
         "[task_b] Starting — received from task_a: step={}, value={}",
@@ -87,7 +87,7 @@ struct TaskBOutput {
 #[task(dag = SimplePipelineDag, depends_on = [task_b], idempotent = true)]
 async fn task_c(
     _ctx: TaskContext<SimplePipelineDag>,
-    pergamini_orchestrator::Input(input): pergamini_orchestrator::Input<TaskCInput>,
+    ritmo::Input(input): ritmo::Input<TaskCInput>,
 ) -> TaskResult<Value> {
     eprintln!(
         "[task_c] Starting — received from task_b: step={}, value={}",

@@ -275,10 +275,10 @@ pub fn expand_rollback_task(args: RollbackTaskArgs, input: ItemFn) -> syn::Resul
         #[allow(non_camel_case_types)]
         pub struct #rollback_struct_name;
 
-        impl pergamini_orchestrator::RollbackTask for #rollback_struct_name {}
+        impl ritmo::RollbackTask for #rollback_struct_name {}
 
         ::inventory::submit! {
-            pergamini_orchestrator::TaskRegistration {
+            ritmo::TaskRegistration {
                 dag_type_id: std::any::TypeId::of::<#dag_type>(),
                 task_name: #task_name,
                 depends_on: &[],

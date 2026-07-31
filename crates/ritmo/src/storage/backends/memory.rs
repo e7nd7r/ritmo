@@ -59,7 +59,7 @@ type DataStore = HashMap<String, HashMap<String, StoredDocument>>;
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::storage::{InMemoryBackend, StorageBackend};
+/// use ritmo::storage::{InMemoryBackend, StorageBackend};
 /// use serde_json::json;
 ///
 /// # tokio_test::block_on(async {

@@ -241,7 +241,7 @@ just playground-bench --rate 10 --duration 5m --inputs workload.jsonl
 ### Module Structure
 
 ```
-apps/orchestrator-playground/src/
+apps/ritmo-playground/src/
 ├── bench/
 │   ├── mod.rs          # bench command entry point + gRPC client setup
 │   ├── rate.rs         # scale functions, noise functions, rate(t) composition
@@ -480,11 +480,11 @@ With `--json`, tables are skipped and a JSON object is emitted to stdout for pro
 ```just
 # Run a bench (usage: just playground-bench <dag> [options])
 playground-bench *args:
-    cargo run -p orchestrator-playground -- bench {{args}}
+    cargo run -p ritmo-playground -- bench {{args}}
 
 # Run a bench with Postgres storage
 playground-bench-pg *args: playground-ensure-db
-    cargo run -p orchestrator-playground -- bench --db {{playground_db}} {{args}}
+    cargo run -p ritmo-playground -- bench --db {{playground_db}} {{args}}
 ```
 
 ---

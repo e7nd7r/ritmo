@@ -10,7 +10,7 @@
 //!
 //! ```ignore
 //! use serde::Serialize;
-//! use pergamini_orchestrator::TaskOutput;
+//! use ritmo::TaskOutput;
 //!
 //! #[derive(Serialize, TaskOutput)]
 //! struct DbOutput {
@@ -547,7 +547,7 @@ mod tests {
 
     mod task_output_tests {
         // Create an alias so the derive macro's generated code works inside the crate
-        extern crate self as pergamini_orchestrator;
+        extern crate self as ritmo;
 
         use super::*;
         use crate::TaskOutput as TaskOutputDerive;

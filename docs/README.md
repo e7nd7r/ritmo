@@ -1,4 +1,4 @@
-# Pergamini Orchestrator
+# ritmo — design documents
 
 DAG-based task orchestration library. Provides scheduling, execution, and state management for complex workflows.
 

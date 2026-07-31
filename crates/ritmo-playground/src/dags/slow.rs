@@ -11,7 +11,7 @@
 //! - Testing cancellation mid-execution
 //! - Verifying progress display updates
 
-use pergamini_orchestrator::{dag, task, Input, TaskContext, TaskResult};
+use ritmo::{dag, task, Input, TaskContext, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;

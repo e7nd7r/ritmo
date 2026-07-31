@@ -15,14 +15,14 @@ use axum::Router;
 use color_eyre::eyre::{Result, WrapErr};
 use futures::StreamExt;
 use metrics_exporter_prometheus::PrometheusHandle;
-use pergamini_orchestrator::Event;
+use ritmo::Event;
 use tracing::{error, info, warn};
 
 use crate::config::{PlaygroundConfig, StorageConfig};
 use crate::context::OrchestratorHandle;
 use crate::dags::state::{FakeDatabase, PlaygroundWorkerState};
 use crate::observability::{self, LogFormat, ObservabilityConfig};
-use pergamini_orchestrator::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
+use ritmo::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
 
 /// Configuration for the pub/sub service.
 pub struct PubsubConfig {

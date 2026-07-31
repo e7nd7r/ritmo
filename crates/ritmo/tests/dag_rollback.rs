@@ -3,7 +3,7 @@
 //!
 //! Validates that rollback tasks are correctly linked to their forward tasks.
 
-use pergamini_orchestrator::{dag, rollback_task, task, TaskContext, TaskResult};
+use ritmo::{dag, rollback_task, task, TaskContext, TaskResult};
 use serde_json::json;
 
 #[dag(name = "rollback_dag", version = "1.0", auto_register = false)]

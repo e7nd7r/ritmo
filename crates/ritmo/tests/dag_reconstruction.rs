@@ -8,7 +8,7 @@
 //! serialized. These tests verify we can capture and restore the DAG's
 //! structural information (topology, dependencies, payloads).
 
-use pergamini_orchestrator::{dag, task, RetryConfig, TaskContext, TaskResult};
+use ritmo::{dag, task, RetryConfig, TaskContext, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -59,7 +59,7 @@ pub struct DagModel {
 
 impl DagModel {
     /// Create a model from a DAG, capturing its structure.
-    pub fn from_dag(dag: &pergamini_orchestrator::Dag) -> Self {
+    pub fn from_dag(dag: &ritmo::Dag) -> Self {
         let tasks = dag
             .tasks
             .iter()

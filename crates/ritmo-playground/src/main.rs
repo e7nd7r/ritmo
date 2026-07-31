@@ -15,7 +15,7 @@ use color_eyre::Result;
 use config::{PlaygroundConfig, StorageConfig};
 use context::OrchestratorHandle;
 use dags::state::{FakeDatabase, PlaygroundWorkerState};
-use pergamini_orchestrator::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
+use ritmo::{LocalExecutorConfig, OrchestratorBuilder, PostgresConfig};
 
 #[tokio::main]
 async fn main() -> Result<()> {

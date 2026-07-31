@@ -7,7 +7,7 @@ use crate::cli::Cli;
 use crate::context::OrchestratorHandle;
 use crate::display::{DagSummary, DisplayConfig, ProgressDisplay};
 use crate::render::{get_skin, OutputFormat as RenderFormat, Render};
-use pergamini_orchestrator::OrchestratorError;
+use ritmo::OrchestratorError;
 use std::process;
 use uuid::Uuid;
 

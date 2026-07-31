@@ -1,9 +1,9 @@
 [package]
-name = "pergamini-orchestrator"
+name = "ritmo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Generic DAG executor for Pergamini"
+description = "Generic DAG executor with macro-defined tasks, typed dependency extraction, rollback and crash recovery"
 
 [features]
 default = []
@@ -16,7 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 # Proc macros
-pergamini-orchestrator-macros = { path = "../orchestrator-macros" }
+ritmo-macros = { path = "../ritmo-macros", version = "0.1.0" }
 
 # Utilities
 thiserror.workspace = true

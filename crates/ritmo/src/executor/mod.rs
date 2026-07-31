@@ -43,7 +43,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::executor::{Executor, LocalExecutor, ExecutorConfig};
+//! use ritmo::executor::{Executor, LocalExecutor, ExecutorConfig};
 //!
 //! let executor = LocalExecutor::new(ExecutorConfig::default());
 //! let outcome = executor.execute(&task, ctx).await?;
@@ -140,7 +140,7 @@ impl EventReceiver {
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::executor::{Executor, ExecutionContext};
+/// use ritmo::executor::{Executor, ExecutionContext};
 ///
 /// async fn start_task(executor: &impl Executor, task: &Task, ctx: ExecutionContext) {
 ///     match executor.execute(task, ctx).await {

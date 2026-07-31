@@ -11,7 +11,7 @@ This document captures the issues discovered while implementing the `playground 
 
 ## Problem Statement
 
-Running `cargo run -p orchestrator-playground -- run simple_pipeline` fails with:
+Running `cargo run -p ritmo-playground -- run simple_pipeline` fails with:
 
 ```
 ✗ Scheduler error: execution stuck: 019ba863-8a97-75c0-bdcf-37a54b2ceaad
@@ -27,7 +27,7 @@ Investigation revealed **three interconnected issues** that must be fixed for th
 Tasks are dispatched but never complete. The Worker can't find the DAG.
 
 ### Root Cause
-In `apps/orchestrator-playground/src/runner.rs`, the `create_executor()` function creates an **empty** `DagRegistry`:
+In `apps/ritmo-playground/src/runner.rs`, the `create_executor()` function creates an **empty** `DagRegistry`:
 
 ```rust
 // Line 239 - THE BUG
@@ -79,7 +79,7 @@ pub fn get_global_registry() -> Arc<DagRegistry> {
 }
 ```
 
-**File: `apps/orchestrator-playground/src/runner.rs`**
+**File: `apps/ritmo-playground/src/runner.rs`**
 ```rust
 // Change line 239 from:
 let registry = Arc::new(DagRegistry::new());
@@ -90,8 +90,8 @@ let registry = get_global_registry();
 
 ### Files to Modify
 - `libs/orchestrator/src/registry/mod.rs` - Change return type
-- `apps/orchestrator-playground/src/runner.rs` - Use global registry
-- `apps/orchestrator-playground/src/cli/handlers/list.rs` - Update caller
+- `apps/ritmo-playground/src/runner.rs` - Use global registry
+- `apps/ritmo-playground/src/cli/handlers/list.rs` - Update caller
 - `libs/orchestrator/src/scheduler/execution.rs` - Update callers (lines 181, 353)
 - `libs/orchestrator/src/scheduler/triggers.rs` - Update caller (line 59)
 - `libs/orchestrator/src/lib.rs` - Update re-export if needed
@@ -322,12 +322,12 @@ fn determine_final_dag_status(task_states: &[TaskState]) -> DagStatus {
 
 ```bash
 # Build and test
-cargo build -p orchestrator-playground
-cargo test -p pergamini-orchestrator
+cargo build -p ritmo-playground
+cargo test -p ritmo
 
 # Manual testing
-cargo run -p orchestrator-playground -- list
-cargo run -p orchestrator-playground -- run simple_pipeline
+cargo run -p ritmo-playground -- list
+cargo run -p ritmo-playground -- run simple_pipeline
 
 # CI verification
 cargo fmt --all -- --check
@@ -354,7 +354,7 @@ libs/orchestrator/src/
 │   └── local.rs             # LocalExecutor - Issue 1
 └── events.rs                # Event types
 
-apps/orchestrator-playground/src/
+apps/ritmo-playground/src/
 ├── main.rs                  # CLI entry point
 ├── runner.rs                # create_executor() - Issue 1
 ├── cli/handlers/

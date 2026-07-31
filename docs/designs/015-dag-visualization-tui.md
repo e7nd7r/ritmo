@@ -352,7 +352,7 @@ The orchestrator has all the data needed for visualization, but **no single meth
 
 **Current Flow** (`Runner::get_status()`):
 ```rust
-// apps/orchestrator-playground/src/runner.rs:169-174
+// apps/ritmo-playground/src/runner.rs:169-174
 pub async fn get_status(&self, execution_id: &Uuid) -> Result<Option<DagExecution>, RunnerError> {
     Ok(self.scheduler.get_execution(execution_id).await?)
 }
@@ -597,7 +597,7 @@ Layout::horizontal([
 Following ratatui conventions (`ListState`, `TableState`), widgets are self-contained components that can be composed into different screens. Each widget has a companion state struct that manages its internal state and event handling.
 
 ```
-apps/orchestrator-playground/src/tui/
+apps/ritmo-playground/src/tui/
 ├── mod.rs              # TUI module exports
 ├── event.rs            # Shared Event, Message, Command types
 ├── layout.rs           # Sugiyama layout algorithm
@@ -828,7 +828,7 @@ Before implementing the TUI, these changes are required in `libs/orchestrator`:
 ### Phase 1: TUI Infrastructure
 
 **1.1 Project setup**
-- Add `ratatui`, `crossterm` dependencies to `apps/orchestrator-playground`
+- Add `ratatui`, `crossterm` dependencies to `apps/ritmo-playground`
 - Create `src/tui/mod.rs` module structure
 - Set up `widgets/` and `screens/` directories
 

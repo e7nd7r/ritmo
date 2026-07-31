@@ -9,7 +9,7 @@
 //! The `flaky` task fails on the first attempt and succeeds on retry,
 //! exercising the orchestrator's retry strategy and exponential backoff.
 
-use pergamini_orchestrator::{dag, task, Input, TaskContext, TaskError, TaskResult};
+use ritmo::{dag, task, Input, TaskContext, TaskError, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;

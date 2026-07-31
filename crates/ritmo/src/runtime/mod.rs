@@ -6,7 +6,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::runtime::{
+//! use ritmo::runtime::{
 //!     Orchestrator, OrchestratorBuilder, LocalExecutorConfig, PostgresConfig,
 //! };
 //!

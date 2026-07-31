@@ -6,7 +6,7 @@ use crate::cli::views::status::StatusOutput;
 use crate::cli::Cli;
 use crate::context::OrchestratorHandle;
 use crate::render::{get_skin, Render};
-use pergamini_orchestrator::{DagStatus, OrchestratorError};
+use ritmo::{DagStatus, OrchestratorError};
 use std::process;
 use uuid::Uuid;
 

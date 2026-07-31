@@ -17,7 +17,7 @@ changelog:
 
 ## Overview
 
-Add structured logging, distributed tracing, and metrics to `pergamini-orchestrator`. The library currently uses `eprintln!` for error output and has no instrumentation. This design adds vendor-agnostic observability using `tracing` (library-level) and OpenTelemetry (consumer-level), supporting any backend (Grafana stack, Datadog, Elastic, etc.) via OTLP.
+Add structured logging, distributed tracing, and metrics to `ritmo`. The library currently uses `eprintln!` for error output and has no instrumentation. This design adds vendor-agnostic observability using `tracing` (library-level) and OpenTelemetry (consumer-level), supporting any backend (Grafana stack, Datadog, Elastic, etc.) via OTLP.
 
 ## Goals
 
@@ -121,7 +121,7 @@ Use `tracing` for structured logging and distributed tracing spans. Use `metrics
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│              pergamini-orchestrator (library)            │
+│              ritmo (library)            │
 │                                                         │
 │  tracing::{info, warn, error, debug, instrument}        │
 │  ├── Structured log events with context fields          │
@@ -136,7 +136,7 @@ Use `tracing` for structured logging and distributed tracing spans. Use `metrics
           Consumer chooses exporters
                        │
 ┌──────────────────────▼──────────────────────────────────┐
-│           orchestrator-playground (consumer)             │
+│           ritmo-playground (consumer)             │
 │                                                         │
 │  tracing-subscriber                                     │
 │  ├── fmt layer (console: pretty or JSON)                │
@@ -176,7 +176,7 @@ Structured fields come from **three layers**, each adding its own context:
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐
 │ Layer 1: Library spans (#[instrument])                                      │
-│ Added by pergamini-orchestrator at method boundaries                        │
+│ Added by ritmo at method boundaries                        │
 │ Fields: execution_id, dag_name, task_name, attempt                         │
 │                                                                            │
 │ These propagate to ALL events within the span — any info!(), warn!(),      │
@@ -199,7 +199,7 @@ Structured fields come from **three layers**, each adding its own context:
 {
   "timestamp": "2026-02-06T10:30:00.123Z",
   "level": "INFO",
-  "target": "pergamini_orchestrator::scheduler::execution",
+  "target": "ritmo::scheduler::execution",
   "message": "task dispatched",
   "execution_id": "019c3255-7291-7b21-bef4-a430c71490b8",
   "dag_name": "order_workflow",
@@ -209,7 +209,7 @@ Structured fields come from **three layers**, each adding its own context:
   "span": "tick_running",
   "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
   "span_id": "00f067aa0ba902b7",
-  "service.name": "orchestrator-playground",
+  "service.name": "ritmo-playground",
   "service.version": "0.1.0"
 }
 ```
@@ -250,7 +250,7 @@ async fn tick_running(&self, execution_id: &ExecutionId, execution: DagExecution
 // Layer 2 + 3: Consumer configures what wraps the library's tracing calls
 fn init_observability(config: &ObservabilityConfig) {
     let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,pergamini_orchestrator=debug"));
+        .unwrap_or_else(|_| EnvFilter::new("info,ritmo=debug"));
 
     // Layer 2: fmt layer adds timestamp, level, target
     let fmt_layer = match config.log_format {
@@ -720,7 +720,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 
 fn init_observability(otlp_endpoint: Option<&str>) {
     let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,pergamini_orchestrator=debug"));
+        .unwrap_or_else(|_| EnvFilter::new("info,ritmo=debug"));
 
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_target(false);
@@ -775,7 +775,7 @@ let app = Router::new()
 Add optional observability stack to playground infrastructure:
 
 ```yaml
-# apps/orchestrator-playground/infrastructure/docker-compose.observability.yml
+# apps/ritmo-playground/infrastructure/docker-compose.observability.yml
 services:
   alloy:
     image: grafana/alloy:latest
@@ -840,7 +840,7 @@ libs/orchestrator/
         ├── execution.rs          # MODIFY: add spans, emit metrics
         └── handlers.rs           # MODIFY: add tracing to event processing
 
-apps/orchestrator-playground/
+apps/ritmo-playground/
 ├── Cargo.toml                    # Add: OTLP, prometheus exporter crates
 ├── src/
 │   └── server/
@@ -917,7 +917,7 @@ apps/orchestrator-playground/
 4. **Log format toggle**: DECIDED: Add `--log-format json|pretty` CLI flag to the playground.
    - Default: `pretty` (developer-friendly console output)
    - JSON mode: useful for log aggregation (Loki, CloudWatch, etc.)
-   - The `RUST_LOG` env var controls log levels independently (e.g., `RUST_LOG=info,pergamini_orchestrator=debug`).
+   - The `RUST_LOG` env var controls log levels independently (e.g., `RUST_LOG=info,ritmo=debug`).
 
 ---
 

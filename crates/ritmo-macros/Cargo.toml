@@ -1,9 +1,9 @@
 [package]
-name = "pergamini-orchestrator-macros"
+name = "ritmo-macros"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Proc macros for pergamini-orchestrator DAG definitions"
+description = "Proc macros for ritmo DAG definitions"
 
 [lib]
 proc-macro = true

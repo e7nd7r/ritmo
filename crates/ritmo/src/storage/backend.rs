@@ -38,7 +38,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::storage::{StorageBackend, InMemoryBackend};
+/// use ritmo::storage::{StorageBackend, InMemoryBackend};
 ///
 /// let backend = InMemoryBackend::new();
 ///

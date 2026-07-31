@@ -33,7 +33,7 @@ This document defines the macro-based approach for defining DAGs in the orchestr
 ### `#[dag]` - Define a DAG struct
 
 ```rust
-use pergamini_orchestrator::dag;
+use ritmo::dag;
 
 #[dag(
     name = "provision",
@@ -213,7 +213,7 @@ The orchestrator merges initial payload with return value. Control plane receive
 ```rust
 // src/dags/provision.rs
 
-use pergamini_orchestrator::{dag, task, payload, TaskResult, EventSender, TaskError};
+use ritmo::{dag, task, payload, TaskResult, EventSender, TaskError};
 use serde_json::json;
 
 #[dag(name = "provision", version = "1.0", retry = 2)]
@@ -849,7 +849,7 @@ mod graph_reconstruction {
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC001-F0-01 | Create pergamini-orchestrator crate with core types | ✅ Done |
+| EPIC001-F0-01 | Create ritmo crate with core types | ✅ Done |
 | EPIC001-F0-02 | Implement EventSender for mid-task messages | ✅ Done |
 | EPIC001-F0-03 | Implement TaskRegistration and inventory collection | ✅ Done |
 | EPIC001-F0-04 | Implement #[dag] proc macro | ✅ Done |

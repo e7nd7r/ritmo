@@ -3,7 +3,7 @@
 //!
 //! Validates the #[payload] attribute for defining task initial payloads.
 
-use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
+use ritmo::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 
 // =============================================================================

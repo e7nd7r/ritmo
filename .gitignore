@@ -1,0 +1,18 @@
+# Build artifacts
+/target
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Environment
+.env
+.env.local
+
+# Insta snapshot review leftovers
+*.snap.new
+
+# OS
+.DS_Store

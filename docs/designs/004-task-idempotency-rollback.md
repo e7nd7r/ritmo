@@ -355,7 +355,7 @@ pub async fn delete_database(...) -> TaskResult { ... }
 ## Full Example
 
 ```rust
-use pergamini_orchestrator::{dag, task, rollback_task, TaskResult, EventSender};
+use ritmo::{dag, task, rollback_task, TaskResult, EventSender};
 use serde_json::json;
 
 #[dag(name = "provision", version = "2.0", retry = 2)]

@@ -29,14 +29,14 @@ impl OutputTraitKind {
 
 /// Container attributes parsed from `#[task_output(...)]`.
 struct ContainerAttrs {
-    /// The crate path to use (defaults to `pergamini_orchestrator`).
+    /// The crate path to use (defaults to `ritmo`).
     crate_path: syn::Path,
 }
 
 impl Default for ContainerAttrs {
     fn default() -> Self {
         Self {
-            crate_path: syn::parse_quote!(pergamini_orchestrator),
+            crate_path: syn::parse_quote!(ritmo),
         }
     }
 }
@@ -48,7 +48,7 @@ struct OutputAttrArgs {
 
 impl Parse for OutputAttrArgs {
     fn parse(input: ParseStream) -> Result<Self> {
-        let mut crate_path: syn::Path = syn::parse_quote!(pergamini_orchestrator);
+        let mut crate_path: syn::Path = syn::parse_quote!(ritmo);
 
         while !input.is_empty() {
             let ident: syn::Ident = input.parse()?;

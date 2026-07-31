@@ -73,7 +73,7 @@ Minor versions are updated in-place as bugs are fixed:
 
 ```rust
 // provision_v1.rs - minor version bumped from 1.0 → 1.5 over time
-use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
+use ritmo::{dag, task, EventSender, TaskResult};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -2067,7 +2067,7 @@ libs/orchestrator/src/
 ## Usage Example
 
 ```rust
-use pergamini_orchestrator::{
+use ritmo::{
     scheduler::{Scheduler, SchedulerConfig, DagRetryConfig},
     storage::PostgresBackend,
 };

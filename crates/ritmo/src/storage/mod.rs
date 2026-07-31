@@ -29,7 +29,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::storage::{StorageBackend, InMemoryBackend, Filter};
+//! use ritmo::storage::{StorageBackend, InMemoryBackend, Filter};
 //!
 //! // Create a backend
 //! let backend = InMemoryBackend::new();

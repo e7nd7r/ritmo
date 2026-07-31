@@ -19,9 +19,7 @@
 //! CONFIRM_SUCCEED=1 playground run rollback_flow
 //! ```
 
-use pergamini_orchestrator::{
-    dag, rollback_task, task, Input, TaskContext, TaskError, TaskOutput, TaskResult,
-};
+use ritmo::{dag, rollback_task, task, Input, TaskContext, TaskError, TaskOutput, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;

@@ -3,7 +3,7 @@
 //!
 //! Validates runtime validation catches errors like cycles and unknown dependencies.
 
-use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
+use ritmo::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 
 // =============================================================================
@@ -15,8 +15,8 @@ use serde_json::json;
 // on manually constructed DAGs instead.
 
 mod cycle_detection {
-    use pergamini_orchestrator::test_utils::{dummy_factory, test_dag_context};
-    use pergamini_orchestrator::{Dag, DagValidationError, RetryConfig, TaskDefinition};
+    use ritmo::test_utils::{dummy_factory, test_dag_context};
+    use ritmo::{Dag, DagValidationError, RetryConfig, TaskDefinition};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -177,8 +177,8 @@ mod unknown_dependency {
 // (see DES003-16). Retry safety validation will be implemented at the task level.
 
 mod rollback_tasks {
-    use pergamini_orchestrator::test_utils::{dummy_factory, test_dag_context};
-    use pergamini_orchestrator::{Dag, RetryConfig, TaskDefinition};
+    use ritmo::test_utils::{dummy_factory, test_dag_context};
+    use ritmo::{Dag, RetryConfig, TaskDefinition};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -260,7 +260,7 @@ mod rollback_tasks {
         assert!(result.is_err());
         assert!(matches!(
             result,
-            Err(pergamini_orchestrator::DagValidationError::TaskRequiresRollback { .. })
+            Err(ritmo::DagValidationError::TaskRequiresRollback { .. })
         ));
     }
 }

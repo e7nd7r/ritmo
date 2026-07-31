@@ -292,7 +292,7 @@ pub fn generate_task_factory(
             let inner_type = &extractor.inner_type;
             quote! {
                 let #binding = {
-                    type __StateType = <#dag_type as pergamini_orchestrator::HasWorkerState>::State;
+                    type __StateType = <#dag_type as ritmo::HasWorkerState>::State;
                     let __state_any = __exec_ctx.worker_state
                         .as_ref()
                         .expect(concat!(
@@ -305,10 +305,10 @@ pub fn generate_task_factory(
                             "Worker state type mismatch for ", #task_kind_str, " '", #task_name,
                             "'. Expected ", stringify!(__StateType)
                         ));
-                    <pergamini_orchestrator::Dep<#inner_type>
-                        as pergamini_orchestrator::FromDeps<__StateType>>::from_deps(__state)
+                    <ritmo::Dep<#inner_type>
+                        as ritmo::FromDeps<__StateType>>::from_deps(__state)
                         .await
-                        .map_err(|e| -> pergamini_orchestrator::TaskError { e.into() })?
+                        .map_err(|e| -> ritmo::TaskError { e.into() })?
                         .into_inner()
                 };
             }
@@ -324,8 +324,8 @@ pub fn generate_task_factory(
             let inner_type = &extractor.inner_type;
             quote! {
                 let #binding = {
-                    let __extracted = <pergamini_orchestrator::Input<#inner_type>
-                        as pergamini_orchestrator::FromTaskContext<#dag_type>>::from_context(&__ctx)?;
+                    let __extracted = <ritmo::Input<#inner_type>
+                        as ritmo::FromTaskContext<#dag_type>>::from_context(&__ctx)?;
                     __extracted.into_inner()
                 };
             }
@@ -337,19 +337,19 @@ pub fn generate_task_factory(
         .chain(params.dep_extractors.iter().map(|e| {
             let binding = &e.binding;
             let inner_type = &e.inner_type;
-            quote! { pergamini_orchestrator::Dep::<#inner_type>(#binding) }
+            quote! { ritmo::Dep::<#inner_type>(#binding) }
         }))
         .chain(params.input_extractors.iter().map(|e| {
             let binding = &e.binding;
             let inner_type = &e.inner_type;
-            quote! { pergamini_orchestrator::Input::<#inner_type>(#binding) }
+            quote! { ritmo::Input::<#inner_type>(#binding) }
         }))
         .collect();
 
     Ok(quote! {
-        |__exec_ctx: pergamini_orchestrator::ExecutionContext,
+        |__exec_ctx: ritmo::ExecutionContext,
          __dag_any: std::sync::Arc<dyn std::any::Any + Send + Sync>|
-            -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
+            -> futures::future::BoxFuture<'static, ritmo::TaskResult<serde_json::Value>> {
             Box::pin(async move {
                 let __dag = __dag_any
                     .downcast::<#dag_type>()
@@ -357,7 +357,7 @@ pub fn generate_task_factory(
 
                 #(#dep_extractions)*
 
-                let __ctx = pergamini_orchestrator::TaskContext::new(
+                let __ctx = ritmo::TaskContext::new(
                     __exec_ctx.execution_id,
                     __exec_ctx.dag_name,
                     __exec_ctx.dag_version,
@@ -390,20 +390,20 @@ pub fn generate_retry_config_tokens(
 ) -> syn::Result<TokenStream> {
     match (retry, retry_strategy) {
         (Some(retry_count), _) => {
-            Ok(quote! { || pergamini_orchestrator::RetryConfig::with_max_attempts(#retry_count) })
+            Ok(quote! { || ritmo::RetryConfig::with_max_attempts(#retry_count) })
         }
         (None, Some(strategy)) => {
             let strategy_str = strategy.value();
             match strategy_str.as_str() {
-                "none" => Ok(quote! { || pergamini_orchestrator::RetryStrategy::None.to_config() }),
+                "none" => Ok(quote! { || ritmo::RetryStrategy::None.to_config() }),
                 "quick" => {
-                    Ok(quote! { || pergamini_orchestrator::RetryStrategy::Quick.to_config() })
+                    Ok(quote! { || ritmo::RetryStrategy::Quick.to_config() })
                 }
                 "patient" => {
-                    Ok(quote! { || pergamini_orchestrator::RetryStrategy::Patient.to_config() })
+                    Ok(quote! { || ritmo::RetryStrategy::Patient.to_config() })
                 }
                 "default" => {
-                    Ok(quote! { || pergamini_orchestrator::RetryStrategy::Default.to_config() })
+                    Ok(quote! { || ritmo::RetryStrategy::Default.to_config() })
                 }
                 _ => Err(syn::Error::new_spanned(
                     strategy,
@@ -411,7 +411,7 @@ pub fn generate_retry_config_tokens(
                 )),
             }
         }
-        (None, None) => Ok(quote! { pergamini_orchestrator::RetryConfig::default }),
+        (None, None) => Ok(quote! { ritmo::RetryConfig::default }),
     }
 }
 

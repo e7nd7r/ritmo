@@ -11,8 +11,8 @@
 //! the task graph structure. If a change is intentional (e.g., adding a new task),
 //! the developer must explicitly acknowledge it.
 
-use pergamini_orchestrator::test_utils::{dummy_factory, test_dag_context};
-use pergamini_orchestrator::{Dag, RetryConfig, TaskDefinition};
+use ritmo::test_utils::{dummy_factory, test_dag_context};
+use ritmo::{Dag, RetryConfig, TaskDefinition};
 use serde_json::json;
 use std::sync::Arc;
 

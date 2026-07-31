@@ -6,7 +6,7 @@ use crate::cli::Cli;
 use crate::context::OrchestratorHandle;
 use crate::display::{DagSummary, DisplayConfig, ProgressDisplay};
 use crate::render::OutputFormat as RenderFormat;
-use pergamini_orchestrator::{DagExecution, DagStatus, OrchestratorError};
+use ritmo::{DagExecution, DagStatus, OrchestratorError};
 use serde_json::Value;
 use std::process;
 use std::time::Duration;

@@ -3,7 +3,7 @@
 //!
 //! Tests for more complex graph structures.
 
-use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
+use ritmo::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 use std::collections::HashSet;
 

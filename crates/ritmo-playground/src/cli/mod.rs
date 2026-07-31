@@ -14,7 +14,7 @@ pub use crate::observability::LogFormat;
 /// A CLI tool for testing the orchestrator before building the console service.
 /// Supports multiple operational modes: CLI (one-shot), Server (gRPC), Pub/Sub (NATS).
 #[derive(Parser, Debug)]
-#[command(name = "orchestrator-playground")]
+#[command(name = "ritmo-playground")]
 #[command(version, about, long_about = None)]
 pub struct Cli {
     #[command(subcommand)]

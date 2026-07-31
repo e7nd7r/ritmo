@@ -4,7 +4,7 @@
 //! to extract a dependency. If worker state is not plumbed through the
 //! LocalExecutor → Worker chain, this task will fail at runtime.
 
-use pergamini_orchestrator::{dag, task, Dep, TaskContext, TaskResult};
+use ritmo::{dag, task, Dep, TaskContext, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 

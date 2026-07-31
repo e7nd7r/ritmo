@@ -8,7 +8,7 @@
 //! For complex queries, use the `FilterBuilder` for ergonomic construction:
 //!
 //! ```ignore
-//! use pergamini_orchestrator::storage::FilterBuilder;
+//! use ritmo::storage::FilterBuilder;
 //!
 //! let filter = FilterBuilder::new()
 //!     .eq("status", "pending")
@@ -21,7 +21,7 @@
 //! Filters can be combined using `and_with` and `or_with` methods:
 //!
 //! ```ignore
-//! use pergamini_orchestrator::storage::Filter;
+//! use ritmo::storage::Filter;
 //!
 //! let filter = Filter::eq("status", "pending")
 //!     .and_with(Filter::gt("priority", 5));
@@ -38,7 +38,7 @@ use serde_json::Value;
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::storage::Filter;
+/// use ritmo::storage::Filter;
 ///
 /// // Find all tasks with status "pending"
 /// let filter = Filter::eq("status", "pending");
@@ -106,7 +106,7 @@ impl Filter {
     /// # Example
     ///
     /// ```ignore
-    /// use pergamini_orchestrator::storage::Filter;
+    /// use ritmo::storage::Filter;
     ///
     /// let filter = Filter::eq("status", "pending");
     /// ```
@@ -124,7 +124,7 @@ impl Filter {
     /// # Example
     ///
     /// ```ignore
-    /// use pergamini_orchestrator::storage::Filter;
+    /// use ritmo::storage::Filter;
     /// use serde_json::json;
     ///
     /// let filter = Filter::in_values("status", vec![json!("pending"), json!("running")]);
@@ -163,7 +163,7 @@ impl Filter {
     /// # Example
     ///
     /// ```ignore
-    /// use pergamini_orchestrator::storage::Filter;
+    /// use ritmo::storage::Filter;
     ///
     /// let filter = Filter::and(vec![
     ///     Filter::eq("status", "pending"),
@@ -199,7 +199,7 @@ impl Filter {
     /// # Example
     ///
     /// ```ignore
-    /// use pergamini_orchestrator::storage::Filter;
+    /// use ritmo::storage::Filter;
     ///
     /// let filter = Filter::eq("status", "pending")
     ///     .and_with(Filter::gt("priority", 5));
@@ -219,7 +219,7 @@ impl Filter {
     /// # Example
     ///
     /// ```ignore
-    /// use pergamini_orchestrator::storage::Filter;
+    /// use ritmo::storage::Filter;
     ///
     /// let filter = Filter::eq("status", "pending")
     ///     .or_with(Filter::eq("status", "running"));
@@ -239,7 +239,7 @@ impl Filter {
     /// # Example
     ///
     /// ```ignore
-    /// use pergamini_orchestrator::storage::Filter;
+    /// use ritmo::storage::Filter;
     ///
     /// let filter = Filter::between("priority", 1, 10);
     /// ```
@@ -269,7 +269,7 @@ impl Filter {
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::storage::FilterBuilder;
+/// use ritmo::storage::FilterBuilder;
 ///
 /// let filter = FilterBuilder::new()
 ///     .eq("status", "pending")

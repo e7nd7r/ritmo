@@ -15,7 +15,7 @@
 //! NOTE: The trigger command is not yet implemented in the playground CLI.
 //! This DAG can still be run directly: `playground run order_workflow`
 
-use pergamini_orchestrator::{dag, task, Input, TaskContext, TaskError, TaskOutput, TaskResult};
+use ritmo::{dag, task, Input, TaskContext, TaskError, TaskOutput, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;

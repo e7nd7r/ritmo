@@ -2,7 +2,7 @@
 //!
 //! Declares infrastructure dependencies that tasks can access via `Dep<T>`.
 
-use pergamini_orchestrator::FromDeps;
+use ritmo::FromDeps;
 
 /// A fake database connection for testing `Dep<T>` extraction.
 #[derive(Debug, Clone)]

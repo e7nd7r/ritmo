@@ -388,7 +388,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
             // Generate compile-time check that the rollback task implements RollbackTask
             let check = quote! {
                 const _: () = {
-                    fn __assert_rollback_task<T: pergamini_orchestrator::RollbackTask>() {}
+                    fn __assert_rollback_task<T: ritmo::RollbackTask>() {}
                     fn __check() {
                         __assert_rollback_task::<#rollback_struct_name>();
                     }
@@ -465,7 +465,7 @@ pub fn expand_task(args: TaskArgs, input: ItemFn) -> syn::Result<TokenStream> {
         #rollback_check_tokens
 
         ::inventory::submit! {
-            pergamini_orchestrator::TaskRegistration {
+            ritmo::TaskRegistration {
                 dag_type_id: std::any::TypeId::of::<#dag_type>(),
                 task_name: #task_name,
                 depends_on: #depends_on_tokens,

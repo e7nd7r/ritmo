@@ -1,10 +1,10 @@
 //! Backend-agnostic orchestrator handle.
 
-use pergamini_orchestrator::{
+use ritmo::{
     ChannelClientFactory, ChannelServerTransport, Event, InMemoryBackend, LocalExecutor,
     Orchestrator, OrchestratorError, PostgresBackend,
 };
-use pergamini_orchestrator::{Dag, DagExecution, DagStatus, TaskState};
+use ritmo::{Dag, DagExecution, DagStatus, TaskState};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use uuid::Uuid;

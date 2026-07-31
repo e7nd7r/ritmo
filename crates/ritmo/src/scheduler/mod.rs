@@ -41,7 +41,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::{
+//! use ritmo::{
 //!     scheduler::{Scheduler, SchedulerConfig},
 //!     storage::InMemoryBackend,
 //! };
@@ -125,7 +125,7 @@ pub type ExecutionId = Uuid;
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::{
+/// use ritmo::{
 ///     scheduler::{Scheduler, SchedulerConfig},
 ///     storage::InMemoryBackend,
 /// };

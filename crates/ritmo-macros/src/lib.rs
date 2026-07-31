@@ -1,4 +1,4 @@
-//! Proc macros for pergamini-orchestrator DAG definitions.
+//! Proc macros for ritmo DAG definitions.
 //!
 //! This crate provides the `#[dag]` and `#[task]` attribute macros for defining
 //! DAGs and their tasks.
@@ -29,7 +29,7 @@ mod task_output;
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::dag;
+/// use ritmo::dag;
 /// use serde::Deserialize;
 ///
 /// #[derive(Deserialize)]
@@ -66,7 +66,7 @@ mod task_output;
 ///     pub const MAX_RETRY: u32 = 2;
 ///     pub const IS_IDEMPOTENT: bool = false;
 ///
-///     pub fn into_dag(self) -> pergamini_orchestrator::Dag { ... }
+///     pub fn into_dag(self) -> ritmo::Dag { ... }
 /// }
 ///
 /// // When auto_register = true (default):
@@ -102,7 +102,7 @@ pub fn dag(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// To define the output schema for a task, derive `TaskOutput` on your output type:
 ///
 /// ```ignore
-/// use pergamini_orchestrator::TaskOutput;
+/// use ritmo::TaskOutput;
 ///
 /// #[derive(Serialize, TaskOutput)]
 /// struct DbOutput {
@@ -138,7 +138,7 @@ pub fn dag(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::{task, TaskContext, TaskResult};
+/// use ritmo::{task, TaskContext, TaskResult};
 /// use serde_json::Value;
 ///
 /// #[task(dag = ProvisionDag, depends_on = [create_database], rollback = rollback_migrations)]
@@ -194,7 +194,7 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::{rollback_task, task, TaskContext, TaskResult};
+/// use ritmo::{rollback_task, task, TaskContext, TaskResult};
 /// use serde_json::Value;
 ///
 /// #[rollback_task(dag = ProvisionDag)]
@@ -241,7 +241,7 @@ pub fn rollback_task(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// ```ignore
 /// use serde::Serialize;
-/// use pergamini_orchestrator::TaskOutput;
+/// use ritmo::TaskOutput;
 ///
 /// #[derive(Serialize, TaskOutput)]
 /// struct DbOutput {
@@ -302,7 +302,7 @@ pub fn derive_task_output(input: TokenStream) -> TokenStream {
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::FromDeps;
+/// use ritmo::FromDeps;
 ///
 /// #[derive(Clone, FromDeps)]
 /// struct ProvisionWorkerState {

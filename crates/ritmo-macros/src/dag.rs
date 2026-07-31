@@ -278,17 +278,17 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
             #[doc(hidden)]
             pub struct #builder_name;
 
-            impl pergamini_orchestrator::DagBuilder for #builder_name {
+            impl ritmo::DagBuilder for #builder_name {
                 fn build(
                     &self,
                     payload: &serde_json::Value,
-                ) -> Result<pergamini_orchestrator::Dag, pergamini_orchestrator::DagBuildError> {
+                ) -> Result<ritmo::Dag, ritmo::DagBuildError> {
                     let ctx: #struct_name = serde_json::from_value(payload.clone())
-                        .map_err(|e| pergamini_orchestrator::DagBuildError::BuildFailed(e.to_string()))?;
+                        .map_err(|e| ritmo::DagBuildError::BuildFailed(e.to_string()))?;
                     Ok(#struct_name::build_dag_from_context(ctx))
                 }
 
-                fn build_empty(&self) -> pergamini_orchestrator::Dag {
+                fn build_empty(&self) -> ritmo::Dag {
                     // Build DAG with default context for structure inspection.
                     // Requires the DAG struct to implement Default.
                     let ctx: #struct_name = Default::default();
@@ -297,12 +297,12 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
             }
 
             // Auto-register this DAG with the global registry at link time
-            pergamini_orchestrator::inventory::submit! {
-                pergamini_orchestrator::DagRegistration {
+            ritmo::inventory::submit! {
+                ritmo::DagRegistration {
                     definition_fn: || {
-                        pergamini_orchestrator::DagDefinition::new(
+                        ritmo::DagDefinition::new(
                             #name_str,
-                            pergamini_orchestrator::Version::new(#major, #minor),
+                            ritmo::Version::new(#major, #minor),
                             std::sync::Arc::new(#builder_name),
                         )
                     },
@@ -333,7 +333,7 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
             ///
             /// This method queries the `inventory` registry for all tasks that
             /// were registered with this DAG type's `TypeId`.
-            pub fn into_dag(self) -> pergamini_orchestrator::Dag
+            pub fn into_dag(self) -> ritmo::Dag
             where
                 Self: 'static,
             {
@@ -341,7 +341,7 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
             }
 
             /// Internal method to build a DAG from an already-constructed context.
-            fn build_dag_from_context(ctx_value: Self) -> pergamini_orchestrator::Dag
+            fn build_dag_from_context(ctx_value: Self) -> ritmo::Dag
             where
                 Self: 'static,
             {
@@ -350,7 +350,7 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
                 use std::sync::Arc;
 
                 let ctx: Arc<dyn Any + Send + Sync> = Arc::new(ctx_value);
-                let mut dag = pergamini_orchestrator::Dag::new(Self::DAG_NAME)
+                let mut dag = ritmo::Dag::new(Self::DAG_NAME)
                     .with_version(Self::DAG_VERSION)
                     .with_rerun_on_schema_mismatch(Self::RERUN_ON_SCHEMA_MISMATCH);
 
@@ -360,17 +360,17 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
 
                 // Collect all tasks registered for this DAG type
                 let registrations: Vec<_> =
-                    pergamini_orchestrator::get_registrations_for::<Self>().collect();
+                    ritmo::get_registrations_for::<Self>().collect();
 
                 // First pass: add all tasks and build name -> id mapping
-                let mut task_ids: HashMap<&str, pergamini_orchestrator::TaskId> = HashMap::new();
+                let mut task_ids: HashMap<&str, ritmo::TaskId> = HashMap::new();
 
                 for reg in &registrations {
                     let payload = (reg.payload_factory)(ctx.as_ref());
 
                     // Create TaskDefinition directly with the factory
                     // (no closure wrapper with placeholder values)
-                    let task_def = pergamini_orchestrator::TaskDefinition::new(
+                    let task_def = ritmo::TaskDefinition::new(
                         reg.task_name,
                         ctx.clone(),
                         payload,
@@ -412,7 +412,7 @@ pub fn expand_dag(args: DagArgs, input: DeriveInput) -> syn::Result<TokenStream>
     // Generate HasWorkerState impl if state attribute is provided
     let has_worker_state_impl = args.state.as_ref().map(|state_type| {
         quote! {
-            impl #impl_generics pergamini_orchestrator::HasWorkerState for #struct_name #ty_generics #where_clause {
+            impl #impl_generics ritmo::HasWorkerState for #struct_name #ty_generics #where_clause {
                 type State = #state_type;
             }
         }

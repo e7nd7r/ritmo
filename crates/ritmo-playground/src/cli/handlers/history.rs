@@ -4,7 +4,7 @@
 
 use std::process;
 
-use pergamini_orchestrator::{DagStatus, OrchestratorError};
+use ritmo::{DagStatus, OrchestratorError};
 
 use crate::cli::views::history::HistoryOutput;
 use crate::cli::Cli;

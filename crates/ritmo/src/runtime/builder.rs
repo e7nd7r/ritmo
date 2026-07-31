@@ -148,7 +148,7 @@ impl<B, E, WS> OrchestratorBuilder<B, E, WS> {
     /// Set a custom metrics prefix for all metric names.
     ///
     /// Default: `"orchestrator"` → metrics like `orchestrator.tick.duration_seconds`
-    /// Custom: `"pergamini"` → metrics like `pergamini.tick.duration_seconds`
+    /// Custom: `"myapp"` → metrics like `myapp.tick.duration_seconds`
     pub fn with_metrics_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.metrics_prefix = Some(prefix.into());
         self

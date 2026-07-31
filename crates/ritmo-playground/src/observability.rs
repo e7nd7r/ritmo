@@ -38,8 +38,8 @@ pub struct ObservabilityConfig {
 /// Returns a `PrometheusHandle` that can be used to serve `/metrics`.
 /// The recorder is always installed so library-level `metrics` calls are captured.
 pub fn init_observability(config: &ObservabilityConfig) -> PrometheusHandle {
-    let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,pergamini_orchestrator=debug"));
+    let env_filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,ritmo=debug"));
 
     match (&config.otlp_endpoint, config.log_format) {
         (Some(endpoint), LogFormat::Pretty) => {
@@ -105,12 +105,12 @@ where
         .with_batch_exporter(exporter)
         .with_resource(
             Resource::builder()
-                .with_service_name("orchestrator-playground")
+                .with_service_name("ritmo-playground")
                 .build(),
         )
         .build();
 
-    let tracer = provider.tracer("orchestrator-playground");
+    let tracer = provider.tracer("ritmo-playground");
     opentelemetry::global::set_tracer_provider(provider);
 
     tracing_opentelemetry::layer().with_tracer(tracer)

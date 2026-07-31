@@ -55,12 +55,12 @@ JetStream: enabled
 ```bash
 # Run with database connection
 DATABASE_URL=postgres://playground:playground_dev@localhost:5434/playground_dev \
-  cargo run -p orchestrator-playground -- run simple_pipeline
+  cargo run -p ritmo-playground -- run simple_pipeline
 
 # Run with NATS (pub/sub mode)
 DATABASE_URL=postgres://playground:playground_dev@localhost:5434/playground_dev \
 NATS_URL=nats://localhost:4222 \
-  cargo run -p orchestrator-playground -- pubsub
+  cargo run -p ritmo-playground -- pubsub
 ```
 
 ## Observability Stack
@@ -74,7 +74,7 @@ The observability services run under the `observability` Docker Compose profile.
 just playground-observability-up
 
 # Or directly
-cd apps/orchestrator-playground/infrastructure
+cd apps/ritmo-playground/infrastructure
 docker compose --profile observability up -d
 ```
 

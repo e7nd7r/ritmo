@@ -13,7 +13,7 @@ use std::time::Duration;
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::scheduler::SchedulerConfig;
+/// use ritmo::scheduler::SchedulerConfig;
 /// use std::time::Duration;
 ///
 /// let config = SchedulerConfig::default()
@@ -117,7 +117,7 @@ impl SchedulerConfig {
 ///
 /// ```ignore
 /// use std::time::Duration;
-/// use pergamini_orchestrator::scheduler::DagRetryConfig;
+/// use ritmo::scheduler::DagRetryConfig;
 ///
 /// let config = DagRetryConfig::default()
 ///     .with_max_attempts(3)
@@ -193,7 +193,7 @@ impl DagRetryConfig {
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::scheduler::BufferConfig;
+/// use ritmo::scheduler::BufferConfig;
 /// use std::time::Duration;
 ///
 /// let config = BufferConfig::default()

@@ -131,7 +131,7 @@ impl From<InputError> for crate::TaskError {
 ///
 /// This pattern mirrors Axum's `FromRequest` trait:
 /// - Axum: `FromRequest<S>` extracts from HTTP request + app state
-/// - Pergamini: `FromDeps<S>` extracts from worker state
+/// - ritmo: `FromDeps<S>` extracts from worker state
 ///
 /// # Example
 ///

@@ -43,7 +43,7 @@ impl TaskError {
     /// # Example
     ///
     /// ```
-    /// use pergamini_orchestrator::TaskError;
+    /// use ritmo::TaskError;
     ///
     /// let err = TaskError::retryable("connection timed out");
     /// assert!(err.is_retryable());
@@ -60,7 +60,7 @@ impl TaskError {
     /// # Example
     ///
     /// ```
-    /// use pergamini_orchestrator::TaskError;
+    /// use ritmo::TaskError;
     /// use std::io;
     ///
     /// let io_err = io::Error::new(io::ErrorKind::TimedOut, "connection timed out");
@@ -82,7 +82,7 @@ impl TaskError {
     /// # Example
     ///
     /// ```
-    /// use pergamini_orchestrator::TaskError;
+    /// use ritmo::TaskError;
     ///
     /// let err = TaskError::fatal("invalid tenant ID");
     /// assert!(!err.is_retryable());
@@ -99,7 +99,7 @@ impl TaskError {
     /// # Example
     ///
     /// ```
-    /// use pergamini_orchestrator::TaskError;
+    /// use ritmo::TaskError;
     /// use std::io;
     ///
     /// let io_err = io::Error::new(io::ErrorKind::NotFound, "file not found");

@@ -310,12 +310,12 @@ libs/orchestrator/src/
 ```
 
 This allows both import styles:
-- `use pergamini_orchestrator::{Orchestrator, OrchestratorBuilder};`
-- `use pergamini_orchestrator::runtime::*;`
+- `use ritmo::{Orchestrator, OrchestratorBuilder};`
+- `use ritmo::runtime::*;`
 
 ## Migration
 
 1. Create `runtime` module in `libs/orchestrator`
-2. Update `apps/orchestrator-playground` to use `Orchestrator`
+2. Update `apps/ritmo-playground` to use `Orchestrator`
 3. Remove `Runner` from playground (replaced by `Orchestrator`)
 4. Future: Console service uses same `Orchestrator`

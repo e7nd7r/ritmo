@@ -10,7 +10,7 @@ use tonic::{Request, Response, Status};
 use tracing::{error, info};
 use uuid::Uuid;
 
-use pergamini_orchestrator::Event as OrchestratorEvent;
+use ritmo::Event as OrchestratorEvent;
 
 use super::proto::*;
 use super::protocol;

@@ -3,7 +3,7 @@
 //!
 //! Validates that a DAG with a single task compiles and works correctly.
 
-use pergamini_orchestrator::{dag, task, TaskContext, TaskResult};
+use ritmo::{dag, task, TaskContext, TaskResult};
 use serde_json::json;
 use std::collections::HashSet;
 

@@ -253,7 +253,7 @@ fn generate_new_style_factory(
             quote! {
                 let #binding = {
                     // Get state type from DAG trait (compile error if DAG has no state)
-                    type __StateType = <#dag_type as pergamini_orchestrator::HasWorkerState>::State;
+                    type __StateType = <#dag_type as ritmo::HasWorkerState>::State;
 
                     // Get worker state from execution context
                     let __state_any = __exec_ctx.worker_state
@@ -272,8 +272,8 @@ fn generate_new_style_factory(
                         ));
 
                     // Extract the dependency
-                    <pergamini_orchestrator::Dep<#inner_type>
-                        as pergamini_orchestrator::FromDeps<__StateType>>::from_deps(__state)
+                    <ritmo::Dep<#inner_type>
+                        as ritmo::FromDeps<__StateType>>::from_deps(__state)
                         .await?
                         .into_inner()
                 };
@@ -287,21 +287,21 @@ fn generate_new_style_factory(
         .chain(params.dep_extractors.iter().map(|e| {
             let binding = &e.binding;
             let inner_type = &e.inner_type;
-            quote! { pergamini_orchestrator::Dep::<#inner_type>(#binding) }
+            quote! { ritmo::Dep::<#inner_type>(#binding) }
         }))
         .collect();
 
     quote! {
-        |__exec_ctx: pergamini_orchestrator::ExecutionContext,
+        |__exec_ctx: ritmo::ExecutionContext,
          __dag_any: std::sync::Arc<dyn std::any::Any + Send + Sync>|
-            -> futures::future::BoxFuture<'static, pergamini_orchestrator::TaskResult<serde_json::Value>> {
+            -> futures::future::BoxFuture<'static, ritmo::TaskResult<serde_json::Value>> {
             Box::pin(async move {
                 // Downcast DAG context
                 let __dag = __dag_any.downcast::<#dag_type>()
                     .expect(concat!("Invalid DAG context type for task ", #task_name));
 
                 // Create TaskContext
-                let __ctx = pergamini_orchestrator::TaskContext::new(/* ... */);
+                let __ctx = ritmo::TaskContext::new(/* ... */);
 
                 // Extract Dep<T> parameters (new)
                 #(#dep_extractions)*
@@ -382,7 +382,7 @@ Add a derive macro (similar to Axum's `FromRef`) that auto-generates `AsRef<T>` 
 for each field in the worker state struct:
 
 ```rust
-use pergamini_orchestrator::FromDeps;
+use ritmo::FromDeps;
 
 #[derive(Clone, FromDeps)]
 struct ProvisionWorkerState {
@@ -491,7 +491,7 @@ pub fn derive_from_deps(input: TokenStream) -> TokenStream {
 
 ```rust
 use std::sync::Arc;
-use pergamini_orchestrator::FromDeps;
+use ritmo::FromDeps;
 
 #[derive(Clone)]
 struct DbPool(Arc<PoolInner>);
@@ -580,7 +580,7 @@ compile-time information for code generation—at runtime, state flows through
 
 ```rust
 use std::sync::Arc;
-use pergamini_orchestrator::{
+use ritmo::{
     Dag, TaskDefinition, ExecutionContext, TaskResult, RetryConfig,
 };
 use futures::future::BoxFuture;

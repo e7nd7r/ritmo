@@ -7,7 +7,7 @@ use crate::cli::Cli;
 use crate::context::OrchestratorHandle;
 use crate::display::{DagSummary, DisplayConfig, ProgressDisplay};
 use crate::render::{get_skin, OutputFormat as RenderFormat, Render};
-use pergamini_orchestrator::{DagStatus, OrchestratorError};
+use ritmo::{DagStatus, OrchestratorError};
 use std::process;
 use std::time::Duration;
 use tokio::time::sleep;

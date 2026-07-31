@@ -1,4 +1,4 @@
-//! Pergamini Orchestrator - Generic DAG executor
+//! ritmo - a generic DAG executor
 //!
 //! This crate provides a generic DAG (Directed Acyclic Graph) executor for
 //! running tasks with dependencies, retries, and event-based communication.
@@ -10,7 +10,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use pergamini_orchestrator::{dag, task, EventSender, TaskResult};
+//! use ritmo::{dag, task, EventSender, TaskResult};
 //!
 //! #[dag(name = "provision", version = "1.0")]
 //! pub struct ProvisionDag {
@@ -94,11 +94,11 @@ pub use state::{TaskState, TaskStatus};
 pub use inventory;
 
 // Re-export the proc macros
-pub use pergamini_orchestrator_macros::dag;
-pub use pergamini_orchestrator_macros::rollback_task;
-pub use pergamini_orchestrator_macros::task;
-pub use pergamini_orchestrator_macros::FromDeps;
-pub use pergamini_orchestrator_macros::TaskOutput;
+pub use ritmo_macros::dag;
+pub use ritmo_macros::rollback_task;
+pub use ritmo_macros::task;
+pub use ritmo_macros::FromDeps;
+pub use ritmo_macros::TaskOutput;
 
 /// Marker trait for rollback tasks.
 ///
@@ -119,7 +119,7 @@ pub trait RollbackTask {
 /// # Example
 ///
 /// ```ignore
-/// use pergamini_orchestrator::{dag, Dep};
+/// use ritmo::{dag, Dep};
 ///
 /// #[derive(Clone)]
 /// struct MyWorkerState {

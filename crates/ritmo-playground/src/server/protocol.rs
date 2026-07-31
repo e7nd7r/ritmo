@@ -1,6 +1,6 @@
 //! Protocol layer between orchestrator and gRPC types.
 
-use pergamini_orchestrator::{Dag, DagExecution, Event as OrchestratorEvent, TaskState};
+use ritmo::{Dag, DagExecution, Event as OrchestratorEvent, TaskState};
 use uuid::Uuid;
 
 use super::proto::*;
