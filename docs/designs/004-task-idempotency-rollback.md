@@ -3,7 +3,7 @@ title: "DES-004: Task-Level Idempotency and Rollback"
 date: 2025-12-09
 status: approved
 iteration: 2
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, idempotency, rollback, macros]
 priority: high
 epic: EPIC-002
@@ -380,7 +380,7 @@ pub async fn create_database(ctx: &ProvisionDag, events: EventSender) -> TaskRes
 #[task(dag = ProvisionDag, rollback = delete_s3_bucket)]
 #[payload(tenant_id = ctx.tenant_id, resource_type = "s3_bucket")]
 pub async fn create_s3_bucket(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
-    let bucket = ctx.s3.create_bucket(&format!("pergamini-{}", ctx.tenant_id)).await?;
+    let bucket = ctx.s3.create_bucket(&format!("example-{}", ctx.tenant_id)).await?;
     Ok(json!({"metadata": {"bucket_name": bucket.name}}))
 }
 
@@ -425,7 +425,7 @@ pub async fn delete_database(ctx: &ProvisionDag, events: EventSender) -> TaskRes
 #[rollback_task(dag = ProvisionDag)]
 #[payload(tenant_id = ctx.tenant_id, resource_type = "s3_bucket")]
 pub async fn delete_s3_bucket(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
-    let bucket_name = format!("pergamini-{}", ctx.tenant_id);
+    let bucket_name = format!("example-{}", ctx.tenant_id);
     ctx.s3.delete_bucket(&bucket_name).await?;
     Ok(json!({}))
 }
@@ -436,17 +436,17 @@ pub async fn delete_s3_bucket(ctx: &ProvisionDag, events: EventSender) -> TaskRe
 ## Implementation Checklist
 
 **Epic:** [EPIC-002] Scheduler
-**Feature:** [EPIC002-F2] Rollback Orchestration
+**Feature:** [F2] Rollback Orchestration
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC002-F2-01 | Type & State Changes | ✅ Done |
-| EPIC002-F2-02 | Macro Compile-Time Validation | ✅ Done |
-| EPIC002-F2-03 | Phase 1 - Task-Level Rollback | ✅ Done |
-| EPIC002-F2-04 | Phase 2 - DAG-Level Rollback Status | ✅ Done |
-| EPIC002-F2-05 | Phase 3 - Inverse DAG Construction | ✅ Done |
-| EPIC002-F2-06 | Phase 4 - DAG-Level Rollback Execution | ✅ Done |
-| EPIC002-F2-07 | Phase 5 - Export Orchestration Functions | ✅ Done |
+| F2-01 | Type & State Changes | ✅ Done |
+| F2-02 | Macro Compile-Time Validation | ✅ Done |
+| F2-03 | Phase 1 - Task-Level Rollback | ✅ Done |
+| F2-04 | Phase 2 - DAG-Level Rollback Status | ✅ Done |
+| F2-05 | Phase 3 - Inverse DAG Construction | ✅ Done |
+| F2-06 | Phase 4 - DAG-Level Rollback Execution | ✅ Done |
+| F2-07 | Phase 5 - Export Orchestration Functions | ✅ Done |
 
 ---
 

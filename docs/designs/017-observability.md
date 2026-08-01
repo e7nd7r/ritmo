@@ -8,7 +8,7 @@ tags: [design, orchestrator, observability, tracing, metrics, opentelemetry]
 priority: high
 related_adrs: []
 related_designs: [DES-008]
-trackId: EPIC005-F7
+trackId: F7
 changelog:
   - 2026-02-06 (v1): Initial draft
 ---
@@ -543,7 +543,7 @@ All events below automatically include fields from their parent spans.
 Add explicit metrics using the `metrics` crate facade:
 
 ```rust
-// libs/orchestrator/src/metrics.rs
+// crates/ritmo/src/metrics.rs
 
 use metrics::{counter, gauge, histogram};
 
@@ -655,7 +655,7 @@ impl MetricsRecorder {
 let orchestrator = OrchestratorBuilder::new()
     .with_memory()
     .with_local_executor(LocalExecutorConfig::default()).await?
-    .with_metrics_prefix("pergamini")  // Optional, defaults to "orchestrator"
+    .with_metrics_prefix("myapp")  // Optional, defaults to "orchestrator"
     .build();
 ```
 
@@ -685,7 +685,7 @@ All metric names are prefixed with the configurable namespace (default: `orchest
 ### 6. Library: Cargo.toml Changes
 
 ```toml
-# libs/orchestrator/Cargo.toml
+# crates/ritmo/Cargo.toml
 
 # Make tracing non-optional (was behind postgres-backend feature)
 tracing = "0.1"
@@ -829,7 +829,7 @@ services:
 ## File Structure
 
 ```
-libs/orchestrator/
+crates/ritmo/
 ├── Cargo.toml                    # Add: tracing (non-optional), metrics
 └── src/
     ├── metrics.rs                # NEW: metric recording helpers
@@ -864,9 +864,9 @@ apps/ritmo-playground/
 
 ### Phase 1: Library Instrumentation (tracing + metrics)
 
-1. Make `tracing` a non-optional dependency in `libs/orchestrator/Cargo.toml`
-2. Add `metrics` crate to `libs/orchestrator/Cargo.toml`
-3. Create `libs/orchestrator/src/metrics.rs` with recording helpers
+1. Make `tracing` a non-optional dependency in `crates/ritmo/Cargo.toml`
+2. Add `metrics` crate to `crates/ritmo/Cargo.toml`
+3. Create `crates/ritmo/src/metrics.rs` with recording helpers
 4. Replace all `eprintln!` in `orchestrator.rs` with `tracing::{error, debug}`
 5. Add `#[instrument]` spans to `tick()`, `tick_running()`, `dispatch_task()`, `schedule()`
 6. Add `tracing` log events in `execution.rs` for task dispatch, completion, failure
@@ -901,7 +901,7 @@ apps/ritmo-playground/
 1. **Metric namespace prefix**: DECIDED: Configurable via `OrchestratorBuilder`.
    - The builder accepts a `metrics_prefix` (e.g., `"myapp"`) which gets prepended to all metric names.
    - Default: `"orchestrator"` → metrics like `orchestrator.tick.duration_seconds`
-   - Custom: `"pergamini"` → metrics like `pergamini.tick.duration_seconds`
+   - Custom: `"myapp"` → metrics like `myapp.tick.duration_seconds`
    - The `MetricsRecorder` struct holds the prefix and is passed into the Scheduler.
 
 2. **Histogram buckets**: DECIDED: Use default exporter buckets, let consumers customize via exporter config.
@@ -932,4 +932,4 @@ apps/ritmo-playground/
 ## Related Documents
 
 - [DES-008: Playground](./008-playground.md)
-- [EPIC005-F7: Metrics & Observability](https://trello.com/c/z7ZJJACe)
+

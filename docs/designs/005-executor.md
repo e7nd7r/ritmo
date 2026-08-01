@@ -3,7 +3,7 @@ title: "DES-005: Executor"
 date: 2025-12-10
 status: approved
 iteration: 8
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, executor, task-execution, retry, timeout]
 priority: high
 epic: EPIC-003
@@ -136,7 +136,7 @@ Worker → ClientTransport → ServerTransport → LocalExecutor.event_tx → ??
 ## Executor Trait
 
 ```rust
-// libs/orchestrator/src/executor/mod.rs
+// crates/ritmo/src/executor/mod.rs
 
 use async_trait::async_trait;
 use std::time::Duration;
@@ -381,7 +381,7 @@ impl ExecutorConfig {
 ## LocalExecutor Implementation
 
 ```rust
-// libs/orchestrator/src/executor/local.rs
+// crates/ritmo/src/executor/local.rs
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1146,7 +1146,7 @@ impl LocalExecutor {
 ## Module Structure
 
 ```
-libs/orchestrator/src/
+crates/ritmo/src/
 ├── executor/
 │   ├── mod.rs          # Executor trait, ExecutorError, TaskOutcome
 │   │                   # ExecutorConfig, ExecutionContext
@@ -1169,50 +1169,50 @@ libs/orchestrator/src/
 
 **Epic:** [EPIC-003] Executor
 
-### Feature: [EPIC003-F0] Transport Layer
+### Feature: [F0] Transport Layer
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC003-F0-01 | Define ServerTransport and ClientTransport traits | ✅ Done |
-| EPIC003-F0-02 | Define TransportError, WorkerEvent, WorkerId types | ✅ Done |
-| EPIC003-F0-03 | Implement WebSocketServerTransport and WebSocketClientTransport | ✅ Done |
-| EPIC003-F0-04 | Unit tests for WebSocket transports | ✅ Done |
+| F0-01 | Define ServerTransport and ClientTransport traits | ✅ Done |
+| F0-02 | Define TransportError, WorkerEvent, WorkerId types | ✅ Done |
+| F0-03 | Implement WebSocketServerTransport and WebSocketClientTransport | ✅ Done |
+| F0-04 | Unit tests for WebSocket transports | ✅ Done |
 
-### Feature: [EPIC003-F1] Executor Core
-
-| Task | Description | Status |
-|------|-------------|--------|
-| EPIC003-F1-01 | Create executor module structure | ✅ Done |
-| EPIC003-F1-02 | Define Executor trait with cancel_task() | ✅ Done |
-| EPIC003-F1-03 | Define ExecutorError, TaskOutcome types | ✅ Done |
-| EPIC003-F1-04 | Define ExecutorConfig, ExecutionContext with CancellationToken | ✅ Done |
-| EPIC003-F1-05 | Implement LocalExecutor with Worker and ServerTransport | ✅ Done |
-| EPIC003-F1-06 | Implement retry loop with backoff and cancellation | ✅ Done |
-| EPIC003-F1-07 | Implement timeout handling with tokio::select! | ✅ Done |
-| EPIC003-F1-08 | Implement cancel_task() for LocalExecutor | ✅ Done |
-| EPIC003-F1-09 | Implement logging and telemetry integration | ✅ Done |
-| EPIC003-F1-10 | Design and implement batch execution optimization | ✅ Done |
-
-### Feature: [EPIC003-F2] Worker
+### Feature: [F1] Executor Core
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC003-F2-01 | Define Worker struct with ClientTransport | ✅ Done |
-| EPIC003-F2-02 | Implement Worker::run_once() for one-shot execution | ✅ Done |
-| EPIC003-F2-03 | Implement Worker::run() for continuous mode | ✅ Done |
-| EPIC003-F2-04 | Unit tests for Worker | ✅ Done |
+| F1-01 | Create executor module structure | ✅ Done |
+| F1-02 | Define Executor trait with cancel_task() | ✅ Done |
+| F1-03 | Define ExecutorError, TaskOutcome types | ✅ Done |
+| F1-04 | Define ExecutorConfig, ExecutionContext with CancellationToken | ✅ Done |
+| F1-05 | Implement LocalExecutor with Worker and ServerTransport | ✅ Done |
+| F1-06 | Implement retry loop with backoff and cancellation | ✅ Done |
+| F1-07 | Implement timeout handling with tokio::select! | ✅ Done |
+| F1-08 | Implement cancel_task() for LocalExecutor | ✅ Done |
+| F1-09 | Implement logging and telemetry integration | ✅ Done |
+| F1-10 | Design and implement batch execution optimization | ✅ Done |
 
-### Feature: [EPIC003-F3] Scheduler Integration
+### Feature: [F2] Worker
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC003-F3-01 | Update Scheduler to be generic on Executor | ✅ Done |
-| EPIC003-F3-02 | Implement tick() with Executor integration | ✅ Done |
-| EPIC003-F3-03 | Integration tests with Scheduler | ✅ Done |
-| EPIC003-F3-04 | Implement Scheduler cancellation support | ✅ Done |
-| EPIC003-F3-05 | Update lib.rs exports | ✅ Done |
+| F2-01 | Define Worker struct with ClientTransport | ✅ Done |
+| F2-02 | Implement Worker::run_once() for one-shot execution | ✅ Done |
+| F2-03 | Implement Worker::run() for continuous mode | ✅ Done |
+| F2-04 | Unit tests for Worker | ✅ Done |
 
-### Feature: [EPIC003-F4] K8s Executor
+### Feature: [F3] Scheduler Integration
+
+| Task | Description | Status |
+|------|-------------|--------|
+| F3-01 | Update Scheduler to be generic on Executor | ✅ Done |
+| F3-02 | Implement tick() with Executor integration | ✅ Done |
+| F3-03 | Integration tests with Scheduler | ✅ Done |
+| F3-04 | Implement Scheduler cancellation support | ✅ Done |
+| F3-05 | Update lib.rs exports | ✅ Done |
+
+### Feature: [F4] K8s Executor
 
 See [DES-006: K8sExecutor](./006-k8s-executor.md) for implementation details.
 

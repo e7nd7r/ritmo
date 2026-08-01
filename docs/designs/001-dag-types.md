@@ -3,11 +3,11 @@ title: "DES-001: DAG Definition Types"
 date: 2025-12-07
 status: implemented
 iteration: 3
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, dag, types, macros]
 priority: high
 epic: EPIC-001
-feature: EPIC001-F0
+feature: F0
 related_adrs: [ADR-003]
 changelog:
   - 2025-01-02 (v3): Added epic/feature fields, updated Implementation Checklist nomenclature
@@ -93,7 +93,7 @@ pub async fn delete_database(ctx: &ProvisionDag, events: EventSender) -> TaskRes
 
 #[task(dag = ProvisionDag)]
 pub async fn create_s3_bucket(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
-    let bucket = ctx.s3.create_bucket(&format!("pergamini-{}", ctx.tenant_id)).await?;
+    let bucket = ctx.s3.create_bucket(&format!("example-{}", ctx.tenant_id)).await?;
     Ok(json!({
         "metadata": { "bucket_name": bucket.name }
     }))
@@ -101,7 +101,7 @@ pub async fn create_s3_bucket(ctx: &ProvisionDag, events: EventSender) -> TaskRe
 
 #[task(dag = ProvisionDag, rollback_for = create_s3_bucket)]
 pub async fn delete_s3_bucket(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
-    ctx.s3.delete_bucket(&format!("pergamini-{}", ctx.tenant_id)).await?;
+    ctx.s3.delete_bucket(&format!("example-{}", ctx.tenant_id)).await?;
     Ok(json!({}))
 }
 
@@ -244,7 +244,7 @@ impl ProvisionDag {
 pub async fn create_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
     events.message("progress", json!({ "percent": 0 })).await?;
 
-    let db_name = format!("pergamini_tenant_{}", ctx.tenant_id);
+    let db_name = format!("tenant_{}", ctx.tenant_id);
     let db = ctx.neon.create_database(&db_name).await
         .map_err(|e| TaskError::retryable(e.to_string()))?;
 
@@ -261,7 +261,7 @@ pub async fn create_database(ctx: &ProvisionDag, events: EventSender) -> TaskRes
 #[task(dag = ProvisionDag, retry_strategy = "patient")]
 #[payload(tenant_id = ctx.tenant_id, resource_type = "s3_bucket")]
 pub async fn create_s3_bucket(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
-    let bucket_name = format!("pergamini-{}", ctx.tenant_id);
+    let bucket_name = format!("example-{}", ctx.tenant_id);
     let bucket = ctx.s3.create_bucket(&bucket_name).await
         .map_err(|e| TaskError::retryable(e.to_string()))?;
 
@@ -297,7 +297,7 @@ pub async fn finalize(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
 #[task(dag = ProvisionDag, rollback_for = create_database)]
 #[payload(tenant_id = ctx.tenant_id, resource_type = "neon_database")]
 pub async fn delete_database(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
-    let db_name = format!("pergamini_tenant_{}", ctx.tenant_id);
+    let db_name = format!("tenant_{}", ctx.tenant_id);
     ctx.neon.delete_database(&db_name).await
         .map_err(|e| TaskError::retryable(e.to_string()))?;
     Ok(json!({}))
@@ -306,7 +306,7 @@ pub async fn delete_database(ctx: &ProvisionDag, events: EventSender) -> TaskRes
 #[task(dag = ProvisionDag, rollback_for = create_s3_bucket)]
 #[payload(tenant_id = ctx.tenant_id, resource_type = "s3_bucket")]
 pub async fn delete_s3_bucket(ctx: &ProvisionDag, events: EventSender) -> TaskResult {
-    let bucket_name = format!("pergamini-{}", ctx.tenant_id);
+    let bucket_name = format!("example-{}", ctx.tenant_id);
     ctx.s3.delete_bucket(&bucket_name).await
         .map_err(|e| TaskError::retryable(e.to_string()))?;
     Ok(json!({}))
@@ -806,7 +806,7 @@ let result = check_version_compatibility(stored_version, current_version);
 ### 8. Integration Test Structure
 
 ```rust
-// libs/orchestrator/tests/dag_integration_test.rs
+// crates/ritmo/tests/dag_integration_test.rs
 
 mod basic_structure {
     // Tests 1.1 - 1.5
@@ -845,18 +845,18 @@ mod graph_reconstruction {
 
 ## Implementation Checklist
 
-**Feature:** [EPIC001-F0] DAG Definition Types
+**Feature:** [F0] DAG Definition Types
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC001-F0-01 | Create ritmo crate with core types | ✅ Done |
-| EPIC001-F0-02 | Implement EventSender for mid-task messages | ✅ Done |
-| EPIC001-F0-03 | Implement TaskRegistration and inventory collection | ✅ Done |
-| EPIC001-F0-04 | Implement #[dag] proc macro | ✅ Done |
-| EPIC001-F0-05 | Implement #[task] proc macro | ✅ Done |
-| EPIC001-F0-06 | Implement #[payload] attribute | ✅ Done |
-| EPIC001-F0-07 | Add compile-time validation | ✅ Done |
-| EPIC001-F0-08 | Integration tests with example DAG | ✅ Done |
+| F0-01 | Create ritmo crate with core types | ✅ Done |
+| F0-02 | Implement EventSender for mid-task messages | ✅ Done |
+| F0-03 | Implement TaskRegistration and inventory collection | ✅ Done |
+| F0-04 | Implement #[dag] proc macro | ✅ Done |
+| F0-05 | Implement #[task] proc macro | ✅ Done |
+| F0-06 | Implement #[payload] attribute | ✅ Done |
+| F0-07 | Add compile-time validation | ✅ Done |
+| F0-08 | Integration tests with example DAG | ✅ Done |
 
 ---
 

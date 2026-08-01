@@ -2,7 +2,7 @@
 title: "DES-016: Orchestrator Facade"
 date: 2025-01-11
 status: draft
-author: Pergamini Team
+author: ritmo
 tags: [design, orchestrator, api, facade]
 epic: EPIC-005
 ---
@@ -299,7 +299,7 @@ Only what consumers need:
 ## Implementation Location
 
 ```
-libs/orchestrator/src/
+crates/ritmo/src/
 ├── runtime/
 │   ├── mod.rs           # pub use
 │   ├── orchestrator.rs  # Orchestrator struct
@@ -315,7 +315,7 @@ This allows both import styles:
 
 ## Migration
 
-1. Create `runtime` module in `libs/orchestrator`
+1. Create `runtime` module in `crates/ritmo`
 2. Update `apps/ritmo-playground` to use `Orchestrator`
 3. Remove `Runner` from playground (replaced by `Orchestrator`)
 4. Future: Console service uses same `Orchestrator`

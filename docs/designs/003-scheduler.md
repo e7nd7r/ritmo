@@ -3,11 +3,11 @@ title: "DES-003: Scheduler"
 date: 2025-12-08
 status: completed
 iteration: 8
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, scheduler, dag, dependency-resolution, versioning]
 priority: high
 epic: EPIC-002
-feature: EPIC002-F0
+feature: F0
 related_adrs: [ADR-003]
 related_designs: [DES-001, DES-002, DES-004, DES-009]
 testing_doc: 003-scheduler-testing.md
@@ -121,7 +121,7 @@ pub struct TestDag { ... }
 All DAG versions are auto-registered via `inventory` and indexed by the `DagRegistry`:
 
 ```rust
-// libs/orchestrator/src/registry.rs
+// crates/ritmo/src/registry.rs
 
 use std::collections::HashMap;
 
@@ -371,7 +371,7 @@ if execution.task_graph_hash != dag.task_graph_hash() {
 Prevent deleting major versions that have active (incomplete) executions:
 
 ```rust
-// libs/orchestrator/src/registry.rs
+// crates/ritmo/src/registry.rs
 
 impl DagRegistry {
     /// Check if a major version can be safely removed
@@ -480,7 +480,7 @@ Validate task output schemas are compatible when resuming with a newer minor ver
 **Schema Types:**
 
 ```rust
-// libs/orchestrator/src/schema.rs
+// crates/ritmo/src/schema.rs
 
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
@@ -876,7 +876,7 @@ field and `Dag::idempotent()` builder method have also been removed.
 The Scheduler uses a **lite builder pattern** - chainable methods on the struct itself rather than a separate builder type. This allows flexible construction while keeping the API simple.
 
 ```rust
-// libs/orchestrator/src/scheduler/mod.rs
+// crates/ritmo/src/scheduler/mod.rs
 
 use crate::storage::StorageBackend;
 use std::marker::PhantomData;
@@ -1117,7 +1117,7 @@ let scheduler = Scheduler::new(backend, config);
 ### DAG Execution State
 
 ```rust
-// libs/orchestrator/src/state.rs
+// crates/ritmo/src/state.rs
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -1979,7 +1979,7 @@ DagCompleted { dag_version: "1.5", tasks_completed: 3 }
 ## Error Types
 
 ```rust
-// libs/orchestrator/src/scheduler/error.rs
+// crates/ritmo/src/scheduler/error.rs
 
 use thiserror::Error;
 
@@ -2036,7 +2036,7 @@ pub enum DagResult {
 ## Module Structure
 
 ```
-libs/orchestrator/src/
+crates/ritmo/src/
 ├── state.rs                # DagExecution, TaskState, status enums (crate root)
 ├── scheduler/
 │   ├── mod.rs              # Scheduler struct, builder methods, public API
@@ -2105,33 +2105,33 @@ loop {
 
 ## Implementation Checklist
 
-**Feature:** [EPIC002-F0] Scheduler Core
+**Feature:** [F0] Scheduler Core
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC002-F0-01 | Core Scheduler struct and config | ✅ Done |
-| EPIC002-F0-02 | State types (DagExecution, TaskState) | ✅ Done |
-| EPIC002-F0-03 | Execution loop and dependency resolution | ✅ Done |
-| EPIC002-F0-04 | DAG-level retry and rollback coordination | ✅ Done |
-| EPIC002-F0-05 | Recovery (resume incomplete DAGs) | ✅ Done |
-| EPIC002-F0-06 | Event emission integration | ✅ Done |
-| EPIC002-F0-07 | DagRegistry and version resolution | ✅ Done |
-| EPIC002-F0-08 | Compatibility validation (task name checks) | ✅ Done |
-| EPIC002-F0-09 | Task graph snapshot testing infrastructure | ✅ Done |
-| EPIC002-F0-10 | Deprecation marker support in #[task] macro | ✅ Done |
-| EPIC002-F0-11 | Active execution protection | ✅ Done |
-| EPIC002-F0-12 | Result schema validation on resume | ✅ Done |
-| EPIC002-F0-13 | ResumePolicy with re-run support | ✅ Done |
-| EPIC002-F0-14 | Integration tests | ✅ Done |
-| EPIC002-F0-15 | Main Scheduler public API (schedule, tick, run) | ✅ Done |
-| EPIC002-F0-16 | Task-level idempotency and rollback validation | ✅ Done |
-| EPIC002-F0-17 | Add output_schema to task graph snapshots | ✅ Done |
-| EPIC002-F0-18 | Implement Scheduler Event Emission | ✅ Done |
-| EPIC002-F0-19 | Integrate assemble_task_input into scheduler | ⏳ Pending |
+| F0-01 | Core Scheduler struct and config | ✅ Done |
+| F0-02 | State types (DagExecution, TaskState) | ✅ Done |
+| F0-03 | Execution loop and dependency resolution | ✅ Done |
+| F0-04 | DAG-level retry and rollback coordination | ✅ Done |
+| F0-05 | Recovery (resume incomplete DAGs) | ✅ Done |
+| F0-06 | Event emission integration | ✅ Done |
+| F0-07 | DagRegistry and version resolution | ✅ Done |
+| F0-08 | Compatibility validation (task name checks) | ✅ Done |
+| F0-09 | Task graph snapshot testing infrastructure | ✅ Done |
+| F0-10 | Deprecation marker support in #[task] macro | ✅ Done |
+| F0-11 | Active execution protection | ✅ Done |
+| F0-12 | Result schema validation on resume | ✅ Done |
+| F0-13 | ResumePolicy with re-run support | ✅ Done |
+| F0-14 | Integration tests | ✅ Done |
+| F0-15 | Main Scheduler public API (schedule, tick, run) | ✅ Done |
+| F0-16 | Task-level idempotency and rollback validation | ✅ Done |
+| F0-17 | Add output_schema to task graph snapshots | ✅ Done |
+| F0-18 | Implement Scheduler Event Emission | ✅ Done |
+| F0-19 | Integrate assemble_task_input into scheduler | ⏳ Pending |
 
 ### Implementation Summary
 
-All tasks implemented in `libs/orchestrator/src/`:
+All tasks implemented in `crates/ritmo/src/`:
 
 **State types** (`state.rs` at crate root):
 - DagExecution, TaskState, DagStatus, TaskStatus

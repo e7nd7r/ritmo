@@ -3,11 +3,11 @@ title: "DES-007: Task Input/Output Model"
 date: 2025-12-10
 status: complete
 iteration: 13
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, tasks, payload, input, output]
 priority: high
 epic: EPIC-004
-feature: EPIC004-F0
+feature: F0
 related_adrs: [ADR-003]
 related_designs: [DES-005, DES-006]
 changelog:
@@ -1192,7 +1192,7 @@ pub struct TaskRegistration {
 ## Implementation Checklist
 
 **Epic:** [EPIC-004] Task Model
-**Feature:** [EPIC004-F0] Input/Output Model
+**Feature:** [F0] Input/Output Model
 
 ### Design Decisions (Complete)
 
@@ -1208,34 +1208,34 @@ pub struct TaskRegistration {
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC004-F0-01 | Define Trigger trait with Input/Output types | ✅ Done |
-| EPIC004-F0-02 | Define TriggerContext and TriggerError | ✅ Done |
-| EPIC004-F0-03 | Define Dispatcher struct with trigger channel | ✅ Done |
-| EPIC004-F0-04 | Define TaskContext<D> struct | ✅ Done |
-| EPIC004-F0-05 | Define Input<T> extractor with FromTaskContext | ✅ Done |
-| EPIC004-F0-06 | Define TaskResult<T> type alias | ✅ Done |
-| EPIC004-F0-07 | Define FromDeps<S> trait (Axum-style) | ✅ Done |
-| EPIC004-F0-08 | Define Dep<T> extractor | ✅ Done |
-| EPIC004-F0-09 | Implement FromDeps for common types | ✅ Done |
-| EPIC004-F0-10 | Create #[derive(TaskOutput)] macro | ✅ Done |
-| EPIC004-F0-11 | Create #[derive(TriggerOutput)] macro | ✅ Done |
-| EPIC004-F0-12 | Update #[task] macro for new signature | ✅ Done |
-| EPIC004-F0-13 | Update #[dag] macro with triggers | ✅ Done |
-| EPIC004-F0-14 | Remove output_schema DSL support | ✅ Done |
-| EPIC004-F0-15 | Add trigger channel to Scheduler | ✅ Done |
-| EPIC004-F0-16 | Implement trigger → DAG matching | ✅ Done |
-| EPIC004-F0-17 | Implement input assembly from dependencies | ✅ Done |
-| EPIC004-F0-18 | Add validate_input_schemas() function | ✅ Done |
-| EPIC004-F0-19 | Unit tests for Input<T> extractor | ✅ Done |
-| EPIC004-F0-20 | Unit tests for Dep<T> extractor | ✅ Done |
-| EPIC004-F0-21 | Unit tests for trigger dispatch | ✅ Done |
-| EPIC004-F0-22 | Integration tests with full DAG flow | ✅ Done |
-| EPIC004-F0-23 | Schema validation tests | ✅ Done |
-| EPIC004-F0-24 | Define DispatchTransport trait | ✅ Done |
-| EPIC004-F0-25 | Implement ChannelDispatch transport | ✅ Done |
-| EPIC004-F0-26 | Make Dispatcher generic over DispatchTransport | ✅ Done |
-| EPIC004-F0-27 | Enforce non-empty triggers array in #[dag] macro | 📋 Planned |
-| EPIC004-F0-28 | Wire up Dep<T> extractors from DAG to Worker | ✅ Done |
+| F0-01 | Define Trigger trait with Input/Output types | ✅ Done |
+| F0-02 | Define TriggerContext and TriggerError | ✅ Done |
+| F0-03 | Define Dispatcher struct with trigger channel | ✅ Done |
+| F0-04 | Define TaskContext<D> struct | ✅ Done |
+| F0-05 | Define Input<T> extractor with FromTaskContext | ✅ Done |
+| F0-06 | Define TaskResult<T> type alias | ✅ Done |
+| F0-07 | Define FromDeps<S> trait (Axum-style) | ✅ Done |
+| F0-08 | Define Dep<T> extractor | ✅ Done |
+| F0-09 | Implement FromDeps for common types | ✅ Done |
+| F0-10 | Create #[derive(TaskOutput)] macro | ✅ Done |
+| F0-11 | Create #[derive(TriggerOutput)] macro | ✅ Done |
+| F0-12 | Update #[task] macro for new signature | ✅ Done |
+| F0-13 | Update #[dag] macro with triggers | ✅ Done |
+| F0-14 | Remove output_schema DSL support | ✅ Done |
+| F0-15 | Add trigger channel to Scheduler | ✅ Done |
+| F0-16 | Implement trigger → DAG matching | ✅ Done |
+| F0-17 | Implement input assembly from dependencies | ✅ Done |
+| F0-18 | Add validate_input_schemas() function | ✅ Done |
+| F0-19 | Unit tests for Input<T> extractor | ✅ Done |
+| F0-20 | Unit tests for Dep<T> extractor | ✅ Done |
+| F0-21 | Unit tests for trigger dispatch | ✅ Done |
+| F0-22 | Integration tests with full DAG flow | ✅ Done |
+| F0-23 | Schema validation tests | ✅ Done |
+| F0-24 | Define DispatchTransport trait | ✅ Done |
+| F0-25 | Implement ChannelDispatch transport | ✅ Done |
+| F0-26 | Make Dispatcher generic over DispatchTransport | ✅ Done |
+| F0-27 | Enforce non-empty triggers array in #[dag] macro | 📋 Planned |
+| F0-28 | Wire up Dep<T> extractors from DAG to Worker | ✅ Done |
 
 ---
 

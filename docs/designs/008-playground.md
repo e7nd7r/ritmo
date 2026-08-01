@@ -3,7 +3,7 @@ title: "DES-008: Orchestrator Playground CLI"
 date: 2025-12-12
 status: in_progress
 iteration: 2
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, testing, playground, cli]
 priority: high
 epic: EPIC-005
@@ -956,7 +956,7 @@ apps/playground/
 ```toml
 [dependencies]
 # Orchestrator
-ritmo = { path = "../../libs/orchestrator", features = ["postgres"] }
+ritmo = { path = "../../crates/ritmo", features = ["postgres"] }
 
 # CLI
 clap = { version = "4", features = ["derive"] }
@@ -1006,11 +1006,11 @@ The playground requires a running PostgreSQL instance:
 cd apps/api && just up-db
 
 # Run migrations
-DATABASE_URL=postgres://pergamini:pergamini_dev@localhost:5433/pergamini_dev \
-  sqlx migrate run --source libs/orchestrator/migrations
+DATABASE_URL=postgres://playground:playground_dev@localhost:5434/playground_dev \
+  sqlx migrate run --source crates/ritmo/migrations
 
 # Run playground
-DATABASE_URL=postgres://pergamini:pergamini_dev@localhost:5433/pergamini_dev \
+DATABASE_URL=postgres://playground:playground_dev@localhost:5434/playground_dev \
   cargo run -p playground -- run simple_pipeline
 ```
 
@@ -1587,58 +1587,58 @@ message TriggerResponse {
 
 **Epic:** [EPIC-005] Orchestrator Playground CLI
 
-### Feature: [EPIC005-F1] Core Setup
+### Feature: [F1] Core Setup
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC005-01 | Create playground crate structure | ✅ Done |
-| EPIC005-02 | Add infrastructure with docker-compose | ✅ Done |
-| EPIC005-03 | Implement CLI with clap | ✅ Done |
-| EPIC005-04 | Implement scheduler runner | ✅ Done |
-| EPIC005-05 | Implement progress display helpers | ✅ Done |
+| T01 | Create playground crate structure | ✅ Done |
+| T02 | Add infrastructure with docker-compose | ✅ Done |
+| T03 | Implement CLI with clap | ✅ Done |
+| T04 | Implement scheduler runner | ✅ Done |
+| T05 | Implement progress display helpers | ✅ Done |
 
-### Feature: [EPIC005-F2] CLI Mode
+### Feature: [F2] CLI Mode
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC005-06 | Implement `list` command | ✅ Done |
-| EPIC005-07 | Implement `run` command with progress display | 📋 Planned |
-| EPIC005-08 | Implement `status` command | 📋 Planned |
-| EPIC005-09 | Implement `resume` command | 📋 Planned |
-| EPIC005-10 | Implement `cancel` command | 📋 Planned |
-| EPIC005-11 | Implement `history` command | 📋 Planned |
+| T06 | Implement `list` command | ✅ Done |
+| T07 | Implement `run` command with progress display | 📋 Planned |
+| T08 | Implement `status` command | 📋 Planned |
+| T09 | Implement `resume` command | 📋 Planned |
+| T10 | Implement `cancel` command | 📋 Planned |
+| T11 | Implement `history` command | 📋 Planned |
 
-### Feature: [EPIC005-F3] Test DAGs
+### Feature: [F3] Test DAGs
 
 > **Note:** Tasks will be created when feature is started.
 
 Planned test DAGs: simple_pipeline, diamond, flaky_task, slow_pipeline, wide_fanout, typed_io, infra_deps, order_workflow, multi_dep, rollback_flow
 
-### Feature: [EPIC005-F4] Server Mode (gRPC)
+### Feature: [F4] Server Mode (gRPC)
 
 > **Note:** Tasks will be created when feature is started.
 
 Planned: gRPC server scaffold, ScheduleDAG/GetStatus/StreamEvents/CancelExecution/ResumeExecution/FireTrigger RPCs, HTTP health/metrics endpoint
 
-### Feature: [EPIC005-F5] Pub/Sub Mode (NATS)
+### Feature: [F5] Pub/Sub Mode (NATS)
 
 > **Note:** Tasks will be created when feature is started.
 
 Planned: NATS connection management, trigger listener, event publisher, Dispatcher integration
 
-### Feature: [EPIC005-F6] Triggers
+### Feature: [F6] Triggers
 
 > **Note:** Tasks will be created when feature is started.
 
 Planned: order.created trigger, `trigger` command, trigger → DAG matching tests
 
-### Feature: [EPIC005-F7] Metrics & Observability
+### Feature: [F7] Metrics & Observability
 
 > **Note:** Tasks will be created when feature is started.
 
 Planned: Prometheus + Grafana, /metrics endpoint, scheduler/task/DAG/trigger metrics, Grafana dashboard
 
-### Feature: [EPIC005-F8] Test Suites
+### Feature: [F8] Test Suites
 
 > **Note:** Tasks will be created when feature is started.
 

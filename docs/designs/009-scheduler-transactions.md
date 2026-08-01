@@ -3,11 +3,11 @@ title: "DES-009: Scheduler Transactional State Updates"
 date: 2025-12-13
 status: complete
 iteration: 3
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, scheduler, transactions, crash-recovery, consistency, task-attempts]
 priority: high
 epic: EPIC-002
-feature: EPIC002-F1
+feature: F1
 related_designs: [DES-003]
 changelog:
   - 2025-01-02 (v3): Added epic/feature fields, updated Implementation Checklist nomenclature
@@ -942,16 +942,16 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
 ## Implementation Checklist
 
 **Epic:** [EPIC-002] Scheduler
-**Feature:** [EPIC002-F1] Transactional State
+**Feature:** [F1] Transactional State
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC002-F1-01 | Data Model | ✅ Done |
-| EPIC002-F1-02 | Event Acknowledgment | ✅ Done |
-| EPIC002-F1-03 | Worker State Machine Implementation | ✅ Done |
-| EPIC002-F1-04 | Transactional Updates | ✅ Done |
-| EPIC002-F1-05 | Verification | ✅ Done |
-| EPIC002-F1-06 | Testing | ✅ Done |
+| F1-01 | Data Model | ✅ Done |
+| F1-02 | Event Acknowledgment | ✅ Done |
+| F1-03 | Worker State Machine Implementation | ✅ Done |
+| F1-04 | Transactional Updates | ✅ Done |
+| F1-05 | Verification | ✅ Done |
+| F1-06 | Testing | ✅ Done |
 
 ---
 
@@ -959,18 +959,18 @@ impl<B: StorageBackend, E: Executor> Scheduler<B, E> {
 
 | File | Changes |
 |------|---------|
-| `libs/orchestrator/src/scheduler/state.rs` | Add `TaskAttempt`, `AttemptStatus`, `VerificationReport` |
-| `libs/orchestrator/src/scheduler/mod.rs` | Update event handlers, add `verify_and_repair()` |
-| `libs/orchestrator/src/scheduler/orchestration.rs` | Update `tick()` to create attempts |
-| `libs/orchestrator/src/events.rs` | Add `attempt_id`, `request_id`, `EventAck` variant |
-| `libs/orchestrator/src/executor/mod.rs` | Forward `AcknowledgedEvent` to Scheduler, relay acks back |
-| `libs/orchestrator/src/executor/worker.rs` | Worker state machine with ack handling |
-| `libs/orchestrator/src/executor/state.rs` | New: `WorkerState`, `WorkerMode`, `WorkerConfig` |
-| `libs/orchestrator/src/transport/mod.rs` | Enable bidirectional transport |
-| `libs/orchestrator/src/transport/channel.rs` | Bidirectional channel transport |
-| `libs/orchestrator/tests/scheduler_attempt_tests.rs` | New test file |
-| `libs/orchestrator/tests/scheduler_verification_tests.rs` | New test file |
-| `libs/orchestrator/tests/worker_state_machine_tests.rs` | New test file |
+| `crates/ritmo/src/scheduler/state.rs` | Add `TaskAttempt`, `AttemptStatus`, `VerificationReport` |
+| `crates/ritmo/src/scheduler/mod.rs` | Update event handlers, add `verify_and_repair()` |
+| `crates/ritmo/src/scheduler/orchestration.rs` | Update `tick()` to create attempts |
+| `crates/ritmo/src/events.rs` | Add `attempt_id`, `request_id`, `EventAck` variant |
+| `crates/ritmo/src/executor/mod.rs` | Forward `AcknowledgedEvent` to Scheduler, relay acks back |
+| `crates/ritmo/src/executor/worker.rs` | Worker state machine with ack handling |
+| `crates/ritmo/src/executor/state.rs` | New: `WorkerState`, `WorkerMode`, `WorkerConfig` |
+| `crates/ritmo/src/transport/mod.rs` | Enable bidirectional transport |
+| `crates/ritmo/src/transport/channel.rs` | Bidirectional channel transport |
+| `crates/ritmo/tests/scheduler_attempt_tests.rs` | New test file |
+| `crates/ritmo/tests/scheduler_verification_tests.rs` | New test file |
+| `crates/ritmo/tests/worker_state_machine_tests.rs` | New test file |
 
 ---
 

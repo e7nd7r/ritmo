@@ -3,11 +3,11 @@ title: "DES-010: Rollback Orchestration"
 date: 2025-12-15
 status: completed
 iteration: 7
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, scheduler, rollback, failure-handling]
 priority: high
 epic: EPIC-002
-feature: EPIC002-F2
+feature: F2
 related_adrs: [ADR-003]
 related_designs: [DES-003, DES-004, DES-009]
 changelog:
@@ -929,23 +929,23 @@ fn is_task_ready(task: &Task, state: &TaskState, all_states: &[TaskState]) -> bo
 ## Implementation Checklist
 
 **Epic:** [EPIC-002] Scheduler
-**Feature:** [EPIC002-F2] Rollback Orchestration
+**Feature:** [F2] Rollback Orchestration
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC002-F2-01 | Type & State Changes | ✅ Done |
-| EPIC002-F2-02 | Macro Compile-Time Validation | ✅ Done |
-| EPIC002-F2-03 | Phase 1 - Task-Level Rollback | ✅ Done |
-| EPIC002-F2-04 | Phase 2 - DAG-Level Rollback Status | ✅ Done |
-| EPIC002-F2-05 | Phase 3 - Inverse DAG Construction | ✅ Done |
-| EPIC002-F2-06 | Phase 4 - DAG-Level Rollback Execution | ✅ Done |
-| EPIC002-F2-07 | Phase 5 - Export Orchestration Functions | ✅ Done |
+| F2-01 | Type & State Changes | ✅ Done |
+| F2-02 | Macro Compile-Time Validation | ✅ Done |
+| F2-03 | Phase 1 - Task-Level Rollback | ✅ Done |
+| F2-04 | Phase 2 - DAG-Level Rollback Status | ✅ Done |
+| F2-05 | Phase 3 - Inverse DAG Construction | ✅ Done |
+| F2-06 | Phase 4 - DAG-Level Rollback Execution | ✅ Done |
+| F2-07 | Phase 5 - Export Orchestration Functions | ✅ Done |
 
 ---
 
 ## Related Work
 
-- **DES003-16 Trello card**: Original task for integrating orchestration functions
+- **Original task**: integrating orchestration functions into the scheduler
 - **DES-004**: Task idempotency and rollback definition
 - **DES-009**: Transactional state updates (ensures rollback state is persisted)
 

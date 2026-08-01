@@ -3,11 +3,11 @@ title: "DES-002: Storage Backend"
 date: 2025-12-08
 status: planning
 iteration: 2
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, storage, backend, trait, postgres, redis]
 priority: high
 epic: EPIC-001
-feature: EPIC001-F1
+feature: F1
 related_adrs: [ADR-003]
 changelog:
   - 2025-01-02 (v2): Added epic/feature fields, updated Implementation Checklist nomenclature
@@ -66,7 +66,7 @@ This document defines the abstract storage backend for the orchestrator crate. T
 ### Core Trait
 
 ```rust
-// libs/orchestrator/src/storage/backend.rs
+// crates/ritmo/src/storage/backend.rs
 
 use async_trait::async_trait;
 use serde::{de::DeserializeOwned, Serialize};
@@ -143,7 +143,7 @@ pub trait StorageBackend: Send + Sync + 'static {
 ### Transaction Handle
 
 ```rust
-// libs/orchestrator/src/storage/transaction.rs
+// crates/ritmo/src/storage/transaction.rs
 
 /// Transaction handle for atomic operations
 ///
@@ -205,7 +205,7 @@ trait TransactionOps: Send {
 ### Lock Guard
 
 ```rust
-// libs/orchestrator/src/storage/lock.rs
+// crates/ritmo/src/storage/lock.rs
 
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -254,7 +254,7 @@ impl Drop for LockGuard {
 ### Filter Types
 
 ```rust
-// libs/orchestrator/src/storage/filter.rs
+// crates/ritmo/src/storage/filter.rs
 
 use serde_json::Value;
 
@@ -304,7 +304,7 @@ impl Filter {
 ### Error Types
 
 ```rust
-// libs/orchestrator/src/storage/error.rs
+// crates/ritmo/src/storage/error.rs
 
 use thiserror::Error;
 
@@ -348,7 +348,7 @@ pub enum StorageError {
 ### PostgreSQL Backend
 
 ```rust
-// libs/orchestrator/src/storage/backends/postgres.rs
+// crates/ritmo/src/storage/backends/postgres.rs
 
 use sqlx::{PgPool, Postgres, Transaction as SqlxTransaction};
 
@@ -479,7 +479,7 @@ impl StorageBackend for PostgresBackend {
 **Required schema:**
 
 ```sql
--- libs/orchestrator/migrations/001_storage_backend.sql
+-- crates/ritmo/migrations/001_storage_backend.sql
 
 CREATE SCHEMA IF NOT EXISTS orchestrator;
 
@@ -501,7 +501,7 @@ CREATE INDEX idx_documents_data ON orchestrator.documents USING GIN (data);
 ### Redis Backend
 
 ```rust
-// libs/orchestrator/src/storage/backends/redis.rs
+// crates/ritmo/src/storage/backends/redis.rs
 
 use redis::{AsyncCommands, Client};
 
@@ -651,7 +651,7 @@ impl StorageBackend for RedisBackend {
 ### In-Memory Backend
 
 ```rust
-// libs/orchestrator/src/storage/backends/memory.rs
+// crates/ritmo/src/storage/backends/memory.rs
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -876,7 +876,7 @@ pub async fn run_dag_with_lock<B: StorageBackend>(
 ## Feature Flags
 
 ```toml
-# libs/orchestrator/Cargo.toml
+# crates/ritmo/Cargo.toml
 
 [features]
 default = ["memory"]
@@ -908,7 +908,7 @@ redis = { version = "0.27", optional = true }
 ## Module Structure
 
 ```
-libs/orchestrator/src/
+crates/ritmo/src/
 ├── storage/
 │   ├── mod.rs              # Re-exports
 │   ├── backend.rs          # StorageBackend trait
@@ -1130,7 +1130,7 @@ Until then, `BoxFuture` with HRTB remains the correct solution.
 
 The experimental verification is preserved in the test suite:
 
-- **Test file:** `libs/orchestrator/tests/async_fn_once_experiment.rs`
+- **Test file:** `crates/ritmo/tests/async_fn_once_experiment.rs`
 - **Tests:**
   - `test_boxfuture_approach_works` - Verifies our current solution
   - `test_async_fn_once_works_in_concrete_impl` - Shows AsyncFnOnce works without `#[async_trait]`
@@ -1225,14 +1225,14 @@ async fn test_query_with_filter() {
 
 ## Implementation Checklist
 
-**Feature:** [EPIC001-F1] Storage Backend
+**Feature:** [F1] Storage Backend
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC001-F1-01 | Core trait and error types | ✅ Done |
-| EPIC001-F1-02 | Transaction handle and scoped pattern | ✅ Done |
-| EPIC001-F1-03 | Lock guard implementation | ✅ Done |
-| EPIC001-F1-04 | Filter types and query builder | ✅ Done |
-| EPIC001-F1-05 | InMemoryBackend implementation | ✅ Done |
-| EPIC001-F1-06 | PostgresBackend implementation | ✅ Done |
-| EPIC001-F1-07 | Integration tests | ✅ Done |
+| F1-01 | Core trait and error types | ✅ Done |
+| F1-02 | Transaction handle and scoped pattern | ✅ Done |
+| F1-03 | Lock guard implementation | ✅ Done |
+| F1-04 | Filter types and query builder | ✅ Done |
+| F1-05 | InMemoryBackend implementation | ✅ Done |
+| F1-06 | PostgresBackend implementation | ✅ Done |
+| F1-07 | Integration tests | ✅ Done |

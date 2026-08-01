@@ -3,11 +3,11 @@ title: "DES-012: Task Execution Model"
 date: 2025-12-16
 status: completed
 iteration: 2
-author: Pergamini Team
+author: ritmo
 tags: [design, orchestrator, task, execution, refactoring]
 priority: high
 epic: EPIC-004
-feature: EPIC004-F1
+feature: F1
 related_adrs: [ADR-003]
 related_designs: [DES-005, DES-011]
 changelog:
@@ -588,18 +588,18 @@ async fn long_running_task(ctx: TaskContext<ProvisionDag>) -> TaskResult<Output>
 ## Implementation Checklist
 
 **Epic:** [EPIC-004] Task Model
-**Feature:** [EPIC004-F1] Execution Refactor
+**Feature:** [F1] Execution Refactor
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC004-F1-01 | Add ExecutionContext struct | ✅ Done |
-| EPIC004-F1-02 | Update TaskFactory signature | ✅ Done |
-| EPIC004-F1-03 | Update task_factory! macro | ✅ Done |
-| EPIC004-F1-04 | Create TaskDefinition struct | ✅ Done |
-| EPIC004-F1-05 | Update Worker to use new model | ✅ Done |
-| EPIC004-F1-06 | Update #[dag] macro | ✅ Done |
-| EPIC004-F1-07 | Remove old types | ✅ Done |
-| EPIC004-F1-08 | Update tests | ✅ Done |
+| F1-01 | Add ExecutionContext struct | ✅ Done |
+| F1-02 | Update TaskFactory signature | ✅ Done |
+| F1-03 | Update task_factory! macro | ✅ Done |
+| F1-04 | Create TaskDefinition struct | ✅ Done |
+| F1-05 | Update Worker to use new model | ✅ Done |
+| F1-06 | Update #[dag] macro | ✅ Done |
+| F1-07 | Remove old types | ✅ Done |
+| F1-08 | Update tests | ✅ Done |
 
 ---
 

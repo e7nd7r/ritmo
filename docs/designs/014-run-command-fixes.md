@@ -1,8 +1,8 @@
 ---
-title: "EPIC005-F2-02: Run Command Fixes"
+title: "F2-02: Run Command Fixes"
 date: 2026-01-10
 status: in-progress
-card: "[EPIC005-F2-02] Implement `run` command with progress display"
+card: "[F2-02] Implement `run` command with progress display"
 ---
 
 # Run Command Fixes
@@ -57,7 +57,7 @@ let dag_def = self.registry
 ### Fix
 Change `get_global_registry()` to return `Arc<DagRegistry>` and use it in `create_executor()`:
 
-**File: `libs/orchestrator/src/registry/mod.rs`**
+**File: `crates/ritmo/src/registry/mod.rs`**
 ```rust
 // Change from:
 pub fn get_global_registry() -> &'static DagRegistry {
@@ -89,12 +89,12 @@ let registry = get_global_registry();
 ```
 
 ### Files to Modify
-- `libs/orchestrator/src/registry/mod.rs` - Change return type
+- `crates/ritmo/src/registry/mod.rs` - Change return type
 - `apps/ritmo-playground/src/runner.rs` - Use global registry
 - `apps/ritmo-playground/src/cli/handlers/list.rs` - Update caller
-- `libs/orchestrator/src/scheduler/execution.rs` - Update callers (lines 181, 353)
-- `libs/orchestrator/src/scheduler/triggers.rs` - Update caller (line 59)
-- `libs/orchestrator/src/lib.rs` - Update re-export if needed
+- `crates/ritmo/src/scheduler/execution.rs` - Update callers (lines 181, 353)
+- `crates/ritmo/src/scheduler/triggers.rs` - Update caller (line 59)
+- `crates/ritmo/src/lib.rs` - Update re-export if needed
 
 ---
 
@@ -104,7 +104,7 @@ let registry = get_global_registry();
 Even if Issue 1 is fixed, long-running tasks would incorrectly trigger "execution stuck" error.
 
 ### Root Cause
-In `libs/orchestrator/src/scheduler/execution.rs`, the `run_to_completion()` loop immediately returns `ExecutionStuck` if no work is done in a single tick:
+In `crates/ritmo/src/scheduler/execution.rs`, the `run_to_completion()` loop immediately returns `ExecutionStuck` if no work is done in a single tick:
 
 ```rust
 // Lines 604-614
@@ -167,7 +167,7 @@ if ready_task_ids.is_empty() {
 ```
 
 ### Files to Modify
-- `libs/orchestrator/src/scheduler/execution.rs` - Fix stuck detection logic
+- `crates/ritmo/src/scheduler/execution.rs` - Fix stuck detection logic
 
 ---
 
@@ -186,7 +186,7 @@ Tasks can run forever with no timeout enforcement.
 
 #### Step 1: Add Status Variants
 
-**File: `libs/orchestrator/src/state.rs`**
+**File: `crates/ritmo/src/state.rs`**
 
 ```rust
 // Add to TaskStatus enum (after Cancelled):
@@ -216,7 +216,7 @@ DagStatus::Completed | DagStatus::Failed | DagStatus::RolledBack
 
 #### Step 2: Enforce Timeout in Worker
 
-**File: `libs/orchestrator/src/worker/execution.rs`**
+**File: `crates/ritmo/src/worker/execution.rs`**
 
 In the task execution code, wrap with timeout:
 
@@ -244,7 +244,7 @@ match timeout(task_timeout, task.factory(ctx, dag_context)).await {
 
 #### Step 3: Handle Timeout Events
 
-**File: `libs/orchestrator/src/scheduler/handlers.rs`**
+**File: `crates/ritmo/src/scheduler/handlers.rs`**
 
 When receiving `TaskTimedOut` event (or handling `TaskOutcome::TimedOut`):
 
@@ -256,7 +256,7 @@ update_task_state(&self.backend, task_state).await?;
 
 #### Step 4: Update DAG Status Determination
 
-**File: `libs/orchestrator/src/scheduler/execution.rs`**
+**File: `crates/ritmo/src/scheduler/execution.rs`**
 
 In `check_execution_status()` or equivalent:
 
@@ -282,11 +282,11 @@ fn determine_final_dag_status(task_states: &[TaskState]) -> DagStatus {
 ```
 
 ### Files to Modify
-- `libs/orchestrator/src/state.rs` - Add TimedOut variants
-- `libs/orchestrator/src/worker/execution.rs` - Enforce timeout
-- `libs/orchestrator/src/scheduler/handlers.rs` - Handle timeout events
-- `libs/orchestrator/src/scheduler/execution.rs` - Update status logic
-- `libs/orchestrator/src/events.rs` - Add TaskTimedOut event if needed
+- `crates/ritmo/src/state.rs` - Add TimedOut variants
+- `crates/ritmo/src/worker/execution.rs` - Enforce timeout
+- `crates/ritmo/src/scheduler/handlers.rs` - Handle timeout events
+- `crates/ritmo/src/scheduler/execution.rs` - Update status logic
+- `crates/ritmo/src/events.rs` - Add TaskTimedOut event if needed
 
 ---
 
@@ -340,7 +340,7 @@ SQLX_OFFLINE=true cargo test --all
 ## Related Files Quick Reference
 
 ```
-libs/orchestrator/src/
+crates/ritmo/src/
 ├── registry/mod.rs          # get_global_registry() - Issue 1
 ├── state.rs                 # TaskStatus, DagStatus - Issue 3
 ├── scheduler/

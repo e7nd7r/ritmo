@@ -3,7 +3,7 @@ title: "ADR-003: Orchestrator"
 date: 2025-12-07
 status: implemented
 iteration: 6
-author: Pergamini Team
+author: ritmo
 tags: [adr, pctl, orchestrator, dag, events, abstract, macros, scheduler, executor]
 priority: high
 related_adrs: [ADR-001, ADR-002]
@@ -64,7 +64,7 @@ Create an `orchestrator` crate that:
 
 ```
 pctl (CLI)
-├── pergamini-control      -- DB models, queries (control plane)
+├── control-plane          -- DB models, queries (control plane)
 │   └── event_handlers.rs  -- Interprets abstract events, updates DB
 │
 └── ritmo -- Generic DAG executor (no domain knowledge)
@@ -1150,7 +1150,7 @@ The orchestrator separates **scheduling** (what to run) from **execution** (how 
 ### Current Module Structure (Implemented)
 
 ```
-libs/orchestrator/src/
+crates/ritmo/src/
 ├── lib.rs                      # Crate exports
 ├── dag.rs                      # Dag, Task, TaskGraph (snapshots)
 ├── types.rs                    # TaskId, DagId, RetryConfig

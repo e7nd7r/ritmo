@@ -3,7 +3,7 @@ title: "DES-015: DAG Visualization TUI"
 date: 2026-01-11
 status: approved
 iteration: 2
-author: Pergamini Team
+author: ritmo
 tags: [design, orchestrator, tui, visualization, ratatui]
 priority: medium
 epic: EPIC-005
@@ -45,7 +45,7 @@ This design addresses the challenge of understanding complex DAG executions wher
 
 ### Current State
 
-The `playground status` command is a stub that prints a placeholder message. The original design (from the Trello card) proposed a simple text-based list:
+The `playground status` command is a stub that prints a placeholder message. The original design proposed a simple text-based list:
 
 ```
 $ playground status <execution-id>
@@ -141,11 +141,11 @@ For our use case (DAGs with 5-30 nodes), a simplified implementation is sufficie
 - Barycenter heuristic for crossing reduction
 - Median positioning for x-coordinates
 
-### Event-Based Architecture (from trelloui)
+### Event-Based Architecture
 
-Reference implementation: `~/repos/trelloui` provides a working TUI with event-driven architecture.
+A prior TUI of ours uses an event-driven architecture that works well here.
 
-**Current Pattern (trelloui)**:
+**The pattern**:
 ```rust
 // Event enum with user input + async data events
 pub enum Event {
@@ -374,7 +374,7 @@ Before implementing the TUI, the orchestrator library needs these changes:
 Store task dependencies at execution creation time:
 
 ```rust
-// libs/orchestrator/src/state.rs
+// crates/ritmo/src/state.rs
 pub struct TaskState {
     // ...existing fields...
 
@@ -394,7 +394,7 @@ Parent tasks must have earlier UUIDv7 timestamps than dependent tasks. This allo
 UUIDv7 has millisecond precision. Multiple UUIDs generated in a tight loop could share the same timestamp. Use `ContextV7` to ensure monotonicity:
 
 ```rust
-// libs/orchestrator/src/orchestration/initialization.rs
+// crates/ritmo/src/orchestration/initialization.rs
 use uuid::{ContextV7, Timestamp, Uuid};
 
 pub async fn initialize_execution<B: StorageBackend>(
@@ -449,7 +449,7 @@ pub async fn initialize_execution<B: StorageBackend>(
 #### 4. Add `get_execution_graph()` to Scheduler
 
 ```rust
-// libs/orchestrator/src/scheduler/queries.rs
+// crates/ritmo/src/scheduler/queries.rs
 
 /// Combined view for TUI visualization.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -480,7 +480,7 @@ impl<B, E, R> Scheduler<B, E, R> {
 Ensure the DAG has a method to return tasks in topological order:
 
 ```rust
-// libs/orchestrator/src/dag.rs
+// crates/ritmo/src/dag.rs
 impl Dag {
     /// Returns tasks in topological order (parents before dependents).
     pub fn topological_sort(&self) -> Vec<&TaskDefinition> {
@@ -796,27 +796,27 @@ pub struct Viewport {
 
 ### Phase 0: Orchestrator Library Prerequisites
 
-Before implementing the TUI, these changes are required in `libs/orchestrator`:
+Before implementing the TUI, these changes are required in `crates/ritmo`:
 
 **0.1 Add `depends_on` to TaskState**
-- File: `libs/orchestrator/src/state.rs`
+- File: `crates/ritmo/src/state.rs`
 - Add `pub depends_on: Vec<Uuid>` field to `TaskState` struct
 - Update `TaskState::new()` and any builders
 - Add database migration for new column
 
 **0.2 Add `Dag::topological_sort()` method**
-- File: `libs/orchestrator/src/dag.rs`
+- File: `crates/ritmo/src/dag.rs`
 - Implement Kahn's algorithm or DFS-based topological sort
 - Returns `Vec<&TaskDefinition>` in dependency order (parents first)
 
 **0.3 Update execution initialization with ContextV7**
-- File: `libs/orchestrator/src/orchestration/initialization.rs`
+- File: `crates/ritmo/src/orchestration/initialization.rs`
 - Use `uuid::ContextV7` for monotonic UUID generation
 - Generate TaskState UUIDs in topological order
 - Populate `depends_on` by mapping `TaskDefinition.depends_on` (TaskId) to TaskState UUIDs
 
 **0.4 Add `ExecutionGraph` query**
-- File: `libs/orchestrator/src/scheduler/queries.rs`
+- File: `crates/ritmo/src/scheduler/queries.rs`
 - Add `ExecutionGraph` struct combining `DagExecution` + `Vec<TaskState>`
 - Add `Scheduler::get_execution_graph()` method
 - Since `TaskState` now has `depends_on`, no join with DAG registry needed

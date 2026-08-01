@@ -3,11 +3,11 @@ title: "DES-013: Wire Dep<T> Extractors from DAG to Worker"
 date: 2025-12-19
 status: completed
 iteration: 2
-author: Pergamini Team
+author: ritmo
 tags: [design, orchestrator, extractors, dependency-injection, worker]
 priority: high
 epic: EPIC-004
-feature: EPIC004-F2
+feature: F2
 related_adrs: [ADR-003]
 related_designs: [DES-007, DES-012]
 changelog:
@@ -133,7 +133,7 @@ Dep<T>::from_deps(&state)  (S: AsRef<T>)
 
 ### Phase 1: Add `state` attribute to `#[dag]` macro
 
-**File:** `libs/orchestrator-macros/src/dag.rs`
+**File:** `crates/ritmo-macros/src/dag.rs`
 
 Add optional `state` attribute to specify the worker state type:
 
@@ -171,7 +171,7 @@ pub struct DagArgs {
 
 ### Phase 2: Add `worker_state` to `ExecutionContext`
 
-**File:** `libs/orchestrator/src/task_registry.rs`
+**File:** `crates/ritmo/src/task_registry.rs`
 
 ```rust
 pub struct ExecutionContext {
@@ -188,7 +188,7 @@ pub struct ExecutionContext {
 
 ### Phase 3: Add state to `Worker`
 
-**File:** `libs/orchestrator/src/worker/execution.rs`
+**File:** `crates/ritmo/src/worker/execution.rs`
 
 ```rust
 pub struct Worker<T: ClientTransport, S = ()> {
@@ -228,7 +228,7 @@ let execution_ctx = ExecutionContext {
 
 ### Phase 4: Update `#[task]` macro factory generation
 
-**File:** `libs/orchestrator-macros/src/task.rs`
+**File:** `crates/ritmo-macros/src/task.rs`
 
 Generate `Dep<T>` extraction code in `generate_new_style_factory`:
 
@@ -321,13 +321,13 @@ fn generate_new_style_factory(
 
 ### Phase 5: Update `#[rollback_task]` macro
 
-**File:** `libs/orchestrator-macros/src/rollback_task.rs`
+**File:** `crates/ritmo-macros/src/rollback_task.rs`
 
 Apply same changes as Phase 4 for rollback task factories.
 
 ### Phase 6: Add `HasWorkerState` trait
 
-**File:** `libs/orchestrator/src/lib.rs`
+**File:** `crates/ritmo/src/lib.rs`
 
 ```rust
 /// Trait to associate a DAG with its worker state type.
@@ -376,7 +376,7 @@ This provides clear compile-time errors when state is missing, without requiring
 
 ### Phase 7: Add `#[derive(FromDeps)]` macro
 
-**File:** `libs/orchestrator-macros/src/from_deps.rs`
+**File:** `crates/ritmo-macros/src/from_deps.rs`
 
 Add a derive macro (similar to Axum's `FromRef`) that auto-generates `AsRef<T>` implementations
 for each field in the worker state struct:
@@ -410,7 +410,7 @@ impl AsRef<CloudProvider> for ProvisionWorkerState {
 **Implementation:**
 
 ```rust
-// libs/orchestrator-macros/src/from_deps.rs
+// crates/ritmo-macros/src/from_deps.rs
 
 use proc_macro::TokenStream;
 use quote::quote;
@@ -454,7 +454,7 @@ pub fn expand_from_deps(input: TokenStream) -> TokenStream {
 **Export in lib.rs:**
 
 ```rust
-// libs/orchestrator-macros/src/lib.rs
+// crates/ritmo-macros/src/lib.rs
 mod from_deps;
 
 #[proc_macro_derive(FromDeps)]
@@ -743,18 +743,18 @@ async fn test_dep_extraction_full_flow() {
 ## Implementation Checklist
 
 **Epic:** [EPIC-004] Task Model
-**Feature:** [EPIC004-F2] Dep<T> Extractors
+**Feature:** [F2] Dep<T> Extractors
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC004-F2-01 | Add `state` attribute to `#[dag]` macro | ✅ Done |
-| EPIC004-F2-02 | Add `worker_state` to ExecutionContext | ✅ Done |
-| EPIC004-F2-03 | Add state to Worker struct | ✅ Done |
-| EPIC004-F2-04 | Generate Dep<T> extraction in task macro | ✅ Done |
-| EPIC004-F2-05 | Update rollback_task macro for Dep<T> | ✅ Done |
-| EPIC004-F2-06 | Add HasWorkerState trait | ✅ Done |
-| EPIC004-F2-07 | Add #[derive(FromDeps)] macro | ✅ Done |
-| EPIC004-F2-08 | Integration tests for Dep<T> extraction | ✅ Done |
+| F2-01 | Add `state` attribute to `#[dag]` macro | ✅ Done |
+| F2-02 | Add `worker_state` to ExecutionContext | ✅ Done |
+| F2-03 | Add state to Worker struct | ✅ Done |
+| F2-04 | Generate Dep<T> extraction in task macro | ✅ Done |
+| F2-05 | Update rollback_task macro for Dep<T> | ✅ Done |
+| F2-06 | Add HasWorkerState trait | ✅ Done |
+| F2-07 | Add #[derive(FromDeps)] macro | ✅ Done |
+| F2-08 | Integration tests for Dep<T> extraction | ✅ Done |
 
 ---
 
@@ -782,5 +782,5 @@ async fn test_dep_extraction_full_flow() {
 
 - [DES-007: Task Input/Output Model](./007-task-io.md)
 - [DES-012: Task Execution Model](./012-task-execution-model.md)
-- [extractors.rs](../../../libs/orchestrator/src/extractors.rs)
+- [extractors.rs](../../../crates/ritmo/src/extractors.rs)
 - [Axum FromRequest pattern](https://docs.rs/axum/latest/axum/extract/trait.FromRequest.html)

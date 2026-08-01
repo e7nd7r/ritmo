@@ -3,11 +3,11 @@ title: "DES-003-T: Scheduler Testing Scenarios"
 date: 2025-12-08
 status: completed
 iteration: 4
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, scheduler, testing, integration-tests]
 priority: high
 epic: EPIC-002
-feature: EPIC002-F0
+feature: F0
 related_designs: [DES-003]
 changelog:
   - 2025-01-02 (v4): Added epic/feature fields
@@ -1325,8 +1325,8 @@ During DES005-S03 integration testing, the following issues were discovered and 
 **Fix:** Added `payload` parameter to `initialize_execution_with_id` and `schedule_with_id`, passing `trigger_output` through the chain in `handle_trigger_event`.
 
 **Files Modified:**
-- `libs/orchestrator/src/scheduler/orchestration.rs`
-- `libs/orchestrator/src/scheduler/mod.rs`
+- `crates/ritmo/src/scheduler/orchestration.rs`
+- `crates/ritmo/src/scheduler/mod.rs`
 
 ---
 
@@ -1339,8 +1339,8 @@ During DES005-S03 integration testing, the following issues were discovered and 
 **Fix:** Added `attempt` parameter to `mark_task_failed` and `handle_task_failed`, propagating the actual attempt count from the `TaskFailed` event to the persisted `TaskState`.
 
 **Files Modified:**
-- `libs/orchestrator/src/scheduler/orchestration.rs` - `mark_task_failed(task_state, error, attempt)`
-- `libs/orchestrator/src/scheduler/mod.rs` - `handle_task_failed` now extracts and passes `attempt` from event
+- `crates/ritmo/src/scheduler/orchestration.rs` - `mark_task_failed(task_state, error, attempt)`
+- `crates/ritmo/src/scheduler/mod.rs` - `handle_task_failed` now extracts and passes `attempt` from event
 
 ---
 
@@ -1350,7 +1350,7 @@ During DES005-S03 integration testing, the following issues were discovered and 
 
 **Impact:** Cannot cleanly cancel a running DAG execution.
 
-**Tracking:** Created Trello card DES005-S04 for implementation.
+**Tracking:** A follow-up task covers the implementation.
 
 ---
 

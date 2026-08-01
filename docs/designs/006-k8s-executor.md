@@ -3,11 +3,11 @@ title: "DES-006: K8sExecutor"
 date: 2025-12-10
 status: planning
 iteration: 8
-author: Pergamini Team
+author: ritmo
 tags: [design, pctl, orchestrator, executor, kubernetes, k8s, operator, jobs]
 priority: high
 epic: EPIC-003
-feature: EPIC003-F4
+feature: F4
 related_adrs: [ADR-003]
 related_designs: [DES-005]
 changelog:
@@ -66,7 +66,7 @@ This document defines the K8sExecutor component for the orchestrator crate. The 
 │         ▼                  ▼                  ▼            │
 │  ┌─────────────┐   ┌─────────────┐   ┌─────────────┐      │
 │  │ Worker Pod  │   │ Worker Pod  │   │ Worker Pod  │      │
-│  │ (pergamini- │   │ (pergamini- │   │ (pergamini- │      │
+│  │ (ritmo-     │   │ (ritmo-     │   │ (ritmo-     │      │
 │  │  worker)    │   │  worker)    │   │  worker)    │      │
 │  └─────────────┘   └─────────────┘   └─────────────┘      │
 └─────────────────────────────────────────────────────────────┘
@@ -77,7 +77,7 @@ This document defines the K8sExecutor component for the orchestrator crate. The 
 ## K8sExecutor Struct
 
 ```rust
-// libs/orchestrator/src/executor/k8s.rs
+// crates/ritmo/src/executor/k8s.rs
 
 use kube::{Api, Client};
 use k8s_openapi::api::batch::v1::Job;
@@ -123,7 +123,7 @@ impl Default for K8sExecutorConfig {
             max_concurrency: 10,
             default_timeout: Duration::from_secs(3600), // 1 hour
             namespace: "default".to_string(),
-            worker_image: "pergamini-worker:latest".to_string(),
+            worker_image: "ritmo-worker:latest".to_string(),
             image_pull_policy: "IfNotPresent".to_string(),
             service_account: None,
             resources: None,
@@ -186,7 +186,7 @@ impl Executor for K8sExecutor {
         ctx: ExecutionContext,
     ) -> Result<TaskOutcome, ExecutorError> {
         let task_id = ctx.task_id;
-        let job_name = format!("pergamini-{}-{}", ctx.dag_name, task_id);
+        let job_name = format!("ritmo-{}-{}", ctx.dag_name, task_id);
 
         // Track the running job
         self.running_jobs.write().insert(task_id, RunningJob {
@@ -662,7 +662,7 @@ serviceAccountName: my-app-worker  # For cloud IAM (IRSA, Workload Identity)
 ## Implementation Checklist
 
 **Epic:** [EPIC-003] Executor
-**Feature:** [EPIC003-F4] K8s Executor
+**Feature:** [F4] K8s Executor
 
 ### Design Decisions (Complete)
 
@@ -677,59 +677,59 @@ serviceAccountName: my-app-worker  # For cloud IAM (IRSA, Workload Identity)
 
 ### Planned Tasks
 
-> **Note:** Tasks will be created in Trello when this feature is started. Proposed task breakdown:
+> **Note:** Tasks will be created when this feature is started. Proposed task breakdown:
 
 #### K8sExecutor Core
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC003-F4-01 | Define K8sExecutorConfig struct | 📋 Planned |
-| EPIC003-F4-02 | Define K8sExecutor<T: EventTransport> struct | 📋 Planned |
-| EPIC003-F4-03 | Implement Executor trait for K8sExecutor | 📋 Planned |
-| EPIC003-F4-04 | Define RunningJob tracking struct | 📋 Planned |
+| F4-01 | Define K8sExecutorConfig struct | 📋 Planned |
+| F4-02 | Define K8sExecutor<T: EventTransport> struct | 📋 Planned |
+| F4-03 | Implement Executor trait for K8sExecutor | 📋 Planned |
+| F4-04 | Define RunningJob tracking struct | 📋 Planned |
 
 #### Job Management
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC003-F4-05 | Implement build_job_spec() | 📋 Planned |
-| EPIC003-F4-06 | Implement create_job() with kube-rs | 📋 Planned |
-| EPIC003-F4-07 | Implement poll_job_status() | 📋 Planned |
-| EPIC003-F4-08 | Implement delete_job() for cleanup | 📋 Planned |
-| EPIC003-F4-09 | Implement cancel_task() (delete Job) | 📋 Planned |
+| F4-05 | Implement build_job_spec() | 📋 Planned |
+| F4-06 | Implement create_job() with kube-rs | 📋 Planned |
+| F4-07 | Implement poll_job_status() | 📋 Planned |
+| F4-08 | Implement delete_job() for cleanup | 📋 Planned |
+| F4-09 | Implement cancel_task() (delete Job) | 📋 Planned |
 
 #### Event Integration
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC003-F4-10 | Implement TaskAssigned event publishing | 📋 Planned |
-| EPIC003-F4-11 | Implement TaskCompleted/TaskFailed event handling | 📋 Planned |
-| EPIC003-F4-12 | Implement GrpcTransport | 📋 Planned |
-| EPIC003-F4-13 | Implement KafkaTransport (optional) | 📋 Planned |
+| F4-10 | Implement TaskAssigned event publishing | 📋 Planned |
+| F4-11 | Implement TaskCompleted/TaskFailed event handling | 📋 Planned |
+| F4-12 | Implement GrpcTransport | 📋 Planned |
+| F4-13 | Implement KafkaTransport (optional) | 📋 Planned |
 
 #### Worker Binary
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC003-F4-14 | Add --mode worker CLI argument | 📋 Planned |
-| EPIC003-F4-15 | Implement worker main loop | 📋 Planned |
-| EPIC003-F4-16 | Implement worker dependency construction from env | 📋 Planned |
+| F4-14 | Add --mode worker CLI argument | 📋 Planned |
+| F4-15 | Implement worker main loop | 📋 Planned |
+| F4-16 | Implement worker dependency construction from env | 📋 Planned |
 
 #### Tests
 
 | Task | Description | Status |
 |------|-------------|--------|
-| EPIC003-F4-17 | Unit tests for K8sExecutor | 📋 Planned |
-| EPIC003-F4-18 | Unit tests for Job spec generation | 📋 Planned |
-| EPIC003-F4-19 | Integration tests with kind cluster | 📋 Planned |
-| EPIC003-F4-20 | Document worker image requirements | 📋 Planned |
+| F4-17 | Unit tests for K8sExecutor | 📋 Planned |
+| F4-18 | Unit tests for Job spec generation | 📋 Planned |
+| F4-19 | Integration tests with kind cluster | 📋 Planned |
+| F4-20 | Document worker image requirements | 📋 Planned |
 
 ---
 
 ## Module Structure
 
 ```
-libs/orchestrator/src/
+crates/ritmo/src/
 ├── executor/
 │   ├── mod.rs          # Executor trait (from DES-005)
 │   ├── local.rs        # LocalExecutor (from DES-005)
@@ -757,7 +757,7 @@ k8s-openapi = { version = "0.20", features = ["v1_28"] }
 | Polling-based status check | Poll Job status every N seconds | Simpler than watch streams for Phase 0 |
 | `backoffLimit: 0` on Jobs | Retries handled by Executor | Consistent retry semantics |
 | Background propagation policy | Delete pods when Job deleted | Clean cancellation |
-| Task ID in Job name | `pergamini-{dag}-{task_id}` | Easy to identify and query |
+| Task ID in Job name | `ritmo-{dag}-{task_id}` | Easy to identify and query |
 
 ---
 
@@ -768,8 +768,8 @@ k8s-openapi = { version = "0.20", features = ["v1_28"] }
 If we decide to use an Operator pattern:
 
 ```yaml
-apiVersion: pergamini.io/v1
-kind: PergaminiTask
+apiVersion: ritmo.dev/v1
+kind: RitmoTask
 metadata:
   name: task-abc123
 spec:

@@ -12,7 +12,6 @@ use crate::state::{TaskState, TaskStatus};
 
 // ============================================================================
 // Compatibility validation for resume/retry
-// Ready for integration - see DES003-16 Trello card
 // ============================================================================
 
 /// Result of compatibility validation.
