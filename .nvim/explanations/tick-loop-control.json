@@ -1,0 +1,91 @@
+{
+  "description": "Explains how and when new ticks are triggered in run_to_completion",
+  "id": "tick-loop-control",
+  "created": "2026-01-10T15:11:16Z",
+  "title": "What Drives the Tick Loop",
+  "tags": [
+    "scheduler",
+    "orchestrator"
+  ],
+  "steps": [
+    {
+      "content": "The tick loop is a simple **infinite loop** that runs until:\n- Execution reaches terminal state (Completed/Failed/Cancelled)\n- OR execution is stuck\n\nThere's **no delay** between ticks - it runs as fast as possible.\n\n```mermaid\nflowchart TD\n    A[loop] --> B[tick]\n    B --> C{terminal?}\n    C -->|yes| D[return Ok]\n    C -->|no| E{work_done?}\n    E -->|true| A\n    E -->|false| F{terminal?}\n    F -->|yes| D\n    F -->|no| G[return Err: Stuck]\n```",
+      "markers": [
+        {
+          "start_line": 591,
+          "highlight_type": "primary",
+          "end_line": 616,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "1. The Loop: Infinite Until Terminal",
+      "id": "run-to-completion-loop"
+    },
+    {
+      "content": "Notice there's **no `tokio::time::sleep()`** in this loop.\n\nThe loop relies on:\n1. `tick()` doing async work (dispatching tasks)\n2. `process_events()` inside tick waiting for events\n\nIf tasks complete quickly, ticks run rapidly.\nIf tasks take time, the loop spins but `work_done=false` until events arrive.",
+      "markers": [
+        {
+          "start_line": 592,
+          "highlight_type": "primary",
+          "end_line": 593,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "2. No Sleep/Delay",
+      "id": "no-sleep"
+    },
+    {
+      "content": "Inside `tick_running()`, after dispatching tasks, we call `process_events()`.\n\nThis **non-blocking** call checks for any `TaskCompleted`/`TaskFailed` events from workers.\n\nEvents update task states, which unlocks dependent tasks for the next tick.",
+      "markers": [
+        {
+          "start_line": 310,
+          "highlight_type": "primary",
+          "end_line": 312,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "3. Events Drive Progress",
+      "id": "process-events"
+    },
+    {
+      "content": "`process_events()` uses `try_recv()` - it returns immediately if no events are available.\n\nThis means the loop **doesn't wait** for task completion. It just checks \"any events yet?\" and moves on.\n\n```rust\nwhile let Some(event) = event_rx.try_recv() {\n    self.handle_event(&event).await?;\n}\n```",
+      "markers": [
+        {
+          "start_line": 62,
+          "highlight_type": "primary",
+          "end_line": 72,
+          "file": "crates/ritmo/src/scheduler/handlers.rs"
+        }
+      ],
+      "title": "4. try_recv: Non-Blocking",
+      "id": "try-recv"
+    },
+    {
+      "content": "For server/daemon mode, there's `run_continuous()` which **does** have a tick interval.\n\nIt uses `tokio::time::interval()` to tick at regular intervals (default 100ms).\n\nThis is for long-running services that manage multiple executions.",
+      "markers": [
+        {
+          "start_line": 183,
+          "highlight_type": "primary",
+          "end_line": 202,
+          "file": "crates/ritmo-playground/src/runner.rs"
+        }
+      ],
+      "title": "5. Contrast: Continuous Mode",
+      "id": "continuous-mode"
+    },
+    {
+      "content": "The tight loop works because:\n\n1. **First tick**: Dispatch ready tasks → `work_done=true`\n2. **Subsequent ticks**: \n   - Tasks running → no new ready tasks → `work_done=false`\n   - But `process_events()` picks up completions\n   - State updates → new tasks become ready\n3. **Eventually**: All tasks complete → terminal state\n\nThe loop is essentially **polling** for task completion via events.",
+      "markers": [
+        {
+          "start_line": 592,
+          "highlight_type": "primary",
+          "end_line": 616,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "6. Why This Works (Normally)",
+      "id": "why-it-works"
+    }
+  ]
+}
+

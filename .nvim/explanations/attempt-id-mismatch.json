@@ -1,0 +1,104 @@
+{
+  "description": "Why the Worker's events can't be matched to the Scheduler's TaskAttempt records",
+  "id": "attempt-id-mismatch",
+  "created": "2026-01-10T15:38:35Z",
+  "title": "Attempt ID Mismatch Bug",
+  "tags": [
+    "bug",
+    "orchestrator"
+  ],
+  "steps": [
+    {
+      "content": "When dispatching a task, the Scheduler creates a `TaskAttempt` record with a unique ID and stores it in the database.\n\n```rust\nlet attempt = TaskAttempt {\n    id: Uuid::now_v7(),  // ID = \"aaa-111\"\n    ...\n};\nself.backend.set(TASK_ATTEMPTS_COLLECTION, &attempt.id, &attempt);\n```\n\nThis ID is stored in the database.",
+      "markers": [
+        {
+          "start_line": 516,
+          "highlight_type": "primary",
+          "end_line": 537,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "1. Scheduler Creates TaskAttempt",
+      "id": "scheduler-creates-attempt"
+    },
+    {
+      "content": "The Scheduler creates an `ExecutionContext` with the `attempt_id` and passes it to the executor.\n\n```rust\nlet ctx = ExecutionContext::new(\n    ...\n    attempt.id,  // \"aaa-111\" passed here\n    ...\n);\nself.executor.execute(task, ctx).await;\n```\n\nSo far so good - the correct ID is being passed.",
+      "markers": [
+        {
+          "start_line": 540,
+          "highlight_type": "primary",
+          "end_line": 553,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "2. Scheduler Passes attempt_id to Executor",
+      "id": "scheduler-passes-to-executor"
+    },
+    {
+      "content": "**THE BUG:** The LocalExecutor receives `ctx` with `attempt_id`, but when spawning the Worker, it only passes:\n- `dag_name`\n- `task_name`\n- `task_id`\n- `execution_id`\n- `execution_payload`\n\n**Missing:** `attempt_id`, `attempt`, `max_attempts`\n\nThe `ctx.attempt_id` (\"aaa-111\") is never passed to the Worker!",
+      "markers": [
+        {
+          "start_line": 210,
+          "highlight_type": "primary",
+          "end_line": 235,
+          "file": "crates/ritmo/src/executor/local.rs"
+        }
+      ],
+      "title": "3. LocalExecutor IGNORES attempt_id!",
+      "id": "executor-ignores-attempt-id"
+    },
+    {
+      "content": "Since `run_once()` doesn't receive the `attempt_id`, it generates a NEW one:\n\n```rust\nlet attempt_id = Uuid::now_v7();  // ID = \"bbb-222\" (different!)\n```\n\nNow the Worker thinks the attempt ID is \"bbb-222\", but the Scheduler stored \"aaa-111\".",
+      "markers": [
+        {
+          "start_line": 391,
+          "highlight_type": "primary",
+          "end_line": 406,
+          "file": "crates/ritmo/src/worker/execution.rs"
+        }
+      ],
+      "title": "4. Worker Generates NEW attempt_id",
+      "id": "worker-generates-new-id"
+    },
+    {
+      "content": "When the task completes, the Worker sends a `TaskCompleted` event with its `attempt_id`:\n\n```rust\nEvent::TaskCompleted {\n    attempt_id: \"bbb-222\",  // Worker's ID\n    ...\n}\n```\n\nThis event is sent to the Scheduler.",
+      "markers": [
+        {
+          "start_line": 396,
+          "highlight_type": "primary",
+          "end_line": 406,
+          "file": "crates/ritmo/src/worker/execution.rs"
+        }
+      ],
+      "title": "5. Worker Sends Events with Wrong ID",
+      "id": "worker-sends-events"
+    },
+    {
+      "content": "When the Scheduler receives the event, it tries to look up the TaskAttempt:\n\n```rust\nlet attempt: TaskAttempt = tx\n    .get(TASK_ATTEMPTS_COLLECTION, &attempt_id)  // \"bbb-222\"\n    .await?\n    .ok_or_else(|| StorageError::not_found(...));\n```\n\n**FAIL!** The database has \"aaa-111\", not \"bbb-222\".\n\n```\nStorage: { \"aaa-111\": TaskAttempt }\nLooking for: \"bbb-222\"\nResult: NOT FOUND!\n```",
+      "markers": [
+        {
+          "start_line": 147,
+          "highlight_type": "primary",
+          "end_line": 157,
+          "file": "crates/ritmo/src/scheduler/handlers.rs"
+        }
+      ],
+      "title": "6. Scheduler Can't Find TaskAttempt!",
+      "id": "scheduler-lookup-fails"
+    },
+    {
+      "content": "**Solution:** Pass the `attempt_id` from the Scheduler through the Executor to the Worker.\n\n1. **LocalExecutor::execute** - Extract `ctx.attempt_id`, `ctx.attempt`, `ctx.max_attempts`\n2. **Worker::run_once** - Accept these as parameters instead of generating new ones\n\n```mermaid\nflowchart LR\n    S[Scheduler] -->|attempt_id=aaa| E[Executor]\n    E -->|attempt_id=aaa| W[Worker]\n    W -->|Event attempt_id=aaa| S\n    S -->|Lookup aaa| DB[(Database)]\n    DB -->|Found!| S\n```",
+      "markers": [
+        {
+          "start_line": 210,
+          "highlight_type": "primary",
+          "end_line": 235,
+          "file": "crates/ritmo/src/executor/local.rs"
+        }
+      ],
+      "title": "7. The Fix",
+      "id": "the-fix"
+    }
+  ]
+}
+

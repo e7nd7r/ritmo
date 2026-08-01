@@ -1,0 +1,144 @@
+{
+  "description": "Explains why the `playground run` command fails with 'execution stuck' - the Worker receives an empty registry instead of the global one.",
+  "id": "run-command-registry-bug",
+  "created": "2026-01-10T14:56:14Z",
+  "title": "Run Command Registry Bug",
+  "tags": [
+    "bug",
+    "orchestrator",
+    "registry"
+  ],
+  "steps": [
+    {
+      "content": "When you run `playground run simple_pipeline`, the CLI dispatches to the run handler.\n\nThe handler creates a `Runner` from config and calls `run_dag()`.",
+      "markers": [
+        {
+          "start_line": 49,
+          "highlight_type": "primary",
+          "end_line": 52,
+          "file": "crates/ritmo-playground/src/main.rs"
+        }
+      ],
+      "title": "1. Entry Point: run command",
+      "id": "entry-point"
+    },
+    {
+      "content": "The `Runner::from(config)` creates either an InMemory or Postgres runner.\n\nBoth call `create_executor()` to set up the task executor.",
+      "markers": [
+        {
+          "start_line": 335,
+          "highlight_type": "primary",
+          "end_line": 346,
+          "file": "crates/ritmo-playground/src/runner.rs"
+        }
+      ],
+      "title": "2. Runner Creation",
+      "id": "runner-creation"
+    },
+    {
+      "content": "**Here's the bug!**\n\n`create_executor()` creates a **new empty** `DagRegistry::new()`.\n\nThis registry has NO DAGs registered in it. The DAGs registered via the `#[dag]` macro are in the **global** registry, not this one.\n\nThe executor passes this empty registry to Workers when they execute tasks.",
+      "markers": [
+        {
+          "start_line": 235,
+          "highlight_type": "primary",
+          "end_line": 250,
+          "file": "crates/ritmo-playground/src/runner.rs"
+        }
+      ],
+      "title": "3. THE BUG: Empty Registry",
+      "id": "create-executor-bug"
+    },
+    {
+      "content": "DAGs are registered in the **global registry** via the `#[dag]` macro.\n\n`get_global_registry()` returns a reference to this static registry that contains all registered DAGs.\n\nThe scheduler correctly uses this global registry to build DAGs...",
+      "markers": [
+        {
+          "start_line": 464,
+          "highlight_type": "primary",
+          "end_line": 484,
+          "file": "crates/ritmo/src/registry/mod.rs"
+        }
+      ],
+      "title": "4. Where DAGs Actually Live",
+      "id": "global-registry"
+    },
+    {
+      "content": "In `tick_running()`, the scheduler correctly calls `get_global_registry()` to look up the DAG definition.\n\nThis works fine - the scheduler can find and build the DAG.",
+      "markers": [
+        {
+          "start_line": 176,
+          "highlight_type": "primary",
+          "end_line": 188,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "5. Scheduler Uses Global Registry",
+      "id": "scheduler-uses-global"
+    },
+    {
+      "content": "The scheduler dispatches tasks via `executor.execute(task, ctx)`.\n\nThis spawns a Worker in a background task. The Worker receives the **empty** registry that was passed during executor creation.",
+      "markers": [
+        {
+          "start_line": 551,
+          "highlight_type": "primary",
+          "end_line": 556,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "6. Task Dispatch to Executor",
+      "id": "task-dispatch"
+    },
+    {
+      "content": "The LocalExecutor spawns a Worker and passes `self.registry` to it.\n\nThis `registry` is the **empty** one created in `create_executor()`, not the global registry!",
+      "markers": [
+        {
+          "start_line": 223,
+          "highlight_type": "primary",
+          "end_line": 242,
+          "file": "crates/ritmo/src/executor/local.rs"
+        }
+      ],
+      "title": "7. Executor Spawns Worker",
+      "id": "executor-spawns-worker"
+    },
+    {
+      "content": "The Worker's `run_once()` tries to look up the DAG from its registry:\n\n```rust\nself.registry.get_latest(dag_name)\n```\n\nBut `self.registry` is **empty** - it doesn't have `simple_pipeline` registered!\n\nThis returns `None`, causing a `DagNotFound` error.",
+      "markers": [
+        {
+          "start_line": 370,
+          "highlight_type": "primary",
+          "end_line": 390,
+          "file": "crates/ritmo/src/worker/execution.rs"
+        }
+      ],
+      "title": "8. Worker Can't Find DAG",
+      "id": "worker-lookup-fails"
+    },
+    {
+      "content": "Because the Worker fails silently (the error isn't propagated back properly), no events are sent.\n\nThe scheduler's `run_to_completion()` sees:\n- `work_done = false` (no progress)\n- Status is not terminal\n\nThis triggers the 'execution stuck' error.",
+      "markers": [
+        {
+          "start_line": 604,
+          "highlight_type": "primary",
+          "end_line": 614,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "9. Result: Execution Stuck",
+      "id": "stuck-detection"
+    },
+    {
+      "content": "**Solution**: Pass the global registry to the executor instead of an empty one.\n\nChange line 239 from:\n```rust\nlet registry = Arc::new(DagRegistry::new());\n```\n\nTo use the global registry:\n```rust\nlet registry = get_global_registry();\n```\n\nThis requires changing `get_global_registry()` to return `Arc<DagRegistry>` so it can be shared with the executor.",
+      "markers": [
+        {
+          "start_line": 238,
+          "highlight_type": "primary",
+          "end_line": 240,
+          "file": "crates/ritmo-playground/src/runner.rs"
+        }
+      ],
+      "title": "10. The Fix",
+      "id": "the-fix"
+    }
+  ]
+}
+

@@ -1,0 +1,104 @@
+{
+  "description": "Explains how the scheduler determines if progress was made during a tick",
+  "id": "work-done-detection",
+  "created": "2026-01-10T15:05:45Z",
+  "title": "How Work Done is Detected",
+  "tags": [
+    "scheduler",
+    "orchestrator"
+  ],
+  "steps": [
+    {
+      "content": "The `tick()` method returns a `bool` indicating whether any work was done.\n\nThis is used by `run_to_completion()` to detect if the execution is stuck.",
+      "markers": [
+        {
+          "start_line": 138,
+          "highlight_type": "primary",
+          "end_line": 145,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "1. tick() Returns bool",
+      "id": "tick-entry"
+    },
+    {
+      "content": "Inside `tick_running()`, a `work_done` variable tracks progress.\n\nIt starts as `false` and is set to `true` when tasks are dispatched.",
+      "markers": [
+        {
+          "start_line": 224,
+          "highlight_type": "primary",
+          "end_line": 226,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "2. tick_running() Tracks Work",
+      "id": "tick-running-start"
+    },
+    {
+      "content": "First, we find tasks that are ready to run:\n- All dependencies completed\n- Status is `Pending` or `RetryPending`\n\nIf no tasks are ready, we return `Ok(false)` - no work done.",
+      "markers": [
+        {
+          "start_line": 197,
+          "highlight_type": "primary",
+          "end_line": 207,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "3. Find Ready Tasks",
+      "id": "find-ready-tasks"
+    },
+    {
+      "content": "Even if tasks are ready, we check executor capacity.\n\nIf `available_capacity` is 0, no tasks can be dispatched → `Ok(false)`.",
+      "markers": [
+        {
+          "start_line": 209,
+          "highlight_type": "primary",
+          "end_line": 221,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "4. Check Executor Capacity",
+      "id": "capacity-check"
+    },
+    {
+      "content": "For each task we successfully dispatch, we set `work_done = true`.\n\nThis happens after calling `dispatch_task()` which:\n- Marks task as `Scheduled`\n- Creates a `TaskAttempt` record\n- Calls `executor.execute()`",
+      "markers": [
+        {
+          "start_line": 304,
+          "highlight_type": "primary",
+          "end_line": 308,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "5. Dispatch Sets work_done = true",
+      "id": "dispatch-loop"
+    },
+    {
+      "content": "Back in `run_to_completion()`, if:\n- `work_done == false` (tick did nothing)\n- AND status is NOT terminal (not Completed/Failed)\n\n→ The execution is **stuck**. This shouldn't happen with a valid DAG.\n\n```mermaid\nflowchart TD\n    A[tick] --> B{work_done?}\n    B -->|true| C[Continue loop]\n    B -->|false| D{Status terminal?}\n    D -->|yes| E[Return execution]\n    D -->|no| F[ExecutionStuck error!]\n```",
+      "markers": [
+        {
+          "start_line": 604,
+          "highlight_type": "primary",
+          "end_line": 614,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "6. Stuck Detection in run_to_completion",
+      "id": "stuck-detection"
+    },
+    {
+      "content": "In our bug:\n\n1. `tick_running()` finds `task_a` ready\n2. Dispatches it → `work_done = true` ✓\n3. But Worker fails silently (empty registry)\n4. No `TaskCompleted` event sent\n5. Next tick: `task_a` status is still `Scheduled`\n6. No tasks are ready (task_a not completed)\n7. `work_done = false`, status = Running\n8. **STUCK!**\n\nThe first tick works, but subsequent ticks have no ready tasks because `task_a` never completes.",
+      "markers": [
+        {
+          "start_line": 197,
+          "highlight_type": "primary",
+          "end_line": 207,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "7. Why Our Bug Causes Stuck",
+      "id": "the-bug-context"
+    }
+  ]
+}
+

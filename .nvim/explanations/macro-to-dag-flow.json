@@ -1,0 +1,105 @@
+{
+  "description": "How #[task] and #[dag] macros transform user code into runtime TaskDefinitions",
+  "id": "macro-to-dag-flow",
+  "created": "2026-01-10T17:54:57Z",
+  "title": "From Macros to DAG: Task Registration Flow",
+  "tags": [
+    "orchestrator",
+    "macros",
+    "dag",
+    "inventory"
+  ],
+  "steps": [
+    {
+      "content": "The `#[task]` macro accepts these arguments. Notice **timeout is NOT currently supported**:\n\n- `dag` (required): DAG type this task belongs to\n- `name`: Custom task name (defaults to function name)\n- `depends_on`: Task dependencies\n- `rollback`: Rollback task for non-idempotent tasks\n- `retry` / `retry_strategy`: Retry configuration\n- `idempotent`, `always_rerun`, `rollback_on_retry`: Behavior flags\n\n**Gap identified**: No `timeout` field exists here.",
+      "markers": [
+        {
+          "start_line": 12,
+          "highlight_type": "primary",
+          "end_line": 38,
+          "file": "crates/ritmo-macros/src/task.rs"
+        }
+      ],
+      "title": "1. #[task] Macro Arguments",
+      "id": "step-1-task-macro-args"
+    },
+    {
+      "content": "The macro generates code that submits a `TaskRegistration` to the `inventory` crate at **link time**.\n\nKey fields populated from macro args:\n- `dag_type_id`: `TypeId::of::<DagType>()`\n- `task_name`, `depends_on`, `rollback_task`\n- `retry_config`: From `retry` or `retry_strategy` arg\n- `factory`: Generated wrapper that calls the user's async function\n- `payload_factory`: Extracts `#[payload]` fields\n\n**No timeout_secs field** - this is the first place it needs to be added.",
+      "markers": [
+        {
+          "start_line": 444,
+          "highlight_type": "primary",
+          "end_line": 459,
+          "file": "crates/ritmo-macros/src/task.rs"
+        }
+      ],
+      "title": "2. #[task] Expands to inventory::submit!",
+      "id": "step-2-task-macro-expansion"
+    },
+    {
+      "content": "At runtime, the `inventory` crate collects all `TaskRegistration` entries.\n\nThis struct holds everything from the macro:\n- `dag_type_id`: Links task to its DAG\n- `task_name`, `depends_on`, `rollback_task`\n- `retry_config`: Factory function (because Duration isn't const)\n- `factory`: Creates the task future\n- Flags: `is_idempotent`, `is_rollback`, `always_rerun`, `rollback_on_retry`\n\n**Gap**: No `timeout_secs` field here either.",
+      "markers": [
+        {
+          "start_line": 127,
+          "highlight_type": "primary",
+          "end_line": 216,
+          "file": "crates/ritmo/src/task_registry.rs"
+        }
+      ],
+      "title": "3. TaskRegistration Struct (Runtime)",
+      "id": "step-3-task-registration-struct"
+    },
+    {
+      "content": "The `#[dag]` macro generates an `into_dag()` method on the DAG struct.\n\nIt calls `build_dag_from_context()` which:\n1. Creates a new `Dag` with name, version, retry config\n2. Queries inventory for all `TaskRegistration` entries matching this DAG's TypeId\n3. Builds `TaskDefinition` from each registration\n4. Wires up dependencies",
+      "markers": [
+        {
+          "start_line": 415,
+          "highlight_type": "secondary",
+          "end_line": 420,
+          "file": "crates/ritmo-macros/src/dag.rs"
+        },
+        {
+          "start_line": 423,
+          "highlight_type": "primary",
+          "end_line": 484,
+          "file": "crates/ritmo-macros/src/dag.rs"
+        }
+      ],
+      "title": "4. #[dag] Generates into_dag() Method",
+      "id": "step-4-dag-macro-expansion"
+    },
+    {
+      "content": "For each `TaskRegistration`, the macro-generated code creates a `TaskDefinition`:\n\n```rust\nlet task_def = TaskDefinition::new(\n    reg.task_name,\n    ctx.clone(),\n    payload,\n    (reg.retry_config)(),  // Calls factory\n    reg.rollback_task,\n    reg.factory,\n)\n.with_idempotent(reg.is_idempotent)\n.with_rollback(reg.is_rollback)\n...;\n```\n\n**Gap**: No `.with_timeout(reg.timeout_secs)` because it doesn't exist yet.",
+      "markers": [
+        {
+          "start_line": 447,
+          "highlight_type": "primary",
+          "end_line": 467,
+          "file": "crates/ritmo-macros/src/dag.rs"
+        }
+      ],
+      "title": "5. TaskRegistration → TaskDefinition",
+      "id": "step-5-building-task-definitions"
+    },
+    {
+      "content": "The final runtime representation of a task.\n\nContains:\n- `id`, `name`, `dag_context`, `payload`\n- `depends_on`: Resolved TaskIds\n- `retry_config`, `rollback_task`\n- `output_schema`, `input_schema`\n- Behavior flags\n- `factory`: The execution function\n\n**Gap**: No `timeout_secs: u64` field. This is where the Scheduler would read timeout from.",
+      "markers": [
+        {
+          "start_line": 149,
+          "highlight_type": "primary",
+          "end_line": 197,
+          "file": "crates/ritmo/src/dag.rs"
+        }
+      ],
+      "title": "6. TaskDefinition Struct",
+      "id": "step-6-task-definition-struct"
+    },
+    {
+      "content": "To support `#[task(dag = MyDag, timeout = 60)]`, we need to add `timeout_secs` to:\n\n```mermaid\ngraph TD\n    A[\"#[task(timeout = 60)]\"] --> B[TaskArgs]\n    B --> C[expand_task]\n    C --> D[TaskRegistration]\n    D --> E[inventory::submit!]\n    E --> F[build_dag_from_context]\n    F --> G[TaskDefinition]\n    G --> H[Scheduler reads timeout]\n    H --> I[TaskAssignment event]\n    I --> J[Worker enforces timeout]\n\n    style A fill:#f9f,stroke:#333\n    style D fill:#ff9,stroke:#333\n    style G fill:#ff9,stroke:#333\n    style H fill:#9f9,stroke:#333\n```\n\n**Yellow** = needs new field | **Green** = already implemented",
+      "markers": [],
+      "title": "7. The Gap: Where Timeout Needs to Go",
+      "id": "step-7-the-gap-summary"
+    }
+  ]
+}
+

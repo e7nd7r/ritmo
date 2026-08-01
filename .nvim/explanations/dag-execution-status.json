@@ -1,0 +1,112 @@
+{
+  "description": "How the orchestrator tracks DAG execution state and what data is available for visualization",
+  "id": "dag-execution-status",
+  "created": "2026-01-12T01:32:51Z",
+  "title": "DAG Execution Status Tracking",
+  "tags": [
+    "orchestrator",
+    "dag",
+    "status",
+    "tui"
+  ],
+  "steps": [
+    {
+      "content": "The playground's `Runner` provides `get_status()` which delegates to the Scheduler.\n\nThis is the entry point for the TUI to fetch execution state.\n\n```rust\nRunner::get_status(execution_id) -> Option<DagExecution>\n```\n\nReturns the complete `DagExecution` struct with overall progress.",
+      "markers": [
+        {
+          "start_line": 169,
+          "highlight_type": "primary",
+          "end_line": 174,
+          "file": "crates/ritmo-playground/src/runner.rs"
+        }
+      ],
+      "title": "Entry Point: Runner.get_status()",
+      "id": "runner-get-status"
+    },
+    {
+      "content": "The `DagExecution` struct contains:\n\n- **id**: Unique execution identifier\n- **status**: Current DAG status (Pending, Running, Completed, Failed, etc.)\n- **task_count**: Total tasks in DAG\n- **tasks_completed**: Successfully completed tasks\n- **tasks_failed**: Failed tasks\n- **timing**: created_at, started_at, completed_at\n\nHelper methods:\n- `progress_percent()` - Returns 0-100%\n- `duration()` - Calculates execution time\n- `is_terminal()` - Checks if done",
+      "markers": [
+        {
+          "start_line": 37,
+          "highlight_type": "primary",
+          "end_line": 80,
+          "file": "crates/ritmo/src/state.rs"
+        }
+      ],
+      "title": "DagExecution: Overall Progress",
+      "id": "dag-execution-struct"
+    },
+    {
+      "content": "The DAG lifecycle states:\n\n```mermaid\nstateDiagram-v2\n    [*] --> Pending\n    Pending --> Running\n    Running --> Completed\n    Running --> Failed\n    Running --> TimedOut\n    Running --> RollingBack\n    RollingBack --> RolledBack\n    Running --> Cancelling\n    Cancelling --> Cancelled\n```\n\nTerminal states: Completed, Failed, TimedOut, RolledBack, Cancelled",
+      "markers": [
+        {
+          "start_line": 141,
+          "highlight_type": "primary",
+          "end_line": 187,
+          "file": "crates/ritmo/src/state.rs"
+        }
+      ],
+      "title": "DagStatus: Execution Lifecycle",
+      "id": "dag-status-enum"
+    },
+    {
+      "content": "Each task in the DAG has a `TaskState` with:\n\n- **task_name**: Human-readable name\n- **status**: TaskStatus enum\n- **current_attempt**: Attempt number (0 = not started)\n- **result/error**: Output on completion\n- **started_at/completed_at**: Timing\n\n**Missing for TUI**: This doesn't include dependency information!\n\nTo get dependencies, we need the DAG definition's `TaskGraph`.",
+      "markers": [
+        {
+          "start_line": 388,
+          "highlight_type": "primary",
+          "end_line": 450,
+          "file": "crates/ritmo/src/state.rs"
+        }
+      ],
+      "title": "TaskState: Individual Task Progress",
+      "id": "task-state-struct"
+    },
+    {
+      "content": "Task states for visualization:\n\n| Status | Icon | Color |\n|--------|------|-------|\n| Pending | ○ | Gray |\n| Scheduled | ◎ | Yellow |\n| Running | ⧗ | Blue |\n| Completed | ✓ | Green |\n| Failed | ✗ | Red |\n| TimedOut | ⏱ | Orange |\n| Skipped | ⊘ | Gray |\n| RetryPending | ↻ | Yellow |",
+      "markers": [
+        {
+          "start_line": 531,
+          "highlight_type": "primary",
+          "end_line": 578,
+          "file": "crates/ritmo/src/state.rs"
+        }
+      ],
+      "title": "TaskStatus: Task Lifecycle",
+      "id": "task-status-enum"
+    },
+    {
+      "content": "The Scheduler provides query methods:\n\n- `get_execution(id)` - Get DagExecution\n- `get_task_states(id)` - Get all TaskState records\n\n**Gap**: Neither returns the DAG structure (dependencies)!\n\nThe TUI needs to combine:\n1. `DagExecution` - overall status\n2. `Vec<TaskState>` - task statuses\n3. `TaskGraph` - dependencies (from DAG definition)",
+      "markers": [
+        {
+          "start_line": 38,
+          "highlight_type": "primary",
+          "end_line": 72,
+          "file": "crates/ritmo/src/scheduler/queries.rs"
+        }
+      ],
+      "title": "Scheduler Queries: Getting Task States",
+      "id": "scheduler-queries"
+    },
+    {
+      "content": "The `TaskGraph` is a serializable snapshot of the DAG structure:\n\n- **dag_name/dag_version**: Identification\n- **tasks**: Vec<TaskNode> with dependencies\n\nEach `TaskNode` contains:\n- **name**: Task name\n- **depends_on**: List of dependency task names\n- **rollback_task**: Optional rollback task\n\n**This is what we need for edges in the visualization!**",
+      "markers": [
+        {
+          "start_line": 52,
+          "highlight_type": "primary",
+          "end_line": 90,
+          "file": "crates/ritmo/src/dag.rs"
+        }
+      ],
+      "title": "TaskGraph: DAG Structure for Visualization",
+      "id": "task-graph-struct"
+    },
+    {
+      "content": "**Current Problem:**\n\nThe orchestrator has all the data, but no single method returns everything the TUI needs:\n\n1. ✅ `DagExecution` - overall progress\n2. ✅ `Vec<TaskState>` - task statuses with timing\n3. ❌ `TaskGraph` - only available from DAG definition\n\n**The TUI needs a new query that combines:**\n- Execution status\n- Task states\n- Task dependencies (edges)\n\n**Proposed Solution:** Add `get_execution_graph()` to Scheduler that returns a combined view.",
+      "markers": [],
+      "title": "Gap: No Combined View",
+      "id": "gap-analysis"
+    }
+  ]
+}
+

@@ -1,0 +1,78 @@
+{
+  "description": "Current state of timeout handling in the orchestrator",
+  "id": "timeout-mechanism",
+  "created": "2026-01-10T15:16:07Z",
+  "title": "Timeout Mechanisms (or lack thereof)",
+  "tags": [
+    "timeout",
+    "orchestrator"
+  ],
+  "steps": [
+    {
+      "content": "The `ExecutorConfig` has a `default_timeout` field (5 minutes default).\n\nAnd `ExecutionContext` has a `timeout` field that can override it per-task.",
+      "markers": [
+        {
+          "start_line": 255,
+          "highlight_type": "primary",
+          "end_line": 265,
+          "file": "crates/ritmo/src/executor/mod.rs"
+        }
+      ],
+      "title": "1. Timeout Config Exists",
+      "id": "timeout-config"
+    },
+    {
+      "content": "The `ExecutionContext` passed to executors includes a `timeout` field.\n\nBut look at line 546 in execution.rs - it's always `None`!\n\n```rust\nNone, // Use executor default timeout\n```",
+      "markers": [
+        {
+          "start_line": 537,
+          "highlight_type": "primary",
+          "end_line": 550,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "2. Context Has Timeout Field",
+      "id": "context-timeout"
+    },
+    {
+      "content": "**The timeout is never actually enforced!**\n\n`TaskOutcome::TimedOut` exists as a variant, but searching the codebase shows it's **only used in tests**.\n\nNo production code:\n- Wraps task execution with `tokio::time::timeout()`\n- Creates `TaskOutcome::TimedOut`\n- Handles task timeout",
+      "markers": [
+        {
+          "start_line": 412,
+          "highlight_type": "primary",
+          "end_line": 415,
+          "file": "crates/ritmo/src/executor/mod.rs"
+        }
+      ],
+      "title": "3. Timeout NOT Enforced!",
+      "id": "timeout-not-enforced"
+    },
+    {
+      "content": "**Ack timeout** is enforced - Workers wait max 30s for Scheduler to acknowledge events.\n\nBut this is for the event handshake, not task execution duration.\n\n```rust\nack_timeout: Duration::from_secs(30),\n```",
+      "markers": [
+        {
+          "start_line": 29,
+          "highlight_type": "primary",
+          "end_line": 42,
+          "file": "crates/ritmo/src/worker/state.rs"
+        }
+      ],
+      "title": "4. What DOES Have Timeout",
+      "id": "ack-timeout-exists"
+    },
+    {
+      "content": "**Current state:**\n\n| Timeout Type | Status |\n|--------------|--------|\n| Task execution timeout | ❌ NOT implemented |\n| Ack timeout (event handshake) | ✅ Implemented (30s) |\n| Lock timeout (storage) | ✅ Implemented |\n| DAG execution timeout | ❌ NOT implemented |\n\n**Impact:**\n- Tasks can run forever\n- No protection against hung tasks\n- `run_to_completion()` has no overall timeout\n\nThis is a **missing feature**, not a bug in existing code.",
+      "markers": [
+        {
+          "start_line": 255,
+          "highlight_type": "primary",
+          "end_line": 265,
+          "file": "crates/ritmo/src/executor/mod.rs"
+        }
+      ],
+      "title": "5. Summary: Missing Feature",
+      "id": "summary"
+    }
+  ]
+}
+

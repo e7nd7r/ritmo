@@ -1,0 +1,91 @@
+{
+  "description": "What happens when a task takes multiple ticks to complete?",
+  "id": "long-running-task-issue",
+  "created": "2026-01-10T15:12:50Z",
+  "title": "Long Running Task: Design Issue?",
+  "tags": [
+    "scheduler",
+    "design"
+  ],
+  "steps": [
+    {
+      "content": "Imagine `task_a` takes 5 seconds to run.\n\n**Tick 1:**\n- `task_a` is `Pending` → ready → dispatched\n- Marked as `Scheduled`\n- `work_done = true` ✓\n\n**Tick 2 (microseconds later):**\n- `task_a` is `Scheduled` (still running!)\n- `find_ready_tasks()` returns empty\n- What happens?",
+      "markers": [
+        {
+          "start_line": 197,
+          "highlight_type": "primary",
+          "end_line": 207,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "1. The Scenario",
+      "id": "scenario"
+    },
+    {
+      "content": "When `ready_task_ids.is_empty()`, we return `Ok(false)` immediately.\n\n**Notice:** We skip step 7 (`process_events()`)!\n\nSo:\n- No events processed\n- `work_done = false`\n- Status = `Running`",
+      "markers": [
+        {
+          "start_line": 200,
+          "highlight_type": "primary",
+          "end_line": 207,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "2. Early Return When No Ready Tasks",
+      "id": "early-return"
+    },
+    {
+      "content": "Now in the main loop:\n- `work_done = false`\n- `status = Running` (not terminal)\n\n**This triggers the stuck detection!**\n\n```rust\nif !work_done {\n    if !execution.status.is_terminal() {\n        return Err(ExecutionStuck);  // ← BOOM!\n    }\n}\n```\n\nBut the task IS running! It just needs more time!",
+      "markers": [
+        {
+          "start_line": 604,
+          "highlight_type": "primary",
+          "end_line": 614,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "3. Back in run_to_completion",
+      "id": "stuck-check"
+    },
+    {
+      "content": "The current logic assumes:\n> \"If no work was done in a tick, something is wrong\"\n\nBut this ignores the case where:\n> \"Tasks are in-flight and we're waiting for them to complete\"\n\n**Missing check:** Are there any tasks in `Scheduled` or `Running` status?\n\n```mermaid\nflowchart TD\n    A{work_done?} -->|true| B[Continue]\n    A -->|false| C{Any tasks Running/Scheduled?}\n    C -->|yes| D[Wait - tasks in flight]\n    C -->|no| E{Status terminal?}\n    E -->|yes| F[Done]\n    E -->|no| G[STUCK - real problem]\n```",
+      "markers": [
+        {
+          "start_line": 604,
+          "highlight_type": "primary",
+          "end_line": 614,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "4. The Design Problem",
+      "id": "the-problem"
+    },
+    {
+      "content": "**Option A:** Process events even when no ready tasks\n```rust\nif ready_task_ids.is_empty() {\n    self.process_events().await?;  // ← Add this!\n    // ... rest of status check\n}\n```\n\n**Option B:** Check for in-flight tasks before declaring stuck\n```rust\nif !work_done {\n    let has_in_flight = task_states.iter()\n        .any(|t| t.status == Scheduled || t.status == Running);\n    if has_in_flight {\n        continue;  // Not stuck, just waiting\n    }\n    // Only now check for stuck\n}\n```\n\n**Option C:** Add a small delay/yield in the loop",
+      "markers": [
+        {
+          "start_line": 200,
+          "highlight_type": "primary",
+          "end_line": 207,
+          "file": "crates/ritmo/src/scheduler/execution.rs"
+        }
+      ],
+      "title": "5. Possible Fixes",
+      "id": "possible-fixes"
+    },
+    {
+      "content": "In tests with `dummy_factory`, tasks complete **instantly** (no async work).\n\nSo the event is already available when `process_events()` runs in tick 1.\n\nBut with **real async tasks** that take time, this design breaks.\n\nThe simple_pipeline sleeps for 500ms+ which exposes this issue.",
+      "markers": [
+        {
+          "start_line": 25,
+          "highlight_type": "primary",
+          "end_line": 34,
+          "file": "crates/ritmo-playground/src/dags/simple_pipeline.rs"
+        }
+      ],
+      "title": "6. Why It Sometimes Works",
+      "id": "why-works-sometimes"
+    }
+  ]
+}
+
