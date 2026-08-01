@@ -3,7 +3,7 @@ title: "DES-007: Task Input/Output Model"
 date: 2025-12-10
 status: complete
 iteration: 13
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, tasks, payload, input, output]
 priority: high
 epic: EPIC-004

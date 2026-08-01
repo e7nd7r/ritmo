@@ -2,7 +2,7 @@
 title: "DES-016: Orchestrator Facade"
 date: 2025-01-11
 status: draft
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, orchestrator, api, facade]
 epic: EPIC-005
 ---

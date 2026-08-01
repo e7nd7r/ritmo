@@ -3,7 +3,7 @@ title: "DES-019: Tick Loop Scaling & Distributed Scheduling"
 date: 2026-02-07
 status: draft
 iteration: 2
-author: Team
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, orchestrator, scaling, distributed, performance, scheduling, event-driven]
 priority: medium
 related_adrs: []

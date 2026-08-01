@@ -3,7 +3,7 @@ title: "ADR-003: Orchestrator"
 date: 2025-12-07
 status: implemented
 iteration: 6
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [adr, pctl, orchestrator, dag, events, abstract, macros, scheduler, executor]
 priority: high
 related_adrs: [ADR-001, ADR-002]

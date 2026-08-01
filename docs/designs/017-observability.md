@@ -3,7 +3,7 @@ title: "DES-017: Orchestrator Observability"
 date: 2026-02-06
 status: approved
 iteration: 1
-author: Team
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, orchestrator, observability, tracing, metrics, opentelemetry]
 priority: high
 related_adrs: []

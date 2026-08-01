@@ -3,7 +3,7 @@ title: "DES-015: DAG Visualization TUI"
 date: 2026-01-11
 status: approved
 iteration: 2
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, orchestrator, tui, visualization, ratatui]
 priority: medium
 epic: EPIC-005

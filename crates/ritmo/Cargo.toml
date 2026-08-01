@@ -3,6 +3,8 @@ name = "ritmo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 description = "Generic DAG executor with macro-defined tasks, typed dependency extraction, rollback and crash recovery"
 
 [features]

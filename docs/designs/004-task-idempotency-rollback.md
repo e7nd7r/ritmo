@@ -3,7 +3,7 @@ title: "DES-004: Task-Level Idempotency and Rollback"
 date: 2025-12-09
 status: approved
 iteration: 2
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, idempotency, rollback, macros]
 priority: high
 epic: EPIC-002

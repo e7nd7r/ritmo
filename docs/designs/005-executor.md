@@ -3,7 +3,7 @@ title: "DES-005: Executor"
 date: 2025-12-10
 status: approved
 iteration: 8
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, executor, task-execution, retry, timeout]
 priority: high
 epic: EPIC-003

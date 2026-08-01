@@ -2,7 +2,7 @@
 title: "Dynamic Resource Orchestration & Service Lifecycle Management"
 date: 2025-12-16
 status: ideation
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [ideation, orchestrator, dynamic-tasks, resource-management, lifecycle, terraform-like]
 ---
 

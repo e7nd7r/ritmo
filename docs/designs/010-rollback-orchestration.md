@@ -3,7 +3,7 @@ title: "DES-010: Rollback Orchestration"
 date: 2025-12-15
 status: completed
 iteration: 7
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, scheduler, rollback, failure-handling]
 priority: high
 epic: EPIC-002

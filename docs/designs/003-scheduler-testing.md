@@ -3,7 +3,7 @@ title: "DES-003-T: Scheduler Testing Scenarios"
 date: 2025-12-08
 status: completed
 iteration: 4
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, scheduler, testing, integration-tests]
 priority: high
 epic: EPIC-002

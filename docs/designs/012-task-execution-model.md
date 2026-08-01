@@ -3,7 +3,7 @@ title: "DES-012: Task Execution Model"
 date: 2025-12-16
 status: completed
 iteration: 2
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, orchestrator, task, execution, refactoring]
 priority: high
 epic: EPIC-004

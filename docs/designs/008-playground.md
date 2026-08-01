@@ -3,7 +3,7 @@ title: "DES-008: Orchestrator Playground CLI"
 date: 2025-12-12
 status: in_progress
 iteration: 2
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, testing, playground, cli]
 priority: high
 epic: EPIC-005

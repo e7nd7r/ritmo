@@ -3,7 +3,7 @@ title: "DES-011: Scheduler Cancellation"
 date: 2025-12-15
 status: completed
 iteration: 4
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, scheduler, cancellation]
 priority: high
 epic: EPIC-002

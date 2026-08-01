@@ -3,8 +3,10 @@ name = "ritmo-playground"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 repository.workspace = true
-description = "Playground CLI for testing the orchestrator"
+description = "Playground CLI for exercising the ritmo DAG executor"
+publish = false
 
 [dependencies]
 # Orchestrator

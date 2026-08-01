@@ -3,7 +3,7 @@ title: "DES-018: Bench Command (Load Generator)"
 date: 2026-02-07
 status: approved
 iteration: 1
-author: Team
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, orchestrator, playground, benchmarking, load-testing, performance, fast-rich]
 priority: high
 related_adrs: []

@@ -3,7 +3,7 @@ title: "DES-003: Scheduler"
 date: 2025-12-08
 status: completed
 iteration: 8
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, scheduler, dag, dependency-resolution, versioning]
 priority: high
 epic: EPIC-002

@@ -3,7 +3,7 @@ title: "DES-009: Scheduler Transactional State Updates"
 date: 2025-12-13
 status: complete
 iteration: 3
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, scheduler, transactions, crash-recovery, consistency, task-attempts]
 priority: high
 epic: EPIC-002

@@ -3,7 +3,7 @@ title: "DES-006: K8sExecutor"
 date: 2025-12-10
 status: planning
 iteration: 8
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, executor, kubernetes, k8s, operator, jobs]
 priority: high
 epic: EPIC-003

@@ -3,7 +3,7 @@ title: "DES-001: DAG Definition Types"
 date: 2025-12-07
 status: implemented
 iteration: 3
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, dag, types, macros]
 priority: high
 epic: EPIC-001

@@ -3,7 +3,7 @@ title: "DES-002: Storage Backend"
 date: 2025-12-08
 status: planning
 iteration: 2
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, pctl, orchestrator, storage, backend, trait, postgres, redis]
 priority: high
 epic: EPIC-001

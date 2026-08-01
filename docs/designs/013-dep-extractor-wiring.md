@@ -3,7 +3,7 @@ title: "DES-013: Wire Dep<T> Extractors from DAG to Worker"
 date: 2025-12-19
 status: completed
 iteration: 2
-author: ritmo
+author: Esteban Dorador <me@estebandorador.dev>
 tags: [design, orchestrator, extractors, dependency-injection, worker]
 priority: high
 epic: EPIC-004
