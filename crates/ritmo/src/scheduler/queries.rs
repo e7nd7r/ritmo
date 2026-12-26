@@ -113,7 +113,7 @@ where
             .map_err(SchedulerError::Storage)?;
 
         // Sort by created_at descending (newest first)
-        executions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        executions.sort_by_key(|execution| std::cmp::Reverse(execution.created_at));
 
         // Apply limit
         executions.truncate(limit);

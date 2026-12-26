@@ -60,8 +60,8 @@ pub struct NoWorkerState;
 ///
 /// # Type Parameters
 ///
-/// * `B` - Backend state: either [`NoBackend`] or a [`StorageBackend`] implementation
-/// * `E` - Executor state: either [`NoExecutor`] or an [`Executor`] implementation
+/// * `B` - Backend state: either `NoBackend` or a `StorageBackend` implementation
+/// * `E` - Executor state: either `NoExecutor` or an `Executor` implementation
 /// * `WS` - Worker state: either [`NoWorkerState`] or a concrete state type for `Dep<T>` extraction
 ///
 /// # Example

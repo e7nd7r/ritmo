@@ -199,11 +199,9 @@ pub fn print_summary(stats: &BenchStats, config_desc: &str) {
 
     for dag_name in &stats.dag_order {
         if let Some(dag_stats) = stats.per_dag.get(dag_name) {
-            let pct = if dag_stats.submitted > 0 {
-                format!(" ({}%)", dag_stats.completed * 100 / dag_stats.submitted)
-            } else {
-                String::new()
-            };
+            let pct = (dag_stats.completed * 100)
+                .checked_div(dag_stats.submitted)
+                .map_or_else(String::new, |percent| format!(" ({percent}%)"));
             table.add_row_strs(&[
                 dag_name,
                 &dag_stats.submitted.to_string(),
