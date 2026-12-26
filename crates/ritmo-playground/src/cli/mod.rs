@@ -1,3 +1,6 @@
+// These comments are also the text of `--help`, where `<peak>` is a placeholder and not HTML.
+#![allow(rustdoc::invalid_html_tags)]
+
 pub mod handlers;
 pub mod views;
 
