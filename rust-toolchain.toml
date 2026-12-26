@@ -1,0 +1,4 @@
+# Pinned because newer versions add lints, which would fail code nobody touched.
+[toolchain]
+channel = "1.96"
+components = ["rustfmt", "clippy"]
